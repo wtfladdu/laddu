@@ -8,6 +8,7 @@ own controls, not for you to use. Write skills directly as files, as your instru
   skills save <name>          SKILL.md from stdin (creates the skill, or replaces its SKILL.md)
   skills remove <name>        deletes the skill's folder (or the link to it)
   skills export <name>        its files as JSON (path, base64 data), for sharing it
+  skills import <name>        a new skill from the same JSON on stdin; never replaces one
 """
 import base64
 import json
@@ -15,6 +16,7 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 DIR = Path(
@@ -124,6 +126,23 @@ def main(args):
                     "executable": os.access(file, os.X_OK),
                 })
         print(json.dumps({"files": files}))
+    elif args[:1] == ["import"] and len(args) == 2:
+        folder = path(args[1])
+        if folder.exists() or folder.is_symlink():
+            fail(f"there is already a skill {args[1]}")
+        DIR.mkdir(parents=True, exist_ok=True)
+        # Written aside, so a half-written skill is never picked up.
+        with tempfile.TemporaryDirectory(dir=DIR, prefix=".import-") as aside:
+            new = Path(aside) / "skill"
+            for item in json.load(sys.stdin)["files"]:
+                target = new / item["path"]
+                if new.resolve() not in target.resolve().parents:
+                    fail(f"unsafe path {item['path']}")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(base64.b64decode(item["data"]))
+                if item.get("executable"):
+                    target.chmod(0o755)
+            os.rename(new, folder)
     elif args[:1] == ["remove"] and len(args) == 2:
         folder = path(args[1])
         if folder.is_symlink():

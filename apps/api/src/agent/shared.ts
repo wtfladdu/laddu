@@ -182,6 +182,28 @@ export async function readShared(
 	return (await file.exists()) ? file.text() : null
 }
 
+/** A shared skill's files at a version, as `skills import` takes them. */
+export async function sharedFiles(
+	itemId: string,
+	version: number,
+): Promise<ExportedFile[]> {
+	const dir = contentDir(itemId, version)
+	const files: ExportedFile[] = []
+	for await (const path of new Bun.Glob("**/*").scan({
+		cwd: dir,
+		dot: true,
+	})) {
+		const file = Bun.file(`${dir}/${path}`)
+		const [bytes, stat] = await Promise.all([file.bytes(), file.stat()])
+		files.push({
+			path,
+			data: bytes.toBase64(),
+			executable: Boolean(stat.mode & 0o111),
+		})
+	}
+	return files.sort((a, b) => a.path.localeCompare(b.path))
+}
+
 type SkillManifest = Map<string, string>
 
 const fileFingerprint = (bytes: Uint8Array, executable: boolean) =>

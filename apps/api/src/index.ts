@@ -23,6 +23,7 @@ import { startBotApi } from "./agent/bot-api"
 import { startScheduler } from "./scheduler"
 import { BunSocketModeReceiver } from "./slack/socket-mode"
 import { oauthCallback } from "./slack/user-tokens"
+import { skillsApi } from "./web/skills"
 import { SlackAutomations } from "./slack/automations"
 import { SlackForms } from "./slack/forms"
 import { setSystemName } from "./slack/system"
@@ -98,6 +99,8 @@ if (config.desktop || slackSignIn || picturesWork()) {
 				}
 			}
 		},
+		(request, path, person) =>
+			skillsApi(request, path, person, { config, client: app.client }),
 	)
 }
 if (config.desktop) startDesktopReaper(config)

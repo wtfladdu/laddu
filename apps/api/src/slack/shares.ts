@@ -188,7 +188,7 @@ export const forgetMembers = (channel: string) => members.delete(channel)
  * Slack now for every channel they have something from, so a missed leave event or a cached list
  * can't give a former member that channel's shares for one more turn.
  */
-async function membership(
+export async function membership(
 	client: WebClient,
 	store: Store,
 	person: Person,
@@ -232,7 +232,7 @@ async function membership(
  * (a click shouldn't rely on a cached member list or a leave event that might have been missed).
  * The publisher always may. Fails closed when Slack can't say.
  */
-async function mayUse(
+export async function mayUse(
 	client: WebClient,
 	item: SharedItem,
 	person: Person,
@@ -586,16 +586,16 @@ async function exportKey(
 }
 
 /**
- * Sets up a share and shows them the card. Returns what laddu is told meanwhile. `fromHome`:
- * they chose it on the Home tab, so the outcome isn't sent back to laddu as a turn.
+ * Sets up a share without telling anyone: checked, its files set aside, and who it would reach
+ * worked out. `approve()` publishes it; `dropStaged()` forgets it.
  */
-export async function prepareShare(
+export async function draftShare(
 	client: WebClient,
 	cfg: BotConfig,
 	asker: Asker,
 	input: { kind?: ShareKind; name: string; scope: Scope; note?: string },
 	fromHome = false,
-): Promise<string> {
+): Promise<{ pending: PendingShare; current?: SharedItem }> {
 	const { name, scope } = input
 	const kind = input.kind ?? "skill"
 	const note = (input.note ?? "").trim()
@@ -683,6 +683,28 @@ export async function prepareShare(
 		...(fromHome ? { fromHome } : {}),
 	}
 	await stage(pending.id, files)
+	return { pending, current }
+}
+
+/**
+ * Sets up a share and shows them the card. Returns what laddu is told meanwhile. `fromHome`:
+ * they chose it on the Home tab, so the outcome isn't sent back to laddu as a turn.
+ */
+export async function prepareShare(
+	client: WebClient,
+	cfg: BotConfig,
+	asker: Asker,
+	input: { kind?: ShareKind; name: string; scope: Scope; note?: string },
+	fromHome = false,
+): Promise<string> {
+	const { pending, current } = await draftShare(
+		client,
+		cfg,
+		asker,
+		input,
+		fromHome,
+	)
+	const { kind, name } = pending
 	await postCard(client, pending, current)
 	console.log(
 		`[shares] ${personKey(asker)}: asked to share ${kind} ${name} with ${pending.qualifier}`,

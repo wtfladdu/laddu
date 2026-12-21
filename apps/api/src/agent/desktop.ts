@@ -825,7 +825,8 @@ function cookie(request: Request, name: string): string | undefined {
 /**
  * laddu's web address: signing in, the web app with the desktop viewer, and `slackOAuth` (Slack's
  * redirect back after someone connects their Slack account) at /slack/oauth. Started for either.
- * `slackHome` opens laddu's Home tab in Slack. `about` says whether someone still belongs to the
+ * `slackHome` opens laddu's Home tab in Slack. `api` answers the app's /api requests
+ * (src/web/skills.ts), from people already signed in and allowed. `about` says whether someone still belongs to the
  * workspace, and their name.
  */
 export function startDesktopGateway(
@@ -839,6 +840,11 @@ export function startDesktopGateway(
 		active: true,
 		name: "",
 	}),
+	api: (
+		request: Request,
+		path: string,
+		person: Owner,
+	) => Promise<Response | null> = async () => null,
 ): { stop: () => void } | undefined {
 	const { host, port, publicUrl, tailnetUrl, tailnetPort } =
 		config.desktopViewer
@@ -949,8 +955,6 @@ export function startDesktopGateway(
 							})
 						: new Response("not found", { status: 404 })
 				}
-				if (!config.desktop)
-					return new Response("not found", { status: 404 })
 				const asset = url.pathname.match(/^\/_laddu\/([^/]+)$/)?.[1]
 				if (asset && ASSET_NAMES.has(asset))
 					return new Response(Bun.file(`${ASSETS}${asset}`), {
@@ -1050,9 +1054,13 @@ export function startDesktopGateway(
 				}
 				const owner = `${grant.teamId}/${grant.userId}`
 
-				if (url.pathname === "/")
-					return Response.redirect("/computer", 303)
-				if (url.pathname === "/computer")
+				const first = config.desktop ? "/computer" : "/skills"
+				if (
+					url.pathname === "/" ||
+					(url.pathname === "/computer" && !config.desktop)
+				)
+					return Response.redirect(first, 303)
+				if (["/computer", "/skills"].includes(url.pathname))
 					return new Response(await appPage(), {
 						headers: {
 							...HTML,
@@ -1066,6 +1074,7 @@ export function startDesktopGateway(
 						{
 							bot: systemName(),
 							name: profile.name,
+							computer: config.desktop,
 							// On the tailnet Tailscale says who they are: there's no session to end.
 							canSignOut: !!session,
 						},
@@ -1088,6 +1097,21 @@ export function startDesktopGateway(
 						headers: { "set-cookie": sessionCookie("", 0) },
 					})
 				}
+
+				if (url.pathname.startsWith("/api/"))
+					return (
+						(await api(request, url.pathname, grant)) ??
+						Response.json(
+							{ error: "Nothing here." },
+							{ status: 404 },
+						)
+					)
+				const nothing = () =>
+					page(404, "Nothing here", "This page doesn’t exist.", {
+						href: first,
+						label: "Go back",
+					})
+				if (!config.desktop) return nothing()
 
 				if (
 					url.pathname === "/_laddu/control" &&
@@ -1112,16 +1136,7 @@ export function startDesktopGateway(
 					return eventStream(target.container)
 				}
 
-				if (!url.pathname.startsWith(`${SCREEN}/`))
-					return page(
-						404,
-						"Nothing here",
-						"This page doesn’t exist.",
-						{
-							href: "/computer",
-							label: "Open computer",
-						},
-					)
+				if (!url.pathname.startsWith(`${SCREEN}/`)) return nothing()
 				// On its own the viewer has no controls: they're on the page that frames it.
 				if (request.headers.get("sec-fetch-dest") === "document")
 					return Response.redirect("/computer", 303)

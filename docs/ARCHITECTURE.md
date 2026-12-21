@@ -268,6 +268,13 @@ memory when it's first opened (`src/web/app.ts`), so there's no build step.
   (`.data/web-sessions.json`). They renew with use for up to 400 days and survive restarts, so a
   deploy never signs anyone out. Every request checks `ALLOWED_SLACK_USERS`, and every few minutes
   that Slack still has the person as active.
+- **Skills** (`src/web/skills.ts`, `web/skills.tsx`): their own skills (new, edit, remove, share),
+  what others shared, and what they share. A shared skill's files are shown before it's added, and a
+  line-by-line comparison before it's updated; adding names the version they looked at and is refused
+  if there's a newer one. Sharing shows who it reaches before anything is published, by the same
+  rules as the cards in Slack (`draftShare`, `approve`). **Make my own copy** adds the files as a
+  skill of theirs (`skills import`). Saving is refused if the skill changed since they opened it:
+  their agent edits skills too.
 - **Other sites** can't act through someone's session: anything but a read, and every websocket,
   must come from this address, and no other site may frame it.
 
