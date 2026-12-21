@@ -221,32 +221,27 @@ computer-use plugin of a Linux build of Codex Desktop) and Bytebot.
   browser UI, extensions and native dialogs work like anything else; `launch`, `windows`, `focus`,
   `clipboard`, `wait`. Every action returns the new controls and screenshot, saving a call per step.
   Consecutive actions show as one "Using my computer" row in Slack, with a count.
-- **Watching and taking over** (`agent/desktop.ts`): each person's link is the **Open computer**
-  button at the top of laddu's **Home tab** in Slack (private to them). It's redrawn with a fresh
-  signed link (valid 12 hours) whenever they open the tab (`app_home_opened`) and whenever laddu
-  starts using the computer for them. Threads stay clean: only the first time someone's laddu uses
-  its computer do they get a private note in their DM with laddu (or in the DM thread when already
-  there, falling back to an ephemeral message only if opening the DM fails) saying where to find it
-  (`.data/…/desktop-introduced.json`). `desktop link "<why>"` sends the link the same way on
-  request (e.g. to sign in to a site, so passwords never go through Slack). The link opens a
-  gateway in the bot (`DESKTOP_VIEWER_HOST`/`PORT`, local by default; `DESKTOP_PUBLIC_URL` is what
-  links point to, e.g. a tunnel or HTTPS domain) that sets a cookie
-  and proxies KasmVNC's web viewer and websocket from that person's container, logged in on the
-  bot's side (the VNC login is random per container, `~/.desktop/viewer.json`, and never reaches
-  the browser; no container port is published).
+- **Watching and taking over** (`agent/desktop.ts`): on the web app's Computer page (below), which
+  the **Open computer** button on laddu's **Home tab** in Slack opens. Threads stay clean: only the
+  first time someone's laddu uses its computer do they get a private note in their DM with laddu (or
+  in the DM thread when already there, falling back to an ephemeral message only if opening the DM
+  fails) saying where to find it (`.data/…/desktop-introduced.json`). `desktop link "<why>"` sends
+  the address the same way on request (e.g. to sign in to a site, so passwords never go through
+  Slack). The gateway proxies KasmVNC's web viewer and websocket under `/screen/` from that person's
+  container, logged in on the bot's side (the VNC login is random per container,
+  `~/.desktop/viewer.json`, and never reaches the browser; no container port is published).
 - **Over Tailscale.** `DESKTOP_TAILNET_USERS` (Slack member → Tailscale login) get links to
   `DESKTOP_TAILNET_URL` instead: `tailscale serve` on this machine, in front of a second gateway
   listener (`DESKTOP_TAILNET_PORT`, local, never behind the tunnel). ~7 ms a round trip where the
   Cloudflare tunnel took ~150 ms (it answers from Marseille for us). There the address opens without
   a link: Tailscale sets the person's login on every request, and that login is their grant.
-- **The page** (restyled as it's served, KasmVNC's files untouched): laddu's picture and name, the
-  desktop at actual size in a rounded bezel, KasmVNC's toolbar, toasts and routine banners hidden
-  (errors still show). It starts view-only, on one connection: a click on the screen (or **Take
-  over**) turns view-only off and that click lands too; clicking outside the screen, leaving the
-  tab or window, or **Give back** turns it back on, like OpenAI's dots. While the person has
-  control the page tells the bot every 10 s (`/_laddu/control` → `desktop control on`; 30 s without
-  word counts as given back), laddu's actions wait up to 75 s per call, and an action interrupted by
-  a give-back returns the new screen instead of acting.
+- **The viewer** (restyled as it's served, KasmVNC's files untouched) fills its frame, with KasmVNC's
+  toolbar, toasts and banners hidden. It starts view-only, on one connection. Only the page's **Take
+  control** and **Give back** buttons change that, by message; clicking the screen never does,
+  because people took control by accident. Leaving the tab for a minute also gives it back. While the
+  person has control the viewer tells the bot every 10 s (`/_laddu/control` → `desktop control on`;
+  30 s without word counts as given back), laddu's actions wait up to 75 s per call, and an action
+  interrupted by a give-back returns the new screen instead of acting.
 - **Cursors.** The person always sees their own cursor, and it does nothing on the desktop until
   they take control. The desktop has no cursor of its own (Xvnc `-nocursor`); laddu's is drawn by
   the page where laddu's pointer really is (`desktop events` → `/_laddu/events`, server-sent events,
@@ -256,6 +251,25 @@ computer-use plugin of a Linux build of Codex Desktop) and Bytebot.
   actions, 83 s), saving a password in Chromium's own popup and logging back in with its autofill
   (16 actions, 67 s), writing a file through Mousepad's Save dialog (10 actions, 48 s); 150k–370k
   input tokens a task, ~85% cached. About 0.6 GB of memory with Chromium open, ~0% CPU idle.
+
+### The web app
+
+laddu's web address (`DESKTOP_PUBLIC_URL`) serves a small React app (`apps/api/web`), bundled in
+memory when it's first opened (`src/web/app.ts`), so there's no build step.
+
+- **One permanent address.** Links and Slack buttons never carry a token: Slack keeps a button's
+  address for as long as the page it's on, so one that expired would work only sometimes.
+- **Signing in** (`src/web/sign-in.ts`): Sign in with Slack (`openid` only), when `SLACK_CLIENT_ID`,
+  `SLACK_CLIENT_SECRET` and an HTTPS address are set. It returns to `/slack/oauth`, like connecting a
+  Slack account, so existing apps need no new redirect URL. The token Slack returns is dropped, never
+  revoked: that could end the person's Slack connection too. Other installs get a one-time link by
+  DM; on the tailnet, Tailscale says who's asking.
+- **Sessions** (`src/web/sessions.ts`): an HttpOnly cookie, with only its hash on the host
+  (`.data/web-sessions.json`). They renew with use for up to 400 days and survive restarts, so a
+  deploy never signs anyone out. Every request checks `ALLOWED_SLACK_USERS`, and every few minutes
+  that Slack still has the person as active.
+- **Other sites** can't act through someone's session: anything but a read, and every websocket,
+  must come from this address, and no other site may frame it.
 
 ### The person's own computers
 

@@ -79,6 +79,25 @@ if (config.desktop || slackSignIn || picturesWork()) {
 			? `slack://app?team=${auth.team_id}&id=${appId}&tab=home`
 			: undefined,
 		auth.team_id,
+		async userId => {
+			try {
+				const { user } = await app.client.users.info({ user: userId })
+				return {
+					active: !!user && !user.deleted,
+					name: user?.profile?.first_name || user?.real_name || "",
+				}
+			} catch (error) {
+				// Only Slack saying they're gone ends access; Slack being unreachable doesn't.
+				const code = (error as { data?: { error?: string } }).data
+					?.error
+				return {
+					active:
+						code !== "user_not_found" &&
+						code !== "user_not_visible",
+					name: "",
+				}
+			}
+		},
 	)
 }
 if (config.desktop) startDesktopReaper(config)

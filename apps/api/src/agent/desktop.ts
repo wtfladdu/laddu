@@ -2,21 +2,40 @@
  * laddu's computer, from the bot's side. The desktop itself (display, XFCE, the tools Codex drives it
  * with) is runtime/desktop, in each person's container. This file:
  *
- * - signs links that open a person's desktop in their browser (one link, sent only to them);
- * - runs the gateway those links point to: it serves KasmVNC's web viewer from that person's
- *   container, logged in on this side (the login never reaches the browser). The page is
- *   view-only until the person takes control by clicking on the screen, and
- *   laddu's actions wait until they return it (VIEWER_CONTROL, runtime/desktop `control`).
- *   Nothing in a container is published.
+ * - runs the gateway, laddu's web address: people sign in there (web/) and get the web app
+ *   (apps/api/web), whose Computer page frames KasmVNC's web viewer from their own container,
+ *   logged in on this side (the login never reaches the browser). The viewer is view-only until
+ *   the person takes control with the page's button, and laddu's actions wait until they return it
+ *   (VIEWER_CONTROL, runtime/desktop `control`). Nothing in a container is published.
  * - stops desktops nobody has used or watched for a while (files and browser logins stay).
  */
 import type { App } from "@slack/bolt"
 import { pictureFile } from "../appearance"
 import type { BotConfig } from "../config"
 import { paths } from "../config"
-import { readJson, writeJsonPrivate, writePrivate } from "../files"
+import { readJson, writeJsonPrivate } from "../files"
 import { refreshHome } from "../slack/home"
 import { noticeMessage, systemName } from "../slack/system"
+import { appFile, appPage } from "../web/app"
+import {
+	createLink,
+	createSession,
+	endSession,
+	endSessions,
+	LINK_MINUTES,
+	linkWorks,
+	readSession,
+	renewSession,
+	SESSION_DAYS,
+	useLink,
+} from "../web/sessions"
+import {
+	canSignIn,
+	finishSignIn,
+	isSignIn,
+	safeNext,
+	startSignIn,
+} from "../web/sign-in"
 import {
 	CONTAINER_HOME,
 	CONTAINER_TOOLS_DIR,
@@ -30,8 +49,9 @@ type WebClient = App["client"]
 type DesktopMode = "watch" | "drive"
 type Owner = { teamId: string; userId: string }
 
-const LINK_HOURS = 12
-const COOKIE = "laddu_desktop"
+const COOKIE = "laddu_session"
+/** Where the Computer page frames the viewer; its own files and socket are relative to this. */
+const SCREEN = "/screen"
 
 /**
  * Changes to KasmVNC's viewer page (GPL/MPL; its files are left as they are, the page is restyled
@@ -134,6 +154,7 @@ const VIEWER_TITLE = `<script>new MutationObserver(() => { if (document.title !=
  * - view_only=true: until the person takes control (VIEWER_CONTROL, which also saves it).
  * - resize=remote: the desktop asked to match the window (VIEWER_CONTROL), and scaled to it until
  *   it does.
+ * - path: where its websocket is; it would otherwise use the root, wherever the page itself is.
  * Addresses with settings in them (links from before) are tidied too.
  */
 /**
@@ -155,15 +176,17 @@ for (const type of ["error", "unhandledrejection"])
 		console.warn("[laddu] viewer error:", error)
 	})</script>`
 
-const VIEWER_SETTINGS = `<script>try { for (const [name, value] of Object.entries({ enable_threading: "false", view_only: "true", resize: "remote" })) localStorage.setItem(name, value) } catch {}
+const VIEWER_SETTINGS = `<script>try { for (const [name, value] of Object.entries({ enable_threading: "false", view_only: "true", resize: "remote", path: "${SCREEN.slice(1)}/websockify" })) localStorage.setItem(name, value) } catch {}
 if (location.search) history.replaceState(null, "", location.pathname)</script>`
 
 /**
- * Taking control, on the same connection: the page starts view-only (the viewer's own setting, so
- * nothing it sends reaches the desktop) and turns that off the moment the person clicks on the
- * screen; clicking outside it (the bars around it), or leaving the tab or window, turns it back on.
- * While they have control the page tells the bot every 10 s (/_laddu/control), and laddu's actions
- * wait (runtime/desktop `control`).
+ * Taking control, on the same connection: the viewer starts view-only (its own setting, so nothing
+ * it sends reaches the desktop), and the page around it (apps/api/web) turns that off and on with
+ * its Take control and Give back buttons, by message. Clicks on the screen never do: people took
+ * control by accident. Only the page that frames it, from this address, is listened to. Leaving
+ * the tab for a minute gives control back, so laddu isn't kept waiting; a glance at another window
+ * (a password manager) doesn't. While they have control the viewer tells the bot every 10 s
+ * (/_laddu/control), and laddu's actions wait (runtime/desktop `control`).
  *
  * The viewer only asks the desktop to match its window when it isn't view-only, so while the
  * person watches, the page lifts view-only for a moment after connecting and after each resize of
@@ -181,6 +204,7 @@ const VIEWER_CONTROL = `<script>addEventListener("DOMContentLoaded", () => {
 		viewOnly.checked = on
 		viewOnly.dispatchEvent(new Event("change"))
 	}
+	const report = () => parent.postMessage({ laddu: "screen", connected: root.classList.contains("noVNC_connected"), control: mine }, location.origin)
 	const set = on => {
 		if (on === mine) return
 		mine = on
@@ -189,10 +213,14 @@ const VIEWER_CONTROL = `<script>addEventListener("DOMContentLoaded", () => {
 		clearInterval(beat)
 		if (on) beat = setInterval(() => tell(true), 10000)
 		tell(on)
+		report()
 	}
-	// Only a click on the screen takes control (capture phase, before the viewer's own handlers, so
-	// that click also lands); clicking anywhere else gives it back.
-	addEventListener("pointerdown", event => set(root.classList.contains("noVNC_connected") && event.target instanceof HTMLCanvasElement && box.contains(event.target)), true)
+	addEventListener("message", event => {
+		if (event.origin !== location.origin || event.source !== parent || event.data?.laddu !== "control") return
+		set(event.data.on === true && root.classList.contains("noVNC_connected"))
+		if (mine) screen()?.focus()
+		report()
+	})
 	// Sizing the desktop to the window. The viewer asks 500 ms after a resize of the window (its own
 	// or the one dispatched here), if it isn't view-only by then.
 	let fitting = 0
@@ -207,8 +235,7 @@ const VIEWER_CONTROL = `<script>addEventListener("DOMContentLoaded", () => {
 		}, 800)
 	}
 	addEventListener("resize", event => { if (event.isTrusted) fit() })
-	// Meanwhile nothing the person does reaches the desktop, unless it's the click taking control
-	// (handled above, first).
+	// Meanwhile nothing the person does reaches the desktop.
 	for (const type of ["pointerdown", "pointerup", "pointermove", "mousedown", "mouseup", "mousemove", "wheel", "contextmenu", "touchstart", "touchmove", "touchend", "keydown", "keyup", "keypress"])
 		addEventListener(type, event => {
 			if (fitting && !mine) {
@@ -216,9 +243,12 @@ const VIEWER_CONTROL = `<script>addEventListener("DOMContentLoaded", () => {
 				if (event.cancelable && type !== "pointermove" && type !== "mousemove") event.preventDefault()
 			}
 		}, { capture: true, passive: false })
-	addEventListener("blur", () => set(false))
 	addEventListener("pagehide", () => set(false))
-	document.addEventListener("visibilitychange", () => { if (document.hidden) set(false) })
+	let away = 0
+	document.addEventListener("visibilitychange", () => {
+		clearTimeout(away)
+		if (document.hidden) away = setTimeout(() => set(false), 60000)
+	})
 
 	// Disconnected: what happened, and Reconnect (a fresh page: if the link has run out meanwhile,
 	// that's the page saying so). The viewer's own error, if any, is its status banner's text.
@@ -244,6 +274,7 @@ const VIEWER_CONTROL = `<script>addEventListener("DOMContentLoaded", () => {
 		// Once connected, the desktop takes the window's size (once the viewer knows it can ask).
 		if (root.classList.contains("noVNC_connected") && !connected) setTimeout(fit, 1000)
 		if (root.classList.contains("noVNC_connected")) connected = true
+		report()
 		if (!root.classList.contains("noVNC_disconnected")) return
 		set(false)
 		const status = document.getElementById("noVNC_status")
@@ -490,66 +521,19 @@ const desktop = () => `${CONTAINER_TOOLS_DIR}/desktop`
 
 // ---- links ---------------------------------------------------------------------------------
 
-/** Kept on disk so links sent before a restart keep working until they expire. */
-const keyFile = `${paths.dataDir}/desktop-link-key`
-let linkKey: string | null = null
-
-async function key(): Promise<string> {
-	if (linkKey) return linkKey
-	const file = Bun.file(keyFile)
-	if (await file.exists()) linkKey = (await file.text()).trim()
-	else {
-		linkKey = Array.from(crypto.getRandomValues(new Uint8Array(32)), byte =>
-			byte.toString(16).padStart(2, "0"),
-		).join("")
-		await writePrivate(keyFile, linkKey)
-	}
-	return linkKey
+/**
+ * The Computer page's permanent address for this person, or null when their install can't sign them
+ * in there (no Sign in with Slack, and they aren't on the tailnet). It holds no token, so it can
+ * be bookmarked, and sits in a Slack button for as long as Slack keeps it.
+ */
+export function computerUrl(config: BotConfig, owner: Owner): string | null {
+	const { tailnetUrl, tailnetUsers } = config.desktopViewer
+	return (tailnetUrl && tailnetUsers.has(owner.userId)) || canSignIn(config)
+		? `${viewerUrl(config, owner)}/computer`
+		: null
 }
 
-const sign = async (payload: string) =>
-	new Bun.CryptoHasher("sha256", await key())
-		.update(payload)
-		.digest("base64url")
-
-/** Constant-time comparison, so response timing doesn't leak how much of a signature was right. */
-function sameString(a: string, b: string): boolean {
-	if (a.length !== b.length) return false
-	let difference = 0
-	for (let i = 0; i < a.length; i++)
-		difference |= a.charCodeAt(i) ^ b.charCodeAt(i)
-	return difference === 0
-}
-
-async function grantToken(owner: Owner): Promise<string> {
-	const expires = Date.now() + LINK_HOURS * 3_600_000
-	const payload = [owner.teamId, owner.userId, expires].join(".")
-	return `${payload}.${await sign(payload)}`
-}
-
-async function verify(token: string | null | undefined): Promise<Owner | null> {
-	const parts = token?.split(".") ?? []
-	if (parts.length !== 4) return null
-	const [teamId, userId, expires, signature] = parts as [
-		string,
-		string,
-		string,
-		string,
-	]
-	if (!sameString(signature, await sign(parts.slice(0, 3).join("."))))
-		return null
-	if (Number(expires) < Date.now()) return null
-	return { teamId, userId }
-}
-
-export async function desktopLink(
-	config: BotConfig,
-	owner: Owner,
-): Promise<string> {
-	return `${viewerUrl(config, owner)}/open/${await grantToken(owner)}`
-}
-
-/** Where this person opens the viewer: their tailnet address if they're listed for it. */
+/** Where this person opens the web app: their tailnet address if they're listed for it. */
 function viewerUrl(config: BotConfig, owner: Owner): string {
 	const { publicUrl, tailnetUrl, tailnetUsers } = config.desktopViewer
 	return tailnetUrl && tailnetUsers.has(owner.userId) ? tailnetUrl : publicUrl
@@ -574,8 +558,7 @@ function tailnetOwner(
 // ---- where people find their link ---------------------------------------------------------
 
 /**
- * laddu's Home tab in Slack (private to each person, slack/home.ts) is where the link lives: redrawn
- * with a fresh one every time they open it, and whenever laddu uses the computer for them. Threads
+ * laddu's Home tab in Slack (private to each person, slack/home.ts) is where the link lives. Threads
  * only get a note the first time someone's laddu uses its computer, so links don't pile up.
  */
 
@@ -583,8 +566,7 @@ function tailnetOwner(
 const introducedFile = `${paths.dataDir}/desktop-introduced.json`
 
 /**
- * laddu started using its computer for someone: their Home tab gets a fresh link, and the very
- * first time, they get a private note (in their DM with laddu) saying where to find it.
+ * laddu started using its computer for someone: their Home tab shows it, and the very first time, they get a private note (in their DM with laddu) saying where to find it.
  */
 export async function computerInUse(
 	client: WebClient,
@@ -614,7 +596,7 @@ export async function computerInUse(
  * Sends the person's link privately: durably in the current DM thread if they're already in a DM
  * with laddu, or by opening their DM with laddu when called from a channel or group DM (falling
  * back to an ephemeral message in `target.channel` only if opening the DM fails). Never posts
- * visibly in a shared channel or group thread: anyone there could open it.
+ * visibly in a shared channel or group thread: anyone there could open a one-time link.
  */
 export async function sendDesktopLink(
 	client: WebClient,
@@ -622,13 +604,17 @@ export async function sendDesktopLink(
 	target: Owner & { channel: string; threadTs?: string },
 	lead?: string,
 ): Promise<"dm" | "thread" | "ephemeral"> {
-	const link = await desktopLink(config, target)
+	const url = computerUrl(config, target)
+	const link =
+		url ?? `${viewerUrl(config, target)}/open/${createLink(target)}`
 	const message = noticeMessage({
 		icon: ":desktop_computer:",
 		title: `${systemName()}'s computer`,
 		text: lead,
 		link: { label: "Watch or take over", url: link },
-		footer: `Only for you; works for ${LINK_HOURS} hours. ${systemName()}'s Home tab always has a fresh link.`,
+		footer: url
+			? "Only you can open it. The address stays the same, so you can bookmark it."
+			: `Only for you. Signs you in once, within ${LINK_MINUTES} minutes.`,
 	})
 	if (target.channel.startsWith("D")) {
 		await client.chat.postMessage({
@@ -665,6 +651,7 @@ type Upstream = {
 	ip: string
 	logins: Record<DesktopMode, string>
 }
+const PERSON_CACHE_MS = 5 * 60_000
 const upstreams = new Map<string, { value: Upstream; at: number }>()
 const UPSTREAM_CACHE_MS = 30_000
 
@@ -797,25 +784,34 @@ type Socket = {
 	auth: string
 	protocol?: string
 	container: string
+	owner: string
 	backend?: WebSocket
 	queue: (string | ArrayBuffer | Uint8Array)[]
 }
 
-/** A page instead of the desktop: laddu, what happened, and what to do (`action`, a link). */
+/** Nobody else's page may frame laddu's: it could trick people into clicking on it. */
+const HTML = {
+	"content-type": "text/html; charset=utf-8",
+	"cache-control": "no-store",
+	"content-security-policy": "frame-ancestors 'self'",
+	"referrer-policy": "same-origin",
+}
+
+/**
+ * A page instead of the app: laddu, what happened, and what to do (`action`: a link, or a button
+ * that posts to `href`). It can show inside the Computer page's frame, so it opens in the whole tab.
+ */
 const page = (
 	status: number,
 	title: string,
 	text: string,
-	action?: { href: string; label: string },
+	action?: { href: string; label: string; post?: boolean },
 ) =>
 	new Response(
-		`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>laddu's computer</title><link rel="icon" href="${VIEWER_ICON}">${VIEWER_FONT}<style>body{margin:0}${NOTE_STYLE}</style><main class="laddu_screen"><div class="laddu_note"><img src="/_laddu/laddu-mark.webp?v=2" alt=""><div><h1>${title}</h1><p>${text}</p>${action ? `<a class="laddu_button" href="${action.href}">${action.label}</a>` : ""}</div></div></main></html>`,
+		`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>laddu</title><link rel="icon" href="${VIEWER_ICON}">${VIEWER_FONT}<style>body{margin:0}${NOTE_STYLE}</style><main class="laddu_screen"><div class="laddu_note"><img src="/_laddu/laddu-mark.webp?v=2" alt=""><div><h1>${title}</h1><p>${text}</p>${!action ? "" : action.post ? `<form method="post" action="${action.href}" target="_top"><button class="laddu_button">${action.label}</button></form>` : `<a class="laddu_button" href="${action.href}" target="${action.href ? "_top" : "_self"}">${action.label}</a>`}</div></div></main></html>`,
 		{
 			status,
-			headers: {
-				"content-type": "text/html; charset=utf-8",
-				"cache-control": "no-store",
-			},
+			headers: HTML,
 		},
 	)
 
@@ -827,19 +823,25 @@ function cookie(request: Request, name: string): string | undefined {
 }
 
 /**
- * laddu's web address: the desktop viewer, and `slackOAuth` (Slack's redirect back after someone
- * connects their Slack account) at /slack/oauth. Started for either. `slackHome` opens laddu's Home
- * tab in Slack, where people get a fresh link.
+ * laddu's web address: signing in, the web app with the desktop viewer, and `slackOAuth` (Slack's
+ * redirect back after someone connects their Slack account) at /slack/oauth. Started for either.
+ * `slackHome` opens laddu's Home tab in Slack. `about` says whether someone still belongs to the
+ * workspace, and their name.
  */
 export function startDesktopGateway(
 	config: BotConfig,
 	slackOAuth?: (request: Request) => Promise<Response>,
 	slackHome?: string,
 	teamId?: string,
-): void {
+	about: (
+		userId: string,
+	) => Promise<{ active: boolean; name: string }> = async () => ({
+		active: true,
+		name: "",
+	}),
+): { stop: () => void } | undefined {
 	const { host, port, publicUrl, tailnetUrl, tailnetPort } =
 		config.desktopViewer
-	const secure = publicUrl.startsWith("https:")
 	const origins = new Set(
 		[publicUrl, tailnetUrl].flatMap(url =>
 			url ? [new URL(url).origin] : [],
@@ -848,16 +850,89 @@ export function startDesktopGateway(
 	const toSlack = slackHome
 		? { href: slackHome, label: "Open laddu in Slack" }
 		: undefined
+	const again = { href: "/login", label: "Sign in with Slack" }
+
+	const people = new Map<
+		string,
+		{ at: number; is: { active: boolean; name: string } }
+	>()
+	/** Checked on every request (Slack's part every few minutes): leaving the workspace ends access. */
+	const mayOpen = async ({ userId }: Owner) => {
+		if (config.allowedUsers !== "*" && !config.allowedUsers.has(userId))
+			return null
+		let known = people.get(userId)
+		if (!known || Date.now() - known.at > PERSON_CACHE_MS) {
+			known = { at: Date.now(), is: await about(userId) }
+			people.set(userId, known)
+		}
+		return known.is.active ? known.is : null
+	}
+	const sockets = new Set<Bun.ServerWebSocket<Socket>>()
 
 	/** `tailnet`: the listener behind `tailscale serve`, where Tailscale says who's asking. */
-	const serve = (port: number, tailnet: boolean) =>
-		Bun.serve<Socket>({
+	const serve = (port: number, tailnet: boolean) => {
+		const secure = ((tailnet && tailnetUrl) || publicUrl).startsWith(
+			"https:",
+		)
+		const sessionCookie = (token: string, days = SESSION_DAYS) =>
+			`${COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${days * 86_400}${secure ? "; Secure" : ""}`
+		const signedIn = async (person: Owner, next: string) =>
+			new Response(null, {
+				status: 303,
+				headers: {
+					location: next,
+					"set-cookie": sessionCookie(await createSession(person)),
+					"cache-control": "no-store",
+				},
+			})
+		const notAllowed = () =>
+			page(
+				403,
+				"You can’t use this laddu",
+				"Ask whoever runs it to give you access.",
+				toSlack,
+			)
+		return Bun.serve<Socket>({
 			hostname: tailnet ? "127.0.0.1" : host,
 			port,
 			// The events stream stays open as long as the page does.
 			idleTimeout: 0,
 			async fetch(request, server) {
 				const url = new URL(request.url)
+				if (
+					url.pathname === "/slack/oauth" &&
+					config.slackSignIn &&
+					teamId &&
+					isSignIn(request)
+				) {
+					const result = await finishSignIn(
+						request,
+						config.slackSignIn,
+						teamId,
+						name => cookie(request, name),
+					)
+					if (!("problem" in result))
+						return (await mayOpen(result.person))
+							? signedIn(result.person, result.next)
+							: notAllowed()
+					if (result.problem === "workspace")
+						return page(
+							403,
+							"That’s a different workspace",
+							"Sign in with the Slack workspace this laddu belongs to.",
+							again,
+						)
+					return page(
+						result.problem === "slack" ? 502 : 400,
+						"You’re not signed in",
+						result.problem === "cancelled"
+							? "The sign-in was cancelled."
+							: result.problem === "expired"
+								? "That sign-in took too long, or started in another browser."
+								: "Slack didn’t finish the sign-in.",
+						again,
+					)
+				}
 				if (url.pathname === "/slack/oauth" && slackOAuth)
 					return slackOAuth(request)
 				// The pictures people give laddu, for Slack to fetch (see appearance.ts).
@@ -881,50 +956,138 @@ export function startDesktopGateway(
 					return new Response(Bun.file(`${ASSETS}${asset}`), {
 						headers: { "cache-control": "public, max-age=86400" },
 					})
-				const opened = url.pathname.match(/^\/open\/([^/]+)$/)
-				if (opened) {
-					const token = opened[1]!
-					if (!(await verify(token)))
-						return page(
-							403,
-							"This link has expired",
-							`Links last ${LINK_HOURS} hours. laddu’s Home tab in Slack always has a fresh one.`,
-							toSlack,
-						)
-					// The viewer's requests (page, assets, its websocket) carry this instead of the link.
-					return new Response(null, {
-						status: 303,
-						headers: {
-							// The viewer's settings are saved by the page itself (VIEWER_SETTINGS).
-							location: "/",
-							"set-cookie": `${COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${LINK_HOURS * 3600}${secure ? "; Secure" : ""}`,
-							"cache-control": "no-store",
-						},
-					})
-				}
+				const file = asset && (await appFile(asset))
+				if (file) return file
 
-				const grant =
-					(await verify(cookie(request, COOKIE))) ??
-					(tailnet ? tailnetOwner(config, teamId, request) : null)
-				if (!grant)
-					return page(
-						401,
-						"Open your computer from Slack",
-						"It opens from laddu’s Home tab in Slack, where only you can see the link.",
-						toSlack,
-					)
-
+				// The cookie alone isn't enough to change anything or open a websocket: a page on another
+				// site (or another localhost port) could send one with it. Only pages served here may.
 				const websocket =
 					request.headers.get("upgrade")?.toLowerCase() ===
 					"websocket"
-				// The cookie alone isn't enough for a websocket or a control change: a page on another
-				// site (or another localhost port) could send one with it. Only the viewer served here may.
-				const origin = request.headers.get("origin")
 				if (
-					(websocket || request.method === "POST") &&
-					!origins.has(origin ?? "")
+					(websocket ||
+						(request.method !== "GET" &&
+							request.method !== "HEAD")) &&
+					!origins.has(request.headers.get("origin") ?? "")
 				)
 					return new Response("wrong origin", { status: 403 })
+
+				const opened = url.pathname.match(/^\/open\/([^/]+)$/)?.[1]
+				if (opened) {
+					// Opening it only asks; the button uses it up. So a link preview can't.
+					if (request.method === "POST") {
+						const person = useLink(opened)
+						if (person)
+							return (await mayOpen(person))
+								? signedIn(person, "/computer")
+								: notAllowed()
+					} else if (linkWorks(opened))
+						return page(
+							200,
+							"Open laddu’s computer",
+							"This signs you in on this browser.",
+							{
+								href: url.pathname,
+								label: "Continue",
+								post: true,
+							},
+						)
+					// Links from before there was a sign-in still get people to the right place.
+					if (canSignIn(config))
+						return Response.redirect("/computer", 303)
+					return page(
+						403,
+						"This link doesn’t work any more",
+						"Links work once, for a few minutes. Get a new one from laddu’s Home tab in Slack.",
+						toSlack,
+					)
+				}
+				if (url.pathname === "/login" && canSignIn(config) && teamId)
+					return startSignIn(
+						config.slackSignIn!,
+						teamId,
+						safeNext(url.searchParams.get("next")),
+					)
+				if (url.pathname === "/signed-out")
+					return page(
+						200,
+						"You’re signed out",
+						"See you soon.",
+						canSignIn(config) ? again : toSlack,
+					)
+
+				const token = cookie(request, COOKIE)
+				const session = await readSession(token)
+				const grant =
+					session ??
+					(tailnet ? tailnetOwner(config, teamId, request) : null)
+				const profile = grant && (await mayOpen(grant))
+				if (!grant || !profile) {
+					// Opening a page goes straight to Slack's sign-in and back; anything else is refused.
+					const navigating =
+						request.headers.get("sec-fetch-dest") === "document"
+					if (navigating && !grant && canSignIn(config))
+						return Response.redirect(
+							`/login?next=${encodeURIComponent(safeNext(url.pathname))}`,
+							303,
+						)
+					if (url.pathname.startsWith("/api/") || websocket)
+						return new Response("signed out", { status: 401 })
+					if (grant) return notAllowed()
+					return canSignIn(config)
+						? page(
+								401,
+								"You’re signed out",
+								"Sign in to open laddu’s computer.",
+								again,
+							)
+						: page(
+								401,
+								"Open your computer from Slack",
+								"Press Open computer on laddu’s Home tab in Slack to get a sign-in link.",
+								toSlack,
+							)
+				}
+				const owner = `${grant.teamId}/${grant.userId}`
+
+				if (url.pathname === "/")
+					return Response.redirect("/computer", 303)
+				if (url.pathname === "/computer")
+					return new Response(await appPage(), {
+						headers: {
+							...HTML,
+							...(session && token && (await renewSession(token))
+								? { "set-cookie": sessionCookie(token) }
+								: {}),
+						},
+					})
+				if (url.pathname === "/api/me")
+					return Response.json(
+						{
+							bot: systemName(),
+							name: profile.name,
+							// On the tailnet Tailscale says who they are: there's no session to end.
+							canSignOut: !!session,
+						},
+						{ headers: { "cache-control": "no-store" } },
+					)
+				if (
+					url.pathname === "/api/sign-out" &&
+					request.method === "POST"
+				) {
+					const { everywhere } = (await request
+						.json()
+						.catch(() => ({}))) as { everywhere?: boolean }
+					if (everywhere === true) {
+						await endSessions(grant)
+						for (const socket of sockets)
+							if (socket.data.owner === owner) socket.close()
+					} else if (token) await endSession(token)
+					return new Response(null, {
+						status: 204,
+						headers: { "set-cookie": sessionCookie("", 0) },
+					})
+				}
 
 				if (
 					url.pathname === "/_laddu/control" &&
@@ -949,11 +1112,25 @@ export function startDesktopGateway(
 					return eventStream(target.container)
 				}
 
+				if (!url.pathname.startsWith(`${SCREEN}/`))
+					return page(
+						404,
+						"Nothing here",
+						"This page doesn’t exist.",
+						{
+							href: "/computer",
+							label: "Open computer",
+						},
+					)
+				// On its own the viewer has no controls: they're on the page that frames it.
+				if (request.headers.get("sec-fetch-dest") === "document")
+					return Response.redirect("/computer", 303)
+
 				const forward = async (target: Upstream) => {
-					// One login, which can use the mouse and keyboard: the link is only ever the person's
-					// own, and the page keeps the viewer view-only until they take control.
+					// One login, which can use the mouse and keyboard: people only ever reach their own, and
+					// the page keeps the viewer view-only until they take control.
 					const auth = `Basic ${btoa(`drive:${target.logins.drive}`)}`
-					const path = `${url.pathname}${url.search}`
+					const path = `${url.pathname.slice(SCREEN.length)}${url.search}`
 					if (websocket) {
 						const protocol = request.headers
 							.get("sec-websocket-protocol")
@@ -965,6 +1142,7 @@ export function startDesktopGateway(
 								auth,
 								protocol,
 								container: target.container,
+								owner,
 								queue: [],
 							},
 							headers: protocol
@@ -998,6 +1176,10 @@ export function startDesktopGateway(
 					const html = viewerPage(await response.text())
 					const sent = new Headers(response.headers)
 					sent.delete("content-length")
+					sent.set(
+						"content-security-policy",
+						HTML["content-security-policy"],
+					)
 					return new Response(html, {
 						status: response.status,
 						headers: sent,
@@ -1026,6 +1208,7 @@ export function startDesktopGateway(
 			websocket: {
 				open(socket) {
 					const { data } = socket
+					sockets.add(socket)
 					viewers.set(
 						data.container,
 						(viewers.get(data.container) ?? 0) + 1,
@@ -1059,6 +1242,7 @@ export function startDesktopGateway(
 				},
 				close(socket) {
 					const { data } = socket
+					sockets.delete(socket)
 					data.backend?.close()
 					viewers.set(
 						data.container,
@@ -1071,9 +1255,11 @@ export function startDesktopGateway(
 				},
 			},
 		})
+	}
+	const servers: ReturnType<typeof serve>[] = []
 	try {
-		serve(port, false)
-		if (tailnetUrl) serve(tailnetPort, true)
+		servers.push(serve(port, false))
+		if (tailnetUrl) servers.push(serve(tailnetPort, true))
 	} catch (error) {
 		// Most likely another bot process (another workspace) has the port: laddu still works, but
 		// its links won't open. Each workspace needs its own DESKTOP_VIEWER_PORT.
@@ -1086,6 +1272,7 @@ export function startDesktopGateway(
 	console.log(
 		`[desktop] viewer gateway on ${host}:${port} (links: ${publicUrl})${tailnetUrl ? `; tailnet on 127.0.0.1:${tailnetPort} (${tailnetUrl})` : ""}`,
 	)
+	return { stop: () => servers.forEach(server => server.stop(true)) }
 }
 
 // ---- idle desktops -------------------------------------------------------------------------
