@@ -470,7 +470,7 @@ description; when a task matches one, read its `SKILL.md` in full and follow it.
   admins). It shows them a card with exactly what's shared and with whom; nothing is shared until
   they approve, so end your turn as it says. Only share their own skills, and only when they ask.
   After you change a skill they've shared, offer to share the update (same command; people who
-  auto-sync get it on their own). `share revoke skill <name>` stops sharing it.
+  have it are asked whether to update). `share revoke skill <name>` stops sharing it.
 
 ## Azure DevOps
 

@@ -97,25 +97,59 @@ test("a channel share reaches only current members; a 1:1 share only its person"
 	).toEqual(["lead-research"])
 })
 
-test("first share asks; accepting auto-sync makes later shares from that source arrive on their own", () => {
+test("accepting a skill covers that skill at that version, never later ones or updates", () => {
 	const store = emptyStore()
 	const first = share(store, "lead-research", channel).item
 	expect(react(store, ashima, first)).toBe("offer")
+	// Even from an older card's auto-sync button.
 	choose(store, ashima, first, "auto")
-	// Another skill into the same channel: no card this time.
-	const second = share(store, "outreach", channel).item
-	expect(react(store, ashima, second)).toBe("added")
-	// An update to an auto-synced item: a quiet changelog, once.
+	expect(react(store, ashima, share(store, "outreach", channel).item)).toBe(
+		"offer",
+	)
 	const updated = share(store, "lead-research", channel, "h2").item
-	expect(react(store, ashima, updated)).toBe("updated")
+	expect(react(store, ashima, updated)).toBe("offer")
+	expect(activeFor(store, ashima, everyoneIn)[0]!.version).toBe(1)
+	choose(store, ashima, updated, "pinned")
 	expect(react(store, ashima, updated)).toBe("none")
-	// A different channel is a different source: asked again.
-	const other = share(store, "x", {
-		type: "channel",
-		channelId: "COTHER",
-		name: "other",
-	}).item
-	expect(react(store, ashima, other)).toBe("offer")
+	expect(activeFor(store, ashima, everyoneIn)[0]!.version).toBe(2)
+})
+
+test("a skill auto-synced before updates were a choice stays at the version they had", () => {
+	const store = emptyStore()
+	const item = share(store, "lead-research", channel).item
+	store.people[`${team}-${ashima.userId}`] = {
+		consent: { "channel:CSALES": "auto" },
+		subs: { [item.id]: { mode: "auto", version: 1 } },
+	}
+	share(store, "lead-research", channel, "h2")
+	expect(activeFor(store, ashima, everyoneIn)[0]!.version).toBe(1)
+	expect(react(store, ashima, item)).toBe("offer")
+	// Its files are still needed.
+	expect(versionsInUse(store).get(item.id)).toEqual(new Set([1, 2]))
+	// And the old consent doesn't bring in anything new.
+	expect(react(store, ashima, share(store, "next", channel).item)).toBe(
+		"offer",
+	)
+})
+
+test("accepting auto-sync for a key makes later keys from that source arrive on their own", () => {
+	const store = emptyStore()
+	const key = (name: string, hash = "h1") =>
+		publish(store, {
+			teamId: team,
+			kind: "key",
+			name,
+			scope: channel,
+			qualifier: "sales",
+			publisher: kamal.userId,
+			hash,
+			note: "",
+			files: [],
+		}).item
+	choose(store, ashima, key("ONE"), "auto")
+	expect(react(store, ashima, key("TWO"))).toBe("added")
+	expect(react(store, ashima, key("ONE", "h2"))).toBe("updated")
+	expect(react(store, ashima, key("ONE", "h2"))).toBe("none")
 })
 
 test("pinned stays on its version and asks again about updates; declined hears nothing", () => {
@@ -138,11 +172,17 @@ test("pinned stays on its version and asks again about updates; declined hears n
 	)
 })
 
-test("admin shares to Everyone are on by default, without a card, and the switch turns them off", () => {
+test("a skill for Everyone is offered like any other; ones shared before that stay on", () => {
 	const store = emptyStore()
 	const item = share(store, "house-style", { type: "everyone" }).item
-	expect(react(store, ashima, item)).toBe("none")
+	expect(react(store, ashima, item)).toBe("offer")
+	expect(activeFor(store, ashima, nobodyIn)).toHaveLength(0)
+	choose(store, ashima, item, "pinned")
 	expect(activeFor(store, ashima, nobodyIn)).toHaveLength(1)
+	const old = share(store, "old-style", { type: "everyone" }).item
+	delete old.offered
+	expect(react(store, ashima, old)).toBe("none")
+	expect(activeFor(store, ashima, nobodyIn)).toHaveLength(2)
 	store.people[`${team}-${ashima.userId}`]!.everyoneOff = true
 	expect(activeFor(store, ashima, nobodyIn)).toHaveLength(0)
 })

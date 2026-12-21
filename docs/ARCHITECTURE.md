@@ -88,7 +88,7 @@ apps/
       slack/approvals.ts the person's Allow / Don't allow before risky actions as them
       agent/actions.ts which bot API requests need that OK, and which changed something outside
       shares.ts        the share store (`.data/shares.json`): what's shared with whom, each
-                       recipient's choice (auto-sync, pinned, off), open cards
+                       recipient's choice, open cards
       agent/shared.ts  shared items as files: versions on the host, each person's accepted ones
                        mounted read-only at /opt/laddu/shared
       slack/shares.ts  sharing skills and keys in Slack: the sender's and recipients' cards,
@@ -637,12 +637,16 @@ Adapted from [Hermes Agent](https://github.com/nousresearch/hermes-agent) (MIT, 
   correction) or **Deny**. Anyone can share into a channel they're in or with one person; only
   admins (`OWNER_SLACK_USER_ID` plus `ADMIN_SLACK_USER_IDS`) with Everyone. Approved, the content is
   kept on the host per version (`.data/shares/content/`) and recorded in `.data/shares.json`
-  (`shares.ts`). The first share from a publisher (1:1) or a channel asks each recipient once in a
-  DM: **Accept & auto-sync updates** (later shares from that source arrive with a quiet one-line
-  note, **Pin** / **Unsubscribe**), **Accept this version only** (pinned; updates ask again) or
-  **Decline** (that item only). Admin shares to Everyone are on without a card, with a switch on the
-  Home tab. Channel scope follows live membership: `member_joined_channel` offers what was shared
-  there (or adds it, if they'd accepted auto-sync), `member_left_channel` removes it. Each person's
+  (`shares.ts`). **Skills** ask each recipient in a DM, one at a time: **Add** or **Decline**. A skill
+  runs with their own access, so accepting one covers only that skill at that version: a new version
+  asks again (**Update** / **Not now**), and they keep the one they have meanwhile. That includes
+  skills for Everyone; ones shared that way before people were asked (no `offered` in the store) stay
+  on. A skill someone chose to auto-sync before then counts as added at the version they had.
+  **Keys** can auto-sync: **Accept & auto-sync updates** covers later keys from that source too, with
+  a quiet one-line note (**Pin** / **Unsubscribe**); **Accept this version only** asks about updates;
+  admins' keys for Everyone are on without a card. A switch on the Home tab turns off everything
+  shared with Everyone. Channel scope follows live membership: `member_joined_channel` offers what
+  was shared there, `member_left_channel` removes it. Each person's
   accepted items are laid out in `.data/shares/people/<team>-<user>/` (`agent/shared.ts`), built
   aside and swapped in, and bind-mounted read-only at `/opt/laddu/shared`, so the agent can't change
   them and a revoke takes them away at once. Each share has its own folder, named from IDs only
@@ -658,10 +662,10 @@ Adapted from [Hermes Agent](https://github.com/nousresearch/hermes-agent) (MIT, 
   against the offered or pinned version after a live membership check. A preview leaves the
   subscription and files alone. After acceptance, **Use shared** selects that share by ID across conversations
   until **Use default again**, unsubscribe or revoke. The original files stay untouched.
-  Auto-sync notices and Home report additions, changes and removals without showing file contents.
+  Offers and Home report additions, changes and removals without showing file contents.
   A shadowed skill stays reachable by its path and is flagged on the Home tab
   (yours, or another shared one, is used by name), which also shows each shared skill's source, scope,
-  version and sync mode (View, Pin, Auto-sync, Unsubscribe) and what the person shared (Stop
+  version (View, Add, Update, Remove) and what the person shared (Stop
   sharing). Rules that keep this honest:
   - **Approve rechecks.** Approve checks again, live, that the publisher may still share it (still
     an admin for Everyone, still in the channel, the person still uses laddu); if not, nothing is

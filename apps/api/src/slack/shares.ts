@@ -5,11 +5,11 @@
  * - **Sender**: every share (laddu's `share skill …`, or Share… on the Home tab) first shows the
  *   person exactly what was understood: the skill, its files, who it reaches. Approve publishes it;
  *   Something else… opens a box to correct the request, which goes back to laddu; Deny drops it.
- * - **Recipient**: the first share from a publisher or channel asks each recipient once: Accept &
- *   auto-sync updates, Accept this version only, Decline. Once they auto-sync a source, later
- *   shares from it arrive with a quiet one-line note (Pin / Unsubscribe).
- * - **Home tab**: where each shared skill came from, its version and sync mode, with controls; what
- *   they've shared, with Revoke; and a switch for admins' shares to Everyone.
+ * - **Recipient**: each skill asks once, Add or Decline, and a new version asks again, Update or Not
+ *   now. Keys also offer auto-sync: once they auto-sync a source, later keys from it arrive with a
+ *   quiet one-line note (Pin / Unsubscribe).
+ * - **Home tab**: where each shared skill came from and its version, with controls; what they've
+ *   shared, with Revoke; and a switch for admins' shares to Everyone.
  *
  * Channel scope follows live membership: joining offers what was shared there, leaving removes it.
  */
@@ -440,7 +440,7 @@ function senderBlocks(pending: PendingShare, current?: SharedItem): Block[] {
 			],
 		},
 		context(
-			`${pending.kind === "key" ? `:warning:  Their ${systemName()}s can read and use this key until you stop sharing it. ` : ""}Each person is asked once; if they accept auto-sync, updates you share later reach them on their own. They get a read-only copy.${pending.kind === "skill" ? " Their own skills take priority by default." : ""} ${pending.ephemeral ? "Only you can see this." : `For <@${pending.userId}> only.`}`,
+			`${pending.kind === "key" ? `:warning:  Their ${systemName()}s can read and use this key until you stop sharing it. ` : ""}${pending.kind === "skill" ? "Each person chooses whether to add it, and whether to update when you share a new version. They get a read-only copy. Their own skills take priority by default." : "Each person is asked once; if they accept auto-sync, updates you share later reach them on their own. They get a read-only copy."} ${pending.ephemeral ? "Only you can see this." : `For <@${pending.userId}> only.`}`,
 		),
 	]
 }
@@ -729,23 +729,44 @@ function offerBlocks(item: SharedItem, offer: Offer, update: boolean): Block[] {
 		),
 		{
 			type: "actions",
-			elements: [
-				button(
-					"Accept & auto-sync updates",
-					"laddu_share_auto",
-					offer.id,
-					"primary",
-				),
-				button(
-					"Accept this version only",
-					"laddu_share_pinned",
-					offer.id,
-				),
-				button("Decline", "laddu_share_decline", offer.id),
-			],
+			elements:
+				item.kind === "skill"
+					? [
+							button(
+								update ? `Update to v${item.version}` : "Add",
+								"laddu_share_pinned",
+								offer.id,
+								"primary",
+							),
+							update
+								? button(
+										"Not now",
+										"laddu_share_later",
+										offer.id,
+									)
+								: button(
+										"Decline",
+										"laddu_share_decline",
+										offer.id,
+									),
+						]
+					: [
+							button(
+								"Accept & auto-sync updates",
+								"laddu_share_auto",
+								offer.id,
+								"primary",
+							),
+							button(
+								"Accept this version only",
+								"laddu_share_pinned",
+								offer.id,
+							),
+							button("Decline", "laddu_share_decline", offer.id),
+						],
 		},
 		context(
-			`Your ${systemName()} gets a read-only copy as *${escape(qualifiedName(item))}*.${item.kind === "skill" ? " Your own skills take priority by default. You can compare and choose on the Home tab." : " Change your mind any time on the Home tab."}`,
+			`${item.kind === "skill" ? (update ? "You keep the version you have until you update." : `Your ${systemName()} gets a read-only copy and uses it with your access. It only changes when you update it.`) : `Your ${systemName()} gets a read-only copy as *${escape(qualifiedName(item))}*. Change your mind any time on the Home tab.`}`,
 		),
 	]
 }
@@ -796,9 +817,15 @@ async function deliver(
 			ts: "",
 			offeredAt: Date.now(),
 		}
+		// New to them, even if it's an update to people who have it already.
+		const has = subscriptionFor(store.people[personKey(person)], item)
 		const posted = await dm(client, person, {
 			text: `${item.publisher} shared the ${noun(item.kind)} ${item.name}`,
-			blocks: offerBlocks(item, offer, !isNew),
+			blocks: offerBlocks(
+				item,
+				offer,
+				item.kind === "skill" ? !!has : !isNew,
+			),
 		})
 		Object.assign(offer, posted)
 		store.offers.push(offer)
@@ -1101,7 +1128,7 @@ export async function approve(
 		`[shares] ${personKey(pending)}: shared ${item.kind} ${item.name} v${item.version} with ${item.qualifier} (${JSON.stringify(counts)})`,
 	)
 	const parts =
-		pending.scope.type === "everyone"
+		pending.scope.type === "everyone" && !item.offered
 			? [
 					`on for ${reached.length} ${reached.length === 1 ? "person" : "people"} (they can switch it off)`,
 				]
@@ -1639,11 +1666,15 @@ async function sharedSection(
 				? item.scope.type === "everyone"
 					? "off (switched off below)"
 					: "not added"
-				: sub.mode === "pinned"
-					? `pinned at v${sub.version}${item.version > sub.version ? ` (v${item.version} available)` : ""}`
-					: sub.mode === "auto"
-						? `v${item.version}, ${MODES.auto}`
-						: "unsubscribed"
+				: sub.mode === "pinned" && kind === "skill"
+					? `v${sub.version}${item.version > sub.version ? ` (update available: v${item.version})` : ""}`
+					: sub.mode === "pinned"
+						? `pinned at v${sub.version}${item.version > sub.version ? ` (v${item.version} available)` : ""}`
+						: sub.mode === "auto"
+							? `v${item.version}, ${MODES.auto}`
+							: kind === "skill"
+								? "not added"
+								: "unsubscribed"
 			const options = [
 				// A key's value is never shown in Slack.
 				...(kind === "skill"
@@ -1660,7 +1691,22 @@ async function sharedSection(
 							},
 						]
 					: []),
-				...(sub?.mode !== "auto"
+				...(kind === "skill" &&
+				(!sub ||
+					sub.mode === "off" ||
+					(sub.mode === "pinned" && item.version > sub.version))
+					? [
+							{
+								text: plain(
+									sub?.mode === "pinned"
+										? `Update to v${item.version}`
+										: "Add",
+								),
+								value: `pinned|${item.id}`,
+							},
+						]
+					: []),
+				...(kind === "key" && sub?.mode !== "auto"
 					? [
 							{
 								text: plain("Accept & auto-sync"),
@@ -1668,7 +1714,7 @@ async function sharedSection(
 							},
 						]
 					: []),
-				...(sub?.mode !== "pinned"
+				...(kind === "key" && sub?.mode !== "pinned"
 					? [
 							{
 								text: plain("Pin this version"),
@@ -1677,7 +1723,14 @@ async function sharedSection(
 						]
 					: []),
 				...(sub && sub.mode !== "off"
-					? [{ text: plain("Unsubscribe"), value: `off|${item.id}` }]
+					? [
+							{
+								text: plain(
+									kind === "skill" ? "Remove" : "Unsubscribe",
+								),
+								value: `off|${item.id}`,
+							},
+						]
 					: []),
 			]
 			blocks.push({
@@ -2046,7 +2099,7 @@ async function compareSkill(
 					? "Preview only. Accept the skill on the Skills tab before choosing it by name."
 					: target.preferred
 						? "You use this skill by name across your conversations. Choose Use default again from the Skills tab to revert."
-						: "Use shared gives this skill priority across your conversations and follows your sync setting. Your files stay intact. Choose Use default again from the Skills tab to revert.",
+						: "Use shared gives this skill priority across your conversations, at the version you have. Your files stay intact. Choose Use default again from the Skills tab to revert.",
 			),
 		],
 	}
@@ -2347,10 +2400,12 @@ export function registerShares(
 			await saveShares()
 			await syncPerson(client, person)
 			await update(
-				choice === "auto"
+				choice === "auto" && item.kind === "key"
 					? `:white_check_mark:  Added *${escape(qualifiedName(item))}*; updates from <@${item.publisher}> ${item.scope.type === "channel" ? `in ${scopeLabel(item.scope)}` : ""} arrive on their own.`
 					: choice === "pinned"
-						? `:pushpin:  Added *${escape(qualifiedName(item))}* v${offer.version}; you'll be asked about updates.`
+						? item.kind === "skill"
+							? `:white_check_mark:  You have *${escape(item.name)}* v${offer.version} from <@${item.publisher}>.`
+							: `:pushpin:  Added *${escape(qualifiedName(item))}* v${offer.version}; you'll be asked about updates.`
 						: `Declined *${escape(qualifiedName(item))}*.`,
 			)
 			void refreshHome(client, person).catch(() => {})
@@ -2358,6 +2413,33 @@ export function registerShares(
 	answer("laddu_share_auto", "auto")
 	answer("laddu_share_pinned", "pinned")
 	answer("laddu_share_decline", "off")
+	/** Not now: the card goes, the version they have stays. */
+	app.action("laddu_share_later", async ({ ack, body, action, client }) => {
+		await ack()
+		if (body.type !== "block_actions" || !("value" in action)) return
+		const store = await shares()
+		const offer = store.offers.find(entry => entry.id === action.value)
+		if (offer && offer.userId !== body.user.id) return
+		const item = store.items.find(entry => entry.id === offer?.itemId)
+		if (offer) {
+			store.offers = store.offers.filter(entry => entry !== offer)
+			await saveShares()
+		}
+		const text = item
+			? `Kept the version of *${escape(item.name)}* you have. Update any time from your skills.`
+			: "This isn't shared any more."
+		await client.chat
+			.update({
+				channel: body.channel?.id ?? offer?.channel ?? "",
+				ts:
+					(body as { message?: { ts?: string } }).message?.ts ??
+					offer?.ts ??
+					"",
+				text,
+				blocks: [section(text)],
+			})
+			.catch(() => {})
+	})
 
 	/** Pin / Unsubscribe on a quiet update note. */
 	const adjust = (actionId: string, choice: Choice) =>

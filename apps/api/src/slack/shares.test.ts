@@ -270,7 +270,16 @@ test("only admins share with everyone, only into channels they're in, only with 
 	})
 })
 
-test("share → sender card → Approve → recipient opts in → files appear read-only; updates auto-sync; revoke removes them", async () => {
+/** Everyone with an open offer card adds what it offers. */
+async function acceptAll(
+	client: Parameters<typeof click>[0],
+	actions: ReturnType<typeof register>["actions"],
+) {
+	for (const offer of [...(await shares()).offers])
+		await actions.laddu_share_pinned!(click(client, offer.userId, offer.id))
+}
+
+test("share → sender card → Approve → recipient opts in → files appear read-only; updates wait for them; revoke removes them", async () => {
 	const { client, ephemeral, posted } = fakeClient({
 		CSALES: [KAMAL, ASHIMA, OUTSIDER],
 	})
@@ -313,14 +322,16 @@ test("share → sender card → Approve → recipient opts in → files appear r
 
 	// Ashima's offer card, and nothing in her laddu until she accepts.
 	const offer = posted.find(message => message.channel === ASHIMA)!
-	expect(JSON.stringify(offer.blocks)).toContain("Accept & auto-sync updates")
+	expect(JSON.stringify(offer.blocks)).toContain("laddu_share_decline")
 	expect(
 		await sharedFile(
 			ASHIMA,
 			"skills/channel-csales-ukamal/lead-research/SKILL.md",
 		).exists(),
 	).toBe(false)
-	await actions.laddu_share_auto!(click(client, ASHIMA, store.offers[0]!.id))
+	await actions.laddu_share_pinned!(
+		click(client, ASHIMA, store.offers[0]!.id),
+	)
 	expect(
 		await sharedFile(
 			ASHIMA,
@@ -337,11 +348,11 @@ test("share → sender card → Approve → recipient opts in → files appear r
 	expect(index.items[0]).toMatchObject({
 		qualified: "sales/lead-research",
 		version: 1,
-		mode: "auto",
+		mode: "pinned",
 		path: "/opt/laddu/shared/skills/channel-csales-ukamal/lead-research",
 	})
 
-	// Sharing it unchanged is refused; an update reaches her on its own, with a quiet note.
+	// Sharing it unchanged is refused; an update asks her, and changes nothing until she says so.
 	expect(
 		(
 			await api(client, caller(KAMAL), "skill", {
@@ -363,8 +374,27 @@ test("share → sender card → Approve → recipient opts in → files appear r
 	const note = posted
 		.slice(before)
 		.find(message => message.channel === ASHIMA)!
-	expect(JSON.stringify(note.blocks)).toContain("updated to v2")
-	expect(JSON.stringify(note.blocks)).toContain("laddu_share_unsub")
+	expect(JSON.stringify(note.blocks)).toContain("Update to v2")
+	const has = () =>
+		sharedFile(
+			ASHIMA,
+			"skills/channel-csales-ukamal/lead-research/SKILL.md",
+		).text()
+	expect(await has()).toContain("Step one.")
+	await actions.laddu_share_later!(
+		click(client, ASHIMA, (await shares()).offers[0]!.id),
+	)
+	expect((await shares()).offers).toHaveLength(0)
+	expect(await has()).toContain("Step one.")
+	// Later, from the Home tab.
+	await actions.laddu_share_manage!({
+		...click(client, ASHIMA, ""),
+		action: {
+			selected_option: {
+				value: `pinned|${(await shares()).items[0]!.id}`,
+			},
+		},
+	})
 	expect(
 		await sharedFile(
 			ASHIMA,
@@ -442,7 +472,7 @@ test("channel scope follows membership: joining offers it, leaving removes it", 
 	await actions.laddu_share_approve!(
 		click(client, KAMAL, (await shares()).pending[0]!.id),
 	)
-	await actions.laddu_share_auto!(
+	await actions.laddu_share_pinned!(
 		click(client, ASHIMA, (await shares()).offers[0]!.id),
 	)
 	expect(
@@ -473,8 +503,10 @@ test("channel scope follows membership: joining offers it, leaving removes it", 
 		context: { teamId: team },
 	})
 	expect(posted.at(-1)!.channel).toBe(ADMIN)
-	expect(JSON.stringify(posted.at(-1)!.blocks)).toContain("laddu_share_auto")
-	// Ashima rejoins: she'd accepted auto-sync, so it's simply back.
+	expect(JSON.stringify(posted.at(-1)!.blocks)).toContain(
+		"laddu_share_pinned",
+	)
+	// Ashima rejoins: she still has it, so it's simply back.
 	members.CSALES = [KAMAL, ADMIN, ASHIMA]
 	await events.member_joined_channel!({
 		event: { user: ASHIMA, channel: "CSALES" },
@@ -489,7 +521,7 @@ test("channel scope follows membership: joining offers it, leaving removes it", 
 	).toBe(true)
 })
 
-test("an admin's share to everyone is on by default, without cards", async () => {
+test("an admin's skill for everyone asks each person, and the switch turns it off", async () => {
 	const { client, posted } = fakeClient({})
 	const { actions } = register()
 	await api(client, caller(ADMIN, "D1"), "skill", {
@@ -499,7 +531,14 @@ test("an admin's share to everyone is on by default, without cards", async () =>
 	await actions.laddu_share_approve!(
 		click(client, ADMIN, (await shares()).pending[0]!.id),
 	)
-	expect(posted.filter(message => message.channel === ASHIMA)).toHaveLength(0)
+	expect(posted.filter(message => message.channel === ASHIMA)).toHaveLength(1)
+	expect(
+		await sharedFile(
+			ASHIMA,
+			"skills/everyone-uadmin/lead-research/SKILL.md",
+		).exists(),
+	).toBe(false)
+	await acceptAll(client, actions)
 	for (const user of [KAMAL, ASHIMA])
 		expect(
 			await sharedFile(
@@ -642,7 +681,7 @@ test("the Home tab shows where a shared skill came from and flags one their own 
 	const plain = JSON.stringify(await sharedSkillsSection(client, person, []))
 	expect(plain).toContain("sales/lead-research")
 	expect(plain).toContain(`from <@${KAMAL}> in #sales`)
-	expect(plain).toContain("v1, auto-sync")
+	expect(plain).toContain("·  v1")
 	expect(plain).not.toContain("yours is used")
 	const shadowed = JSON.stringify(
 		await sharedSkillsSection(client, person, ["lead-research"]),
@@ -758,8 +797,13 @@ test("someone who left the channel can't View or re-add it, and a missed leave i
 		...click(client, ASHIMA, ""),
 		action: { selected_option: { value: `pinned|${id}` } },
 	})
+	// Nor Remove: nothing they click there counts any more.
+	await actions.laddu_share_manage!({
+		...click(client, ASHIMA, ""),
+		action: { selected_option: { value: `off|${id}` } },
+	})
 	expect((await shares()).people[`${team}-${ASHIMA}`]!.subs[id]!.mode).toBe(
-		"auto",
+		"pinned",
 	)
 	// The member list is cached for a short while; once it's re-read her next turn drops the files.
 	resetMembers()
@@ -799,6 +843,7 @@ test("revoking an Everyone share removes every copy even when the Slack director
 	await actions.laddu_share_approve!(
 		click(client, ADMIN, (await shares()).pending[0]!.id),
 	)
+	await acceptAll(client, actions)
 	for (const user of [KAMAL, ASHIMA])
 		expect(
 			await sharedFile(
@@ -1413,6 +1458,7 @@ test("a skill shared into #team and one shared with Everyone don't land on the s
 	await actions.laddu_share_approve!(
 		click(client, ADMIN, (await shares()).pending[0]!.id),
 	)
+	await acceptAll(client, actions)
 	expect(
 		await sharedFile(
 			ASHIMA,
