@@ -39,7 +39,7 @@ import {
 	type Appearance,
 } from "../appearance"
 import type { ModelOption } from "../agent/turn"
-import { desktopLink } from "../agent/desktop"
+import { computerUrl, sendDesktopLink } from "../agent/desktop"
 import { runTool } from "../agent/tools"
 import * as microsoft from "../integrations/microsoft"
 import {
@@ -1357,6 +1357,7 @@ async function publish(
 	notice?: string,
 ): Promise<void> {
 	const { config } = deps!
+	const computer = computerUrl(config, person)
 	const key = personKey(person)
 	if (!firstNames.has(key))
 		firstNames.set(
@@ -1393,7 +1394,7 @@ async function publish(
 								"open",
 								{
 									style: "primary",
-									url: await desktopLink(config, person),
+									...(computer ? { url: computer } : {}),
 								},
 							),
 						]
@@ -1859,8 +1860,29 @@ export function registerHome(app: App, given: Deps) {
 				)
 		})
 
-	// The Computer button is a link; Slack still sends the click.
-	app.action("open_computer", async ({ ack }) => ack())
+	// Mostly a link, though Slack still sends the click. Where there's no sign-in to send people to,
+	// it has no address, and the click gets them a one-time link instead.
+	app.action("open_computer", async ({ ack, body, client }) => {
+		await ack()
+		if (!config.desktop || !isAllowed(body.user.id)) return
+		const person = {
+			teamId: body.team?.id ?? body.user.team_id!,
+			userId: body.user.id,
+		}
+		if (computerUrl(config, person)) return
+		notices.set(
+			personKey(person),
+			await sendDesktopLink(client, config, { ...person, channel: "" })
+				.then(() => ":envelope:  Sent you a sign-in link by DM.")
+				.catch(error => {
+					console.warn("[home] couldn't send a sign-in link", error)
+					return ":warning:  Couldn't send you a link. Please try again."
+				}),
+		)
+		await refreshHome(client, person).catch(error =>
+			console.warn("[home] couldn't publish", error),
+		)
+	})
 	// Link buttons on system messages (sign-ins); the click lets the message be replaced later.
 	app.action("system_link", async ({ ack, body, action }) => {
 		await ack()

@@ -14,6 +14,7 @@ await Bun.$`rm -rf ${dist} && mkdir -p ${dist}/cli ${dist}/bot`
 await Bun.$`cp -a ${root}src/. ${dist}/cli/`
 for (const path of [
 	"src",
+	"web",
 	"runtime",
 	"docker",
 	"scripts",

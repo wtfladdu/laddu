@@ -177,11 +177,14 @@ A sign-in is only accepted when the Microsoft account's email matches the person
 laddu then reads and changes Azure DevOps and Microsoft 365 as the person asking. Permissions added
 later apply within minutes after admin consent; otherwise people run the sign-in again.
 
-### laddu's computer: watch links
+### The web app: laddu's computer
 
-On by default. The links laddu sends to watch or take over its computer point
-at a gateway on `http://localhost:6900`, so they open only on this machine. For people on other
-machines, put a tunnel or an HTTPS reverse proxy in front of it and point the links there.
+On by default, at `http://localhost:6900`, so it opens only on this machine. For people on other
+machines, put a tunnel or an HTTPS reverse proxy in front of it.
+
+With an HTTPS address and the Slack app's client ID and secret (steps 1–3 under "Slack Free tools"
+below), people sign in with Slack and stay signed in. Without them, laddu sends one-time sign-in
+links by DM.
 
 With a domain on Cloudflare, a named tunnel gives a stable HTTPS address (`laddu.example.com` here):
 
@@ -209,9 +212,9 @@ DESKTOP_PUBLIC_URL="https://laddu.example.com"
 ```
 
 To try it without a domain, `cloudflared tunnel --url http://localhost:6900` prints a
-`https://<random>.trycloudflare.com` address; it changes on every restart, and old links stop working.
+`https://<random>.trycloudflare.com` address; it changes on every restart, so use it only to try things out.
 
-Keep `DESKTOP_VIEWER_HOST` on `127.0.0.1`: every request needs a signed link, but the tunnel or
+Keep `DESKTOP_VIEWER_HOST` on `127.0.0.1`: every request needs a signed-in person, but the tunnel or
 proxy is what should face the network. `DESKTOP="false"` turns the computer off.
 
 ### Slack Free tools and sending as people (optional)
@@ -391,7 +394,7 @@ The service decides who may click: `ALLOWED_SLACK_USERS` doesn't apply.
 | `DESKTOP`                | `true`                  | Docker: a desktop per person that Codex drives and they can watch (see ARCHITECTURE.md, "laddu's computer")        |
 | `DESKTOP_VIEWER_HOST`    | `127.0.0.1`             | Where the viewer gateway listens                                                                                 |
 | `DESKTOP_VIEWER_PORT`    | `6900`                  |                                                                                                                  |
-| `DESKTOP_PUBLIC_URL`     | `http://localhost:6900` | What watch/control links point to: a tunnel or an HTTPS domain when people open them from elsewhere              |
+| `DESKTOP_PUBLIC_URL`     | `http://localhost:6900` | The web app's address: a tunnel or an HTTPS domain when people open it from elsewhere                            |
 | `DESKTOP_TAILNET_URL`    | none                    | This machine on Tailscale: `tailscale serve --bg --https=443 http://127.0.0.1:6901`                              |
 | `DESKTOP_TAILNET_PORT`   | viewer port + 1         | The gateway's local port for `tailscale serve`; only it should reach this one                                    |
 | `DESKTOP_TAILNET_USERS`  | nobody                  | `U0123=name@github,…`: Slack member → Tailscale login. Their links point to the tailnet address (much faster than a tunnel), which also opens for them without a link|
