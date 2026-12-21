@@ -353,6 +353,16 @@ edits (`AGENTS.md`, `AGENTS.local.md`) need no restart; Slack app changes need `
 a restart. Changing `docker/Dockerfile` rebuilds the image on the next start (a few minutes
 offline).
 
+### Buttons from your other services (optional)
+
+A service can post messages with this bot's token, but Slack sends the clicks to laddu. To pass them
+on, give the service's action and callback IDs a prefix of their own and set
+`INTERACTION_FORWARDS="crm_=http://127.0.0.1:9000/slack"` with a random `INTERACTION_FORWARD_SECRET`.
+The service gets the same request Slack would send, with that secret as the signing secret, and has
+2.5 seconds to answer. A form may be answered with a `response_action`. If the service fails, Slack
+shows its own error. Don't use a prefix laddu's own buttons start with, such as `laddu_` or `home_`.
+The service decides who may click: `ALLOWED_SLACK_USERS` doesn't apply.
+
 ## Configuration
 
 | Var                      | Default                 | Notes                                                                                                            |
@@ -371,6 +381,8 @@ offline).
 | `CONTEXT_MESSAGES`       | `20`                    | Channel messages read before a top-level tag                                                                     |
 | `MEMORY_REVIEW_EVERY`    | `3`                     | Turns per person between background memory reviews; `"0"` turns them off                                         |
 | `TRIGGER_EMOJI`          | `robot_face`            | Reacting with this emoji to a message asks laddu to handle it                                                      |
+| `INTERACTION_FORWARDS` | none | `prefix=url,…`: clicks and forms whose action or callback ID starts with the prefix go to that service; see above |
+| `INTERACTION_FORWARD_SECRET` | none | Signs those requests; required with `INTERACTION_FORWARDS` |
 | `MICROSOFT_CLIENT_ID`    | unset (off)             | Entra app for Azure DevOps and Microsoft 365 sign-in; see "Microsoft" above                                      |
 | `MICROSOFT_TENANT`       | `organizations`         | Directory (tenant) ID of that app                                                                                |
 | `MICROSOFT_GRAPH_SCOPES` | all of them             | Graph permissions asked for at sign-in; trim when the tenant needs admin approval for some                       |
