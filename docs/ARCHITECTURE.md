@@ -100,6 +100,7 @@ apps/
       slack/user-tokens.ts each person's Slack sign-in (user token), so DMs can go out as them
       slack/reply.ts   streamed reply: steps as Slack task cards, then the answer
       slack/agent-sessions.ts native working status and cancellation for active/queued thread requests
+      slack/forwarding.ts  Hands clicks on other services' messages to them, signed
       slack/socket-mode.ts Socket Mode receiver on Bun's WebSocket (Bolt's built-in one
                        needs undici's `ping`, which Bun's undici lacks)
     agent-home/        AGENTS.md = bot persona (mounted read-only into containers); an optional,

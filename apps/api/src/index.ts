@@ -10,6 +10,7 @@ import { startDesktopGateway, startDesktopReaper } from "./agent/desktop"
 import { loadBotConfig } from "./config"
 import { loadApprovals } from "./slack/approvals"
 import { recognizeOwnMessages, userFirstName } from "./slack/context"
+import { registerForwarding } from "./slack/forwarding"
 import {
 	registerHandlers,
 	resumeInterrupted,
@@ -83,6 +84,8 @@ if (config.desktop || slackSignIn || picturesWork()) {
 if (config.desktop) startDesktopReaper(config)
 recognizeOwnMessages(auth.bot_id!, auth.user_id!)
 registerHandlers(app, config, auth.user_id!, slack)
+if (config.interactionForwarding)
+	registerForwarding(app, config.interactionForwarding)
 startShareReconciliation(app.client)
 // A previous bot process may have left Codex runs going in containers (they hold thread locks).
 await stopOrphanedRuns(auth.team_id!)

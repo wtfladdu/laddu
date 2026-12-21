@@ -44,6 +44,25 @@ function agentId(value: string): AgentId {
 	)
 }
 
+/** "prefix=url,…": whose clicks and forms go to another service, and the secret that signs them. */
+export function interactionForwarding(value: string, secret: string) {
+	if (!value) return null
+	const routes = value.split(",").map(pair => {
+		const [, prefix, url] =
+			pair.trim().match(/^([\w.:-]+)=(https?:\/\/\S+)$/) ?? []
+		if (!prefix || !url)
+			throw new Error(
+				"INTERACTION_FORWARDS must map an action ID prefix to an http(s) URL.",
+			)
+		return { prefix, url }
+	})
+	if (!secret)
+		throw new Error(
+			"INTERACTION_FORWARDS needs INTERACTION_FORWARD_SECRET, so the service can tell the clicks are real.",
+		)
+	return { routes, secret }
+}
+
 const dataDir = fromAppRoot(optional("DATA_DIR", ".data"))
 
 /** Settings needed by every entrypoint. */
@@ -232,6 +251,11 @@ export function loadBotConfig() {
 		})(),
 		/** Reacting with this emoji (name without colons) to a message asks laddu to handle it. */
 		triggerEmoji: optional("TRIGGER_EMOJI", "robot_face"),
+		/** Clicks on messages other services post with this bot's token; see slack/forwarding.ts. */
+		interactionForwarding: interactionForwarding(
+			optional("INTERACTION_FORWARDS", ""),
+			optional("INTERACTION_FORWARD_SECRET", ""),
+		),
 	}
 }
 
