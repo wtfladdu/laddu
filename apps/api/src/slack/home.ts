@@ -1537,7 +1537,7 @@ function memoryEntryView(
 }
 
 /** SKILL.md split into its --- block (lines) and the steps under it. */
-function splitSkill(text: string): { front: string[]; body: string } {
+export function splitSkill(text: string): { front: string[]; body: string } {
 	const match = text.match(/^---[ \t]*\n([\s\S]*?)\n---[ \t]*\n?/)
 	return match
 		? { front: match[1]!.split("\n"), body: text.slice(match[0].length) }
@@ -1545,7 +1545,7 @@ function splitSkill(text: string): { front: string[]; body: string } {
 }
 
 /** SKILL.md with a new description and steps, keeping any other settings in its --- block. */
-function skillText(
+export function skillText(
 	name: string,
 	description: string,
 	body: string,

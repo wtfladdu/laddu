@@ -2,85 +2,65 @@
  * laddu's web app. The bot bundles and serves it (src/web/app.ts) and checks who's asking
  * (src/agent/desktop.ts). Pages are real addresses, so Back, reload and bookmarks work.
  */
-import { useCallback, useEffect, useRef, useState } from "react"
+import {
+	type MouseEvent,
+	useCallback,
+	useEffect,
+	useRef,
+	useState,
+} from "react"
 import { createRoot } from "react-dom/client"
 import "./app.css"
+import { Computer } from "./computer"
+import { Skills } from "./skills"
+import { signIn } from "./ui"
 
-type Me = { bot: string; name: string; canSignOut: boolean }
+type Me = {
+	bot: string
+	name: string
+	computer: boolean
+	canSignOut: boolean
+}
 
-/** Sign-in happens on Slack's page, then returns to this one. */
-const signIn = () =>
-	location.assign(`/login?next=${encodeURIComponent(location.pathname)}`)
+const PAGES = {
+	"/computer": {
+		label: "Computer",
+		icon: (
+			<>
+				<rect x="2" y="3" width="12" height="8" rx="1.5" />
+				<path d="M6 14h4M8 11v3" />
+			</>
+		),
+	},
+	"/skills": {
+		label: "Skills",
+		icon: (
+			<path d="M8 2l1.7 4.3L14 8l-4.3 1.7L8 14l-1.7-4.3L2 8l4.3-1.7z" />
+		),
+	},
+}
+type Path = keyof typeof PAGES
 
-const title = (name: string) => name.charAt(0).toUpperCase() + name.slice(1)
-
-/**
- * The person's own desktop. It's framed, and its buttons are out here, so they're always in reach
- * and clicking on the screen never takes control. The frame says what's true (`screen` messages);
- * this only asks.
- */
-function Computer({ bot }: { bot: string }) {
-	const frame = useRef<HTMLIFrameElement>(null)
-	const [screen, setScreen] = useState({ connected: false, control: false })
-
+/** The page in the address bar; links change it without loading the app again. */
+function usePath(): [Path, (event: MouseEvent<HTMLAnchorElement>) => void] {
+	const now = () =>
+		(location.pathname in PAGES ? location.pathname : "/skills") as Path
+	const [path, setPath] = useState(now)
 	useEffect(() => {
-		const hear = (event: MessageEvent) => {
-			if (
-				event.origin !== location.origin ||
-				event.source !== frame.current?.contentWindow ||
-				event.data?.laddu !== "screen"
-			)
-				return
-			setScreen({
-				connected: event.data.connected === true,
-				control: event.data.control === true,
-			})
-		}
-		addEventListener("message", hear)
-		return () => removeEventListener("message", hear)
+		const back = () => setPath(now())
+		addEventListener("popstate", back)
+		return () => removeEventListener("popstate", back)
 	}, [])
-
-	const control = (on: boolean) => {
-		const viewer = frame.current?.contentWindow
-		viewer?.postMessage({ laddu: "control", on }, location.origin)
-		if (on) viewer?.focus()
+	const follow = (event: MouseEvent<HTMLAnchorElement>) => {
+		// New tab, new window: the browser's own business.
+		if (event.metaKey || event.ctrlKey || event.shiftKey || event.button)
+			return
+		event.preventDefault()
+		const to = event.currentTarget.pathname
+		if (to !== location.pathname) history.pushState(null, "", to)
+		setPath(now())
 	}
-
-	return (
-		<main className="page">
-			<h1>Computer</h1>
-			<iframe
-				ref={frame}
-				className="screen"
-				data-control={screen.control || undefined}
-				title={`${title(bot)}’s computer`}
-				src="/screen/"
-				allow="clipboard-read; clipboard-write"
-				// A reload inside the frame starts over; it reports again once it's connected.
-				onLoad={() => setScreen({ connected: false, control: false })}
-			/>
-			<div className="controls">
-				<div role="status">
-					<strong>
-						{screen.control ? "You have control" : "Watching"}
-					</strong>
-					<span>
-						{screen.control
-							? `${title(bot)} waits until you give it back.`
-							: "Take control to use the mouse and keyboard."}
-					</span>
-				</div>
-				<button
-					type="button"
-					className={screen.control ? "button primary" : "button"}
-					disabled={!screen.connected}
-					onClick={() => control(!screen.control)}
-				>
-					{screen.control ? "Give back" : "Take control"}
-				</button>
-			</div>
-		</main>
-	)
+	return [path, follow]
 }
 
 function SignOut() {
@@ -160,6 +140,7 @@ function SignOut() {
 function App() {
 	const [me, setMe] = useState<Me | null>(null)
 	const [failed, setFailed] = useState(false)
+	const [path, follow] = usePath()
 
 	const load = useCallback(async () => {
 		setFailed(false)
@@ -167,14 +148,15 @@ function App() {
 			const response = await fetch("/api/me")
 			if (response.status === 401) return signIn()
 			if (!response.ok) throw new Error(String(response.status))
-			const loaded = (await response.json()) as Me
-			document.title = `Computer · ${loaded.bot}`
-			setMe(loaded)
+			setMe((await response.json()) as Me)
 		} catch {
 			setFailed(true)
 		}
 	}, [])
 	useEffect(() => void load(), [load])
+	useEffect(() => {
+		if (me) document.title = `${PAGES[path].label} · ${me.bot}`
+	}, [me, path])
 
 	if (failed)
 		return (
@@ -192,20 +174,28 @@ function App() {
 			<header>
 				<div className="brand">{me.bot}</div>
 				<nav aria-label="Main">
-					<a href="/computer" aria-current="page">
-						<svg viewBox="0 0 16 16" aria-hidden="true">
-							<rect x="2" y="3" width="12" height="8" rx="1.5" />
-							<path d="M6 14h4M8 11v3" />
-						</svg>
-						Computer
-					</a>
+					{(Object.keys(PAGES) as Path[])
+						.filter(to => to !== "/computer" || me.computer)
+						.map(to => (
+							<a
+								key={to}
+								href={to}
+								onClick={follow}
+								aria-current={to === path ? "page" : undefined}
+							>
+								<svg viewBox="0 0 16 16" aria-hidden="true">
+									{PAGES[to].icon}
+								</svg>
+								{PAGES[to].label}
+							</a>
+						))}
 				</nav>
 				<div className="person">
 					<span>{me.name}</span>
 					{me.canSignOut && <SignOut />}
 				</div>
 			</header>
-			<Computer bot={me.bot} />
+			{path === "/computer" ? <Computer bot={me.bot} /> : <Skills />}
 		</div>
 	)
 }
