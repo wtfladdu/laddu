@@ -1,10 +1,13 @@
 /**
  * The share store (`.data/shares.json`, mode 600): what people have shared from their laddu (skills
  * now; keys build on the same records) with a person, a #channel or Everyone, and what each
- * recipient chose: auto-sync, a pinned version, or off. Opt-in is per source (a publisher's 1:1
- * shares, a channel, Everyone): once someone accepts auto-sync from a source, later shares from it
- * arrive without asking again. Admin shares to Everyone are on by default, with a per-person
- * switch. Also keeps the open sender confirmations and recipient offers, so cards survive
+ * recipient chose.
+ *
+ * Skills run with the recipient's own access, so nothing about one changes until they say so: each
+ * is added on its own, stays at that version, and moves to a newer one only when they update it.
+ * Keys can auto-sync: opt-in is per source (a publisher's 1:1 shares, a channel, Everyone), and
+ * once accepted, later keys from it arrive without asking again. Admins' keys to Everyone are on by
+ * default, with a per-person switch. Also keeps the open sender confirmations and recipient offers, so cards survive
  * restarts. Only pure rules and the file live here; Slack is in slack/shares.ts and the files each
  * container sees in agent/shared.ts.
  */
@@ -48,6 +51,11 @@ export type SharedItem = {
 	files: string[]
 	/** File paths that changed in the latest version of a skill. */
 	skillChanges?: SkillChanges
+	/**
+	 * A skill for Everyone that people are asked about, like any other. Ones shared before that was
+	 * so don't have it: they stay on for everyone, as they were, rather than disappearing.
+	 */
+	offered?: boolean
 	publishedAt: number
 	updatedAt: number
 }
@@ -262,16 +270,25 @@ export function eligible(
 	return isMember(item.scope.channelId)
 }
 
-/** Their subscription to an item: explicit, or on by default for admin shares to Everyone. */
+/** On without being asked: admins' keys to Everyone, and skills shared that way before `offered`. */
+const onByDefault = (item: SharedItem) =>
+	item.scope.type === "everyone" && !(item.kind === "skill" && item.offered)
+
+/**
+ * Their subscription to an item: explicit, or on by default. A skill someone once chose to
+ * auto-sync counts as added at the version they had then.
+ */
 export function subscriptionFor(
 	state: PersonShares | undefined,
 	item: SharedItem,
 ): Subscription | undefined {
 	if (item.scope.type === "everyone" && state?.everyoneOff) return undefined
 	const sub = state?.subs[item.id]
-	if (sub) return sub
-	if (item.scope.type === "everyone")
-		return { mode: "auto", version: item.version }
+	if (sub)
+		return item.kind === "skill" && sub.mode === "auto"
+			? { mode: "pinned", version: sub.version }
+			: sub
+	if (onByDefault(item)) return { mode: "auto", version: item.version }
 	return undefined
 }
 
@@ -388,7 +405,7 @@ export function resolveNames<
 
 /** What a recipient gets when an item is shared or updated. */
 export type Reaction =
-	/** A card: Accept & auto-sync / Accept this version only / Decline. */
+	/** A card. Skills: Add / Decline, or for a new version Update / Not now. Keys: also auto-sync. */
 	| "offer"
 	/** Arrived on its own (they auto-sync this source): a quiet one-line note. */
 	| "added"
@@ -403,6 +420,14 @@ export function react(
 	item: SharedItem,
 ): Reaction {
 	const state = personState(store, person)
+	if (item.kind === "skill") {
+		if (item.scope.type === "everyone" && state.everyoneOff) return "none"
+		const sub = subscriptionFor(state, item)
+		if (!sub) return "offer"
+		return sub.mode === "pinned" && item.version > sub.version
+			? "offer"
+			: "none"
+	}
 	if (item.scope.type === "everyone") {
 		if (state.everyoneOff) return "none"
 		const sub = state.subs[item.id]
@@ -439,6 +464,8 @@ export function choose(
 	version = item.version,
 ): void {
 	const state = personState(store, person)
+	// Skills never auto-sync, whatever an older card's button says.
+	if (choice === "auto" && item.kind === "skill") choice = "pinned"
 	if (choice === "auto") {
 		state.consent[sourceOf(item)] = "auto"
 		state.subs[item.id] = { mode: "auto", version: item.version }
@@ -483,6 +510,9 @@ export function publish(
 	}
 	const item: SharedItem = {
 		...draft,
+		...(draft.kind === "skill" && draft.scope.type === "everyone"
+			? { offered: true }
+			: {}),
 		id: crypto.randomUUID(),
 		version: 1,
 		publishedAt: now,
@@ -546,13 +576,13 @@ export function holders(store: Store, itemId: string): Person[] {
 	return [...found.values()]
 }
 
-/** Versions of each item someone still needs (current, plus pinned ones). */
+/** Versions of each item someone still needs: the current one, and any older one they have. */
 export function versionsInUse(store: Store): Map<string, Set<number>> {
 	const used = new Map<string, Set<number>>()
 	for (const item of store.items) used.set(item.id, new Set([item.version]))
 	for (const state of Object.values(store.people))
 		for (const [itemId, sub] of Object.entries(state.subs))
-			if (sub.mode === "pinned") used.get(itemId)?.add(sub.version)
+			if (sub.mode !== "off") used.get(itemId)?.add(sub.version)
 	return used
 }
 
