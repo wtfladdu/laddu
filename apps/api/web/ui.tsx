@@ -120,3 +120,76 @@ export const Failed = ({ children }: { children: ReactNode }) =>
 			{children}
 		</p>
 	) : null
+
+type Options = { label: string; options: { id: string; name: string }[] }[]
+
+/** Several from a long list: what's chosen as removable chips, and a select that adds one more. */
+export function Pick({
+	label,
+	options,
+	chosen,
+	onChange,
+	placeholder = "Add…",
+}: {
+	label: string
+	options: Options
+	chosen: string[]
+	onChange: (chosen: string[]) => void
+	placeholder?: string
+}) {
+	const id = useId()
+	const all = options.flatMap(group => group.options)
+	return (
+		<div className="pick">
+			<label htmlFor={id}>{label}</label>
+			{!!chosen.length && (
+				<ul>
+					{chosen.map(value => {
+						const name = all.find(entry => entry.id === value)?.name
+						return (
+							<li key={value}>
+								<button
+									type="button"
+									aria-label={`Remove ${name}`}
+									onClick={() =>
+										onChange(
+											chosen.filter(
+												other => other !== value,
+											),
+										)
+									}
+								>
+									{name}
+									<span aria-hidden="true">×</span>
+								</button>
+							</li>
+						)
+					})}
+				</ul>
+			)}
+			<select
+				id={id}
+				value=""
+				onChange={event => onChange([...chosen, event.target.value])}
+			>
+				<option value="" disabled>
+					{placeholder}
+				</option>
+				{options.map(group => {
+					const left = group.options.filter(
+						entry => !chosen.includes(entry.id),
+					)
+					return left.length ? (
+						<optgroup key={group.label} label={group.label}>
+							{left.map(entry => (
+								<option key={entry.id} value={entry.id}>
+									{entry.name}
+								</option>
+							))}
+						</optgroup>
+					) : null
+				})}
+			</select>
+		</div>
+	)
+}

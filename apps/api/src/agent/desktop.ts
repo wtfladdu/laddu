@@ -1060,7 +1060,7 @@ export function startDesktopGateway(
 					(url.pathname === "/computer" && !config.desktop)
 				)
 					return Response.redirect(first, 303)
-				if (["/computer", "/skills"].includes(url.pathname))
+				if (["/computer", "/skills", "/groups"].includes(url.pathname))
 					return new Response(await appPage(), {
 						headers: {
 							...HTML,

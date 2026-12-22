@@ -639,6 +639,11 @@ Adapted from [Hermes Agent](https://github.com/nousresearch/hermes-agent) (MIT, 
   (next section), not by copying them into `skills.local/`.
 - **Sharing.** A person shares one of their skills with a person, a `#channel` or Everyone, by
   asking laddu (`share skill <name> --to …`, through the bot API) or with Share… on the Home tab.
+  A share can reach several places at once, minus some people: channels, people, everyone, and the
+  person's own **groups** (`--to "#sales, CEOs" --except "@sam"`; an `audience` scope in the store,
+  while a single place keeps its simpler form). Groups are made in the web app and are private to
+  their owner: only they can use or change one, so nobody else's edit can widen who a share reaches.
+  The agent never guesses who a role means. Groups and channels are followed live.
   Every share first shows them a private card with exactly what was understood (skill, files,
   who it reaches): **Approve**, **Something else…** (a box whose text goes back to laddu as their
   correction) or **Deny**. Anyone can share into a channel they're in or with one person; only
@@ -649,6 +654,8 @@ Adapted from [Hermes Agent](https://github.com/nousresearch/hermes-agent) (MIT, 
   asks again (**Update** / **Not now**), and they keep the one they have meanwhile. That includes
   skills for Everyone; ones shared that way before people were asked (no `offered` in the store) stay
   on. A skill someone chose to auto-sync before then counts as added at the version they had.
+  When the owner stops sharing a skill, people who added it keep their copy without updates
+  (`stopped` in the store) until they remove it; `--recall` takes it back from them too.
   **Keys** can auto-sync: **Accept & auto-sync updates** covers later keys from that source too, with
   a quiet one-line note (**Pin** / **Unsubscribe**); **Accept this version only** asks about updates;
   admins' keys for Everyone are on without a card. A switch on the Home tab turns off everything
@@ -668,7 +675,7 @@ Adapted from [Hermes Agent](https://github.com/nousresearch/hermes-agent) (MIT, 
   then 1:1, other channels and Everyone. In Home → Skills, **Compare** shows file-level changes
   against the offered or pinned version after a live membership check. A preview leaves the
   subscription and files alone. After acceptance, **Use shared** selects that share by ID across conversations
-  until **Use default again**, unsubscribe or revoke. The original files stay untouched.
+  until **Use default again**, remove or recall. The original files stay untouched.
   Offers and Home report additions, changes and removals without showing file contents.
   A shadowed skill stays reachable by its path and is flagged on the Home tab
   (yours, or another shared one, is used by name), which also shows each shared skill's source, scope,

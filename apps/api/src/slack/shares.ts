@@ -50,6 +50,7 @@ import {
 } from "../agent/shared"
 import {
 	activeFor,
+	channelsOf,
 	choose,
 	cleanupPending,
 	eligible,
@@ -59,6 +60,7 @@ import {
 	KEY_REQUEST_MS,
 	personKey,
 	personState,
+	placesOf,
 	preferSkill,
 	publish,
 	qualifiedName,
@@ -69,13 +71,16 @@ import {
 	sameScope,
 	sameShare,
 	saveShares,
+	scopeKey,
 	scopeLabel,
 	shares,
+	stop,
 	subscriptionFor,
 	versionsInUse,
 	type Choice,
 	type Offer,
 	type PendingShare,
+	type Place,
 	type Scope,
 	type ShareKind,
 	type SharedItem,
@@ -198,15 +203,21 @@ export async function membership(
 	const channels = new Set(
 		store.items.flatMap(item =>
 			item.teamId === person.teamId &&
-			item.scope.type === "channel" &&
 			// Before a turn only what they'd get matters (channel shares are never on by default).
 			(!fresh ||
 				(state?.subs[item.id] && state.subs[item.id]!.mode !== "off"))
-				? [item.scope.channelId]
+				? channelsOf(item.scope)
 				: [],
 		),
 	)
-	const inside = new Set<string>()
+	const inside = new Set(
+		store.groups.flatMap(group =>
+			group.teamId === person.teamId &&
+			group.members.includes(person.userId)
+				? [`group:${group.id}`]
+				: [],
+		),
+	)
 	await Promise.all(
 		[...channels].map(async channel => {
 			const known = members.get(channel)
@@ -240,19 +251,24 @@ export async function mayUse(
 	if (item.teamId === person.teamId && item.publisher === person.userId)
 		return true
 	if (!isAllowed(config, person.userId)) return false
-	if (item.scope.type !== "channel")
-		return eligible(item, person, () => false)
-	const { channelId } = item.scope
-	const inside = await liveMembers(client, channelId)
-		.then(ids => ids.has(person.userId))
-		.catch(error => {
-			console.warn(
-				`[shares] couldn't read members of ${channelId}`,
-				error,
-			)
-			return false
-		})
-	return eligible(item, person, () => inside)
+	const inside = new Set(
+		(await shares()).groups.flatMap(group =>
+			group.members.includes(person.userId) ? [`group:${group.id}`] : [],
+		),
+	)
+	await Promise.all(
+		channelsOf(item.scope).map(async channelId => {
+			const ids = await liveMembers(client, channelId).catch(error => {
+				console.warn(
+					`[shares] couldn't read members of ${channelId}`,
+					error,
+				)
+				return new Set<string>()
+			})
+			if (ids.has(person.userId)) inside.add(channelId)
+		}),
+	)
+	return eligible(item, person, place => inside.has(place))
 }
 
 /** Who a share reaches now: people who use laddu, minus its publisher. */
@@ -266,24 +282,92 @@ export async function recipientsFor(
 	if (scope.type === "person")
 		return isAllowed(cfg, scope.userId) ? [scope.userId] : []
 	const humans = (await people(client, teamId)).map(person => person.id)
-	const pool =
-		scope.type === "everyone"
+	const { groups } = await shares()
+	const reached = new Set<string>()
+	for (const place of placesOf(scope))
+		for (const id of place.type === "everyone"
 			? humans
-			: [...(await channelMembers(client, scope.channelId))].filter(id =>
-					humans.includes(id),
-				)
-	return pool.filter(id => id !== publisher && isAllowed(cfg, id))
+			: place.type === "channel"
+				? await channelMembers(client, place.channelId)
+				: place.type === "group"
+					? (groups.find(group => group.id === place.groupId)
+							?.members ?? [])
+					: [place.userId])
+			reached.add(id)
+	const except = new Set(scope.type === "audience" ? scope.except : [])
+	return [...reached].filter(
+		id =>
+			humans.includes(id) &&
+			id !== publisher &&
+			!except.has(id) &&
+			isAllowed(cfg, id),
+	)
 }
 
 // ---- reading what they asked for ------------------------------------------------------------
 
-/** `@person`, `#channel` or `everyone`, as a scope they may share into. */
+/**
+ * Who they asked to share with, as a scope they may share into: `@person`, `#channel`, `everyone`,
+ * one of their groups, or several of those with commas, minus the people in `except`.
+ */
 export async function resolveScope(
 	client: WebClient,
 	cfg: BotConfig,
 	person: Person,
 	to: string,
+	except = "",
 ): Promise<Scope> {
+	const list = (text: string) =>
+		text
+			.split(",")
+			.map(part => part.trim())
+			.filter(Boolean)
+	const targets = list(to)
+	const left = list(except)
+	const places: Place[] = []
+	for (const target of targets.length ? targets : [""]) {
+		const place = await resolvePlace(client, cfg, person, target)
+		if (!places.some(other => samePlace(other, place))) places.push(place)
+	}
+	const [only] = places
+	if (places.length === 1 && !left.length && only!.type !== "group")
+		return only as Scope
+	const without: string[] = []
+	for (const target of left) {
+		const place = await resolvePlace(client, cfg, person, target, true)
+		if (place.type !== "person")
+			throw new ShareError(
+				`Only people can be left out, and ${target} isn't one.`,
+			)
+		without.push(place.userId)
+	}
+	const scope: Scope = {
+		type: "audience",
+		places,
+		except: [...new Set(without)],
+	}
+	if (
+		!placesOf(scope).some(
+			place =>
+				place.type !== "person" || !scope.except.includes(place.userId),
+		)
+	)
+		throw new ShareError("That leaves nobody to share it with.")
+	return scope
+}
+
+const samePlace = (a: Place, b: Place) =>
+	scopeKey({ type: "audience", places: [a], except: [] }) ===
+	scopeKey({ type: "audience", places: [b], except: [] })
+
+/** One target. `leaving` them out needs no right to share with them. */
+async function resolvePlace(
+	client: WebClient,
+	cfg: BotConfig,
+	person: Person,
+	to: string,
+	leaving = false,
+): Promise<Place> {
 	const target = to.trim()
 	if (!target)
 		throw new ShareError(
@@ -325,6 +409,15 @@ export async function resolveScope(
 		found = result
 	} else {
 		const name = target.replace(/^@/, "").toLowerCase()
+		const group = (await shares()).groups.find(
+			group =>
+				group.teamId === person.teamId &&
+				group.owner === person.userId &&
+				(target === `group:${group.id}` ||
+					group.name.toLowerCase() === name),
+		)
+		if (group && !leaving)
+			return { type: "group", groupId: group.id, name: group.name }
 		const matches = (await people(client, person.teamId)).filter(other =>
 			[other.name, other.realName, other.email.split("@")[0] ?? ""]
 				.map(value => value.toLowerCase())
@@ -334,10 +427,11 @@ export async function resolveScope(
 			throw new ShareError(
 				matches.length
 					? `More than one person goes by ${target}; use their Slack ID (\`slack find\`).`
-					: `Nobody here goes by ${target}. Look them up with \`slack find\` and use their Slack ID.`,
+					: `Nobody here goes by ${target}, and they have no group called that. For a person, use \`slack find\` and their Slack ID. For a role or team ("CEOs"), don't guess who's in it: ask them to make the group under Groups in the web app, or to name the people.`,
 			)
 		found = { id: matches[0]!.id }
 	}
+	if (leaving) return { type: "person", userId: found.id }
 	if (found.id === person.userId)
 		throw new ShareError("That's them; it's already theirs.")
 	if (!isAllowed(cfg, found.id))
@@ -371,7 +465,7 @@ const qualifierFor = (scope: Scope, handle: string) =>
 const summarize = (ids: string[], scope: Scope) => {
 	if (scope.type === "person") return `<@${ids[0] ?? scope.userId}>`
 	if (!ids.length)
-		return `${scopeLabel(scope)}: nobody there uses ${systemName()} yet; people who join later are asked`
+		return `${scopeLabel(scope)}: nobody there uses ${systemName()} yet${channelsOf(scope).length ? "; people who join later are asked" : ""}`
 	const named = ids
 		.slice(0, 5)
 		.map(id => `<@${id}>`)
@@ -617,7 +711,10 @@ export async function draftShare(
 		)
 	if (note.length > MAX_NOTE)
 		throw new ShareError(`Keep the note under ${MAX_NOTE} characters.`)
-	if (scope.type === "everyone" && !isAdmin(cfg, asker.userId))
+	if (
+		placesOf(scope).some(place => place.type === "everyone") &&
+		!isAdmin(cfg, asker.userId)
+	)
 		throw new ShareError("Only admins can share with everyone.")
 	const files =
 		kind === "key"
@@ -642,7 +739,7 @@ export async function draftShare(
 			item.publisher === asker.userId &&
 			sameScope(item.scope, scope),
 	)
-	if (current?.hash === hash)
+	if (current?.hash === hash && !current.stopped)
 		throw new ShareError(
 			`${name} is already shared with ${scopeLabel(scope)} and hasn't changed since (v${current.version}). Nothing to do.`,
 		)
@@ -1043,22 +1140,33 @@ async function recheck(
 	cfg: BotConfig,
 	pending: PendingShare,
 ) {
-	const { scope } = pending
-	if (scope.type === "everyone" && !isAdmin(cfg, pending.userId))
-		throw new ShareError(
-			"Only admins can share with everyone, and they aren't one any more.",
+	for (const place of placesOf(pending.scope)) {
+		if (place.type === "everyone" && !isAdmin(cfg, pending.userId))
+			throw new ShareError(
+				"Only admins can share with everyone, and they aren't one any more.",
+			)
+		if (place.type === "channel") {
+			const ids = await liveMembers(client, place.channelId).catch(() => {
+				throw new ShareError(
+					`Couldn't check who's in #${place.name} right now; share it again in a moment.`,
+				)
+			})
+			if (!ids.has(pending.userId))
+				throw new ShareError(
+					`They're no longer in #${place.name}, so they can't share into it.`,
+				)
+		}
+		if (
+			place.type === "group" &&
+			!(await shares()).groups.some(
+				group =>
+					group.id === place.groupId &&
+					group.owner === pending.userId,
+			)
 		)
-	if (scope.type === "channel") {
-		const ids = await liveMembers(client, scope.channelId).catch(() => {
-			throw new ShareError(
-				`Couldn't check who's in #${scope.name} right now; share it again in a moment.`,
-			)
-		})
-		if (!ids.has(pending.userId))
-			throw new ShareError(
-				`They're no longer in #${scope.name}, so they can't share into it.`,
-			)
+			throw new ShareError(`Their group ${place.name} is gone.`)
 	}
+	const { scope } = pending
 	if (scope.type === "person" && !isAllowed(cfg, scope.userId))
 		throw new ShareError(
 			`<@${scope.userId}> doesn't use ${systemName()} any more.`,
@@ -1166,12 +1274,14 @@ export async function approve(
 }
 
 /**
- * Stops sharing an item: removed from exactly the folders the store recorded it in (and anyone
+ * Stops sharing an item. People who added a skill keep their copy, without updates, unless
+ * `recall`; anything else is removed from exactly the folders the store recorded it in (and anyone
  * subscribed or offered it). Returns who it couldn't be removed from yet; that's retried.
  */
 export async function unpublish(
 	client: WebClient,
 	item: SharedItem,
+	recall = item.kind === "key",
 ): Promise<Person[]> {
 	const store = await shares()
 	const affected = new Map(
@@ -1181,7 +1291,8 @@ export async function unpublish(
 		if (mount.items.includes(item.id))
 			affected.set(key, { teamId: mount.teamId, userId: mount.userId })
 	const offers = store.offers.filter(offer => offer.itemId === item.id)
-	revoke(store, item.id)
+	if (recall) revoke(store, item.id)
+	else stop(store, item.id)
 	await saveShares()
 	// A key was in the environment of turns already running for anyone who had it: stop those.
 	if (item.kind === "key") await stopTurnsUsing(client, item)
@@ -1193,8 +1304,9 @@ export async function unpublish(
 	)
 	await syncAll(client, [...affected.values()])
 	await pruneContent(versionsInUse(store))
+	const kept = store.items.includes(item)
 	const left = Object.values(store.mounts)
-		.filter(mount => mount.items.includes(item.id))
+		.filter(mount => !kept && mount.items.includes(item.id))
 		.map(({ teamId, userId }) => ({ teamId, userId }))
 	for (const offer of offers)
 		await client.chat
@@ -1506,7 +1618,8 @@ export async function handleShareApi(
 			const mine = store.items.filter(
 				item =>
 					item.teamId === caller.teamId &&
-					item.publisher === caller.userId,
+					item.publisher === caller.userId &&
+					!item.stopped,
 			)
 			if (!mine.length) return reply(200, "They haven't shared anything.")
 			return reply(
@@ -1542,6 +1655,7 @@ export async function handleShareApi(
 				deps.config,
 				person,
 				text("to"),
+				text("except"),
 			)
 			return reply(
 				200,
@@ -1560,6 +1674,7 @@ export async function handleShareApi(
 				item =>
 					item.teamId === caller.teamId &&
 					item.publisher === caller.userId &&
+					(!item.stopped || input.recall === true) &&
 					item.kind === kind &&
 					item.name === text("name"),
 			)
@@ -1569,6 +1684,7 @@ export async function handleShareApi(
 					deps.config,
 					person,
 					text("to"),
+					text("except"),
 				).catch(() => null)
 				found = found.filter(
 					item =>
@@ -1586,7 +1702,8 @@ export async function handleShareApi(
 					409,
 					`They've shared ${text("name")} more than once: ${found.map(item => scopeLabel(item.scope)).join(", ")}. Say which with --to.`,
 				)
-			const left = await unpublish(deps.client, found[0]!)
+			const recall = kind === "key" || input.recall === true
+			const left = await unpublish(deps.client, found[0]!, recall)
 			if (left.length)
 				return reply(
 					202,
@@ -1594,7 +1711,9 @@ export async function handleShareApi(
 				)
 			return reply(
 				200,
-				`Stopped sharing ${text("name")}; it's gone from everyone's ${systemName()}.${kind === "key" ? " Tell them to rotate it with the provider too: anyone it was shared with could have copied it." : ""}`,
+				recall
+					? `Stopped sharing ${text("name")}; it's gone from everyone's ${systemName()}.${kind === "key" ? " Tell them to rotate it with the provider too: anyone it was shared with could have copied it." : ""}`
+					: `Stopped sharing ${text("name")}. People who added it keep their copy, without updates. To take it back from them too, use --recall.`,
 			)
 		}
 		return reply(
@@ -1640,13 +1759,18 @@ async function sharedSection(
 	const isMember = await membership(client, store, person)
 	const state = store.people[personKey(person)]
 	const forThem = store.items.filter(
-		item => item.kind === kind && eligible(item, person, isMember),
+		item =>
+			item.kind === kind &&
+			eligible(item, person, isMember) &&
+			(!item.stopped ||
+				(subscriptionFor(state, item)?.mode ?? "off") !== "off"),
 	)
 	const byThem = store.items.filter(
 		item =>
 			item.kind === kind &&
 			item.teamId === person.teamId &&
-			item.publisher === person.userId,
+			item.publisher === person.userId &&
+			!item.stopped,
 	)
 	const active = activeFor(store, person, isMember, kind)
 	const { shadowed } = resolveNames(active, own)
@@ -1689,7 +1813,7 @@ async function sharedSection(
 					? "off (switched off below)"
 					: "not added"
 				: sub.mode === "pinned" && kind === "skill"
-					? `v${sub.version}${item.version > sub.version ? ` (update available: v${item.version})` : ""}`
+					? `v${sub.version}${item.version > sub.version ? ` (update available: v${item.version})` : ""}${item.stopped ? ", no longer shared" : ""}`
 					: sub.mode === "pinned"
 						? `pinned at v${sub.version}${item.version > sub.version ? ` (v${item.version} available)` : ""}`
 						: sub.mode === "auto"
@@ -2740,9 +2864,12 @@ export function registerShares(
 		const here = store.items.filter(
 			item =>
 				item.teamId === teamId &&
-				item.scope.type === "channel" &&
-				item.scope.channelId === event.channel &&
-				item.publisher !== event.user,
+				channelsOf(item.scope).includes(event.channel) &&
+				item.publisher !== event.user &&
+				!(
+					item.scope.type === "audience" &&
+					item.scope.except.includes(event.user)
+				),
 		)
 		if (!here.length) return
 		for (const item of here)
@@ -2761,13 +2888,93 @@ export function registerShares(
 			!store.items.some(
 				item =>
 					item.teamId === teamId &&
-					item.scope.type === "channel" &&
-					item.scope.channelId === event.channel,
+					channelsOf(item.scope).includes(event.channel),
 			)
 		)
 			return
 		await syncPerson(client, { teamId, userId: event.user }).catch(() => {})
 	})
+}
+
+// ---- groups ---------------------------------------------------------------------------------
+
+/**
+ * Saves one of their groups and brings the shares that use it in line: people added are offered
+ * what's shared with it, people taken out lose it. Removing a group ends what only it reached.
+ */
+export async function changeGroup(
+	client: WebClient,
+	cfg: BotConfig,
+	person: Person,
+	change:
+		{ id?: string; name: string; members: string[] } | { remove: string },
+): Promise<void> {
+	const store = await shares()
+	const mine = store.groups.filter(
+		group =>
+			group.teamId === person.teamId && group.owner === person.userId,
+	)
+	const id = "remove" in change ? change.remove : change.id
+	const group = mine.find(group => group.id === id)
+	if (id && !group) throw new ShareError("That group is gone.")
+	const before = new Set(group?.members)
+	if ("remove" in change) {
+		store.groups = store.groups.filter(other => other !== group)
+	} else {
+		const name = change.name.trim().replace(/\s+/g, " ")
+		if (!name || name.length > 40 || /[,<>@#]/.test(name))
+			throw new ShareError(
+				"Give it a name of up to 40 characters, without , < > @ or #.",
+			)
+		if (/^(everyone|team|all|channel)$/i.test(name))
+			throw new ShareError("That name means everyone. Pick another.")
+		if (
+			mine.some(
+				other =>
+					other !== group &&
+					other.name.toLowerCase() === name.toLowerCase(),
+			)
+		)
+			throw new ShareError(`You already have a group called ${name}.`)
+		const known = new Set(
+			(await people(client, person.teamId)).map(({ id }) => id),
+		)
+		const members = [...new Set(change.members)].filter(
+			id => known.has(id) && isAllowed(cfg, id),
+		)
+		if (!members.length) throw new ShareError("Pick at least one person.")
+		if (group) Object.assign(group, { name, members })
+		else
+			store.groups.push({
+				id: crypto.randomUUID(),
+				teamId: person.teamId,
+				owner: person.userId,
+				name,
+				members,
+			})
+	}
+	const after = new Set("remove" in change ? [] : (group?.members ?? []))
+	const using = store.items.filter(item =>
+		placesOf(item.scope).some(
+			place => place.type === "group" && place.groupId === id,
+		),
+	)
+	if (!(await saveShares())) throw new Error("couldn't save the group")
+	const moved = [...before.symmetricDifference(after)]
+	for (const userId of moved) {
+		const them = { teamId: person.teamId, userId }
+		for (const item of using)
+			if (after.has(userId) && (await mayUse(client, item, them)))
+				await deliver(client, store, them, item, true).catch(error =>
+					console.warn(`[shares] couldn't tell ${userId}`, error),
+				)
+	}
+	if (!using.length) return
+	await saveShares()
+	await syncAll(
+		client,
+		moved.map(userId => ({ teamId: person.teamId, userId })),
+	)
 }
 
 /** For tests. */

@@ -22,10 +22,32 @@ export type SkillChanges = {
 	removed: string[]
 }
 
-export type Scope =
+/** One place a share can reach. */
+export type Place =
 	| { type: "person"; userId: string }
 	| { type: "channel"; channelId: string; name: string }
 	| { type: "everyone" }
+	| { type: "group"; groupId: string; name: string }
+
+/**
+ * Who a share is for: one person, channel or everyone; or an audience, which is any mix of places
+ * (groups too) minus the people named in `except`.
+ */
+export type Scope =
+	| Exclude<Place, { type: "group" }>
+	| { type: "audience"; places: Place[]; except: string[] }
+
+/**
+ * A list of people someone keeps for sharing with ("CEOs"). It's theirs alone: only they can use or
+ * change it, so nobody else's edit can widen who their shares reach.
+ */
+export type Group = {
+	id: string
+	teamId: string
+	owner: string
+	name: string
+	members: string[]
+}
 
 export type SharedItem = {
 	id: string
@@ -56,6 +78,8 @@ export type SharedItem = {
 	 * so don't have it: they stay on for everyone, as they were, rather than disappearing.
 	 */
 	offered?: boolean
+	/** No longer shared: kept only for the people who added it, who get no more updates. */
+	stopped?: boolean
 	publishedAt: number
 	updatedAt: number
 }
@@ -150,6 +174,7 @@ export type Store = {
 	 * removed, so a revoke can't bring an old card's binding back to life.
 	 */
 	generations: Record<string, number>
+	groups: Group[]
 }
 
 type Person = { teamId: string; userId: string }
@@ -161,28 +186,61 @@ const OFFER_MS = 14 * 24 * 3600_000
 
 export const personKey = (person: Person) => `${person.teamId}-${person.userId}`
 
+const placeKey = (place: Place) =>
+	place.type === "everyone"
+		? "everyone"
+		: place.type === "channel"
+			? `channel:${place.channelId}`
+			: place.type === "group"
+				? `group:${place.groupId}`
+				: `person:${place.userId}`
+
+/** The same for the same audience, however it was put; made of IDs only. */
+export const scopeKey = (scope: Scope) =>
+	scope.type === "audience"
+		? `audience:${[...new Set(scope.places.map(placeKey))].sort().join("+")}-${[...new Set(scope.except)].sort().join("+")}`
+		: placeKey(scope)
+
+export const placesOf = (scope: Scope): Place[] =>
+	scope.type === "audience" ? scope.places : [scope]
+export const channelsOf = (scope: Scope): string[] =>
+	placesOf(scope).flatMap(place =>
+		place.type === "channel" ? [place.channelId] : [],
+	)
+
 export const sourceOf = (item: Pick<SharedItem, "scope" | "publisher">) =>
 	item.scope.type === "everyone"
 		? "everyone"
 		: item.scope.type === "channel"
 			? `channel:${item.scope.channelId}`
-			: `person:${item.publisher}`
+			: item.scope.type === "audience"
+				? `${scopeKey(item.scope)}:${item.publisher}`
+				: `person:${item.publisher}`
 
-export const sameScope = (a: Scope, b: Scope) =>
-	a.type === b.type &&
-	(a.type === "everyone" ||
-		(a.type === "channel" &&
-			b.type === "channel" &&
-			a.channelId === b.channelId) ||
-		(a.type === "person" && b.type === "person" && a.userId === b.userId))
+export const sameScope = (a: Scope, b: Scope) => scopeKey(a) === scopeKey(b)
+const and = (parts: string[]) =>
+	parts.length < 2
+		? parts.join("")
+		: `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`
 
-/** "#sales-navigator", "Everyone", or the person as a Slack mention. */
-export const scopeLabel = (scope: Scope) =>
-	scope.type === "everyone"
-		? "Everyone"
-		: scope.type === "channel"
-			? `#${scope.name}`
-			: `<@${scope.userId}>`
+/**
+ * "#sales-navigator", "Everyone", the person, or "#sales and CEOs, except …". People are Slack
+ * mentions unless `person` names them.
+ */
+export function scopeLabel(
+	scope: Scope,
+	person: (userId: string) => string = userId => `<@${userId}>`,
+): string {
+	const label = (place: Place) =>
+		place.type === "everyone"
+			? "Everyone"
+			: place.type === "channel"
+				? `#${place.name}`
+				: place.type === "group"
+					? place.name
+					: person(place.userId)
+	return `${and(placesOf(scope).map(label))}${scope.type === "audience" && scope.except.length ? `, except ${and(scope.except.map(person))}` : ""}`
+}
 
 /** `sales-navigator/lead-research`: how the agent and the Home tab name a shared item. */
 export const qualifiedName = (item: Pick<SharedItem, "qualifier" | "name">) =>
@@ -204,7 +262,7 @@ export function qualifiedNames(items: Named[]): Map<string, string> {
 		(item: Named) => qualifiedName(item),
 		(item: Named) => `${qualifiedName(item)} (${who(item)})`,
 		(item: Named) =>
-			`${qualifiedName(item)} (${who(item)}${item.scope.type === "channel" ? `, ${item.scope.channelId}` : ""})`,
+			`${qualifiedName(item)} (${who(item)}${item.scope.type === "channel" ? `, ${item.scope.channelId}` : item.scope.type === "audience" ? `, ${item.id.slice(0, 6)}` : ""})`,
 	]
 	const names = new Map<string, string>()
 	let left = items
@@ -229,6 +287,7 @@ export const emptyStore = (): Store => ({
 	offers: [],
 	mounts: {},
 	generations: {},
+	groups: [],
 })
 
 type ShareId = Pick<SharedItem, "teamId" | "kind" | "name" | "scope"> &
@@ -238,13 +297,13 @@ type ShareId = Pick<SharedItem, "teamId" | "kind" | "name" | "scope"> &
 export function shareKey(share: ShareId): string {
 	const { scope } = share
 	const publisher = "publisher" in share ? share.publisher : share.userId
-	const where =
-		scope.type === "everyone"
-			? "everyone"
-			: scope.type === "channel"
-				? `channel:${scope.channelId}`
-				: `person:${scope.userId}`
-	return [share.teamId, share.kind, publisher, where, share.name].join("|")
+	return [
+		share.teamId,
+		share.kind,
+		publisher,
+		scopeKey(scope),
+		share.name,
+	].join("|")
 }
 
 export const generationOf = (store: Store, share: ShareId) =>
@@ -257,7 +316,10 @@ const bump = (store: Store, share: ShareId) => {
 export const personState = (store: Store, person: Person): PersonShares =>
 	(store.people[personKey(person)] ??= { consent: {}, subs: {} })
 
-/** Whether this item is meant for them right now (channel scope follows live membership). */
+/**
+ * Whether this item is meant for them right now. `isMember` answers for a channel's ID, or
+ * `group:<ID>`: both follow who's in them now.
+ */
 export function eligible(
 	item: SharedItem,
 	person: Person,
@@ -265,9 +327,22 @@ export function eligible(
 ): boolean {
 	if (item.teamId !== person.teamId || item.publisher === person.userId)
 		return false
-	if (item.scope.type === "everyone") return true
-	if (item.scope.type === "person") return item.scope.userId === person.userId
-	return isMember(item.scope.channelId)
+	if (
+		item.scope.type === "audience" &&
+		item.scope.except.includes(person.userId)
+	)
+		return false
+	return placesOf(item.scope).some(
+		place =>
+			place.type === "everyone" ||
+			(place.type === "person"
+				? place.userId === person.userId
+				: isMember(
+						place.type === "channel"
+							? place.channelId
+							: `group:${place.groupId}`,
+					)),
+	)
 }
 
 /** On without being asked: admins' keys to Everyone, and skills shared that way before `offered`. */
@@ -288,7 +363,8 @@ export function subscriptionFor(
 		return item.kind === "skill" && sub.mode === "auto"
 			? { mode: "pinned", version: sub.version }
 			: sub
-	if (onByDefault(item)) return { mode: "auto", version: item.version }
+	if (onByDefault(item) && !item.stopped)
+		return { mode: "auto", version: item.version }
 	return undefined
 }
 
@@ -380,7 +456,7 @@ export function resolveNames<
 			? -1
 			: item.scope.type === "channel" && item.scope.channelId === channel
 				? 0
-				: item.scope.type === "person"
+				: item.scope.type === "person" || item.scope.type === "audience"
 					? 1
 					: item.scope.type === "channel"
 						? 2
@@ -419,6 +495,7 @@ export function react(
 	person: Person,
 	item: SharedItem,
 ): Reaction {
+	if (item.stopped) return "none"
 	const state = personState(store, person)
 	if (item.kind === "skill") {
 		if (item.scope.type === "everyone" && state.everyoneOff) return "none"
@@ -464,6 +541,13 @@ export function choose(
 	version = item.version,
 ): void {
 	const state = personState(store, person)
+	// Nobody new gets something that's no longer shared.
+	if (
+		item.stopped &&
+		choice !== "off" &&
+		(state.subs[item.id]?.mode ?? "off") === "off"
+	)
+		return
 	// Skills never auto-sync, whatever an older card's button says.
 	if (choice === "auto" && item.kind === "skill") choice = "pinned"
 	if (choice === "auto") {
@@ -495,16 +579,17 @@ export function publish(
 			sameScope(item.scope, draft.scope),
 	)
 	if (existing) {
-		const changed = existing.hash !== draft.hash
+		const newer = existing.hash !== draft.hash
+		// Sharing it again after stopping is news even if it's the same, but not a new version.
+		const changed = newer || !!existing.stopped
 		if (changed) bump(store, existing)
+		delete existing.stopped
 		Object.assign(existing, {
 			...draft,
 			skillChanges: changed ? draft.skillChanges : existing.skillChanges,
 			// A note says what it's for; an update without one keeps it.
 			note: draft.note || existing.note,
-			...(changed
-				? { version: existing.version + 1, updatedAt: now }
-				: {}),
+			...(newer ? { version: existing.version + 1, updatedAt: now } : {}),
 		})
 		return { item: existing, isNew: false, changed }
 	}
@@ -521,6 +606,21 @@ export function publish(
 	store.items.push(item)
 	bump(store, item)
 	return { item, isNew: true, changed: true }
+}
+
+const inUse = (store: Store, item: SharedItem) =>
+	Object.values(store.people).some(state =>
+		["auto", "pinned"].includes(state.subs[item.id]?.mode ?? ""),
+	)
+
+/** Stops sharing a skill, but leaves the people who added it their copy. */
+export function stop(store: Store, itemId: string): void {
+	const item = store.items.find(item => item.id === itemId)
+	if (!item) return
+	if (!inUse(store, item)) return void revoke(store, itemId)
+	bump(store, item)
+	item.stopped = true
+	store.offers = store.offers.filter(offer => offer.itemId !== itemId)
 }
 
 /** Stops sharing it: gone from the store, from every subscription and open offer. */
@@ -579,7 +679,8 @@ export function holders(store: Store, itemId: string): Person[] {
 /** Versions of each item someone still needs: the current one, and any older one they have. */
 export function versionsInUse(store: Store): Map<string, Set<number>> {
 	const used = new Map<string, Set<number>>()
-	for (const item of store.items) used.set(item.id, new Set([item.version]))
+	for (const item of store.items)
+		used.set(item.id, new Set(item.stopped ? [] : [item.version]))
 	for (const state of Object.values(store.people))
 		for (const [itemId, sub] of Object.entries(state.subs))
 			if (sub.mode !== "off") used.get(itemId)?.add(sub.version)
@@ -589,6 +690,11 @@ export function versionsInUse(store: Store): Map<string, Set<number>> {
 export function prune(store: Store, now = Date.now()): boolean {
 	const before = store.pending.length + store.offers.length
 	store.pending = store.pending.filter(p => p.askedAt + PENDING_MS > now)
+	// The last person who kept a skill that's no longer shared has removed it.
+	for (const item of store.items.filter(
+		item => item.stopped && !inUse(store, item),
+	))
+		revoke(store, item.id)
 	const ids = new Set(store.items.map(item => item.id))
 	store.offers = store.offers.filter(
 		offer => offer.offeredAt + OFFER_MS > now && ids.has(offer.itemId),
@@ -623,8 +729,27 @@ const isKind = (value: unknown): value is ShareKind =>
 	value === "skill" || value === "key"
 
 function isScope(value: unknown): value is Scope {
+	return (
+		isRecord(value) &&
+		(value.type === "audience"
+			? Array.isArray(value.places) &&
+				value.places.length > 0 &&
+				value.places.every(isPlace) &&
+				strings(value.except)
+			: value.type !== "group" && isPlace(value))
+	)
+}
+
+const isGroup = (value: unknown): value is Group =>
+	isRecord(value) &&
+	[value.id, value.teamId, value.owner, value.name].every(isString) &&
+	strings(value.members)
+
+function isPlace(value: unknown): value is Place {
 	if (!isRecord(value)) return false
 	if (value.type === "everyone") return true
+	if (value.type === "group")
+		return isString(value.groupId) && isString(value.name)
 	if (value.type === "person") return isString(value.userId)
 	return (
 		value.type === "channel" &&
@@ -761,6 +886,7 @@ export function validStore(saved: unknown): Store {
 	store.offers = keep("offers", saved.offers, isOffer)
 	store.people = keepAll("people", saved.people, isPerson)
 	store.mounts = keepAll("mounts", saved.mounts, isMount)
+	store.groups = keep("groups", saved.groups, isGroup)
 	store.generations = keepAll("generations", saved.generations, isNumber)
 	// A card from before generations were kept can't tell what happened since: it no longer applies.
 	for (const pending of store.pending) pending.generation ??= -1

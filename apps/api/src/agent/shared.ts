@@ -16,7 +16,7 @@
 import { paths } from "../config"
 import { writePrivate } from "../files"
 import type { Active, SharedItem, SkillChanges } from "../shares"
-import { qualifiedName, qualifiedNames, scopeLabel } from "../shares"
+import { qualifiedName, qualifiedNames, scopeKey, scopeLabel } from "../shares"
 
 export const SHARED_MOUNT = "/opt/laddu/shared"
 
@@ -288,7 +288,9 @@ export function folderOf(
 		? `everyone-${publisher}`
 		: item.scope.type === "channel"
 			? `channel-${slug(item.scope.channelId)}-${publisher}`
-			: `person-${publisher}`
+			: item.scope.type === "audience"
+				? `audience-${new Bun.CryptoHasher("sha256").update(scopeKey(item.scope)).digest("hex").slice(0, 12)}-${publisher}`
+				: `person-${publisher}`
 }
 
 /**
