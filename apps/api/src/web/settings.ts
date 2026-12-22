@@ -52,8 +52,17 @@ import * as slackAccount from "../slack/user-tokens"
 import { answering, type Deps, Problem } from "./api"
 import type { Person } from "./sessions"
 
-async function agentSettings({ config }: Deps, person: Person) {
-	const picked = await preferences(person)
+/** `?agent=` is how it would be after switching to that one, so the page can switch at once. */
+async function agentSettings(
+	{ config }: Deps,
+	person: Person,
+	query: URLSearchParams,
+) {
+	const other = query.get("agent")
+	const now = await preferences(person)
+	const picked = isAgent(other)
+		? { agent: other, attribution: now.attribution }
+		: now
 	const agent = agentFor(config, picked)
 	const models = await AGENTS[agent]
 		.listModels(config, person)

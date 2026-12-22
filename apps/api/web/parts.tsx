@@ -45,7 +45,7 @@ import {
 	DropdownMenuContent,
 	DropdownMenuTrigger,
 } from "./ui/dropdown-menu"
-import { Input } from "./ui/input"
+import { caretAtEnd, Input } from "./ui/input"
 import { Label } from "./ui/label"
 import { Skeleton } from "./ui/skeleton"
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip"
@@ -370,6 +370,7 @@ export function Modal({
 	)
 }
 
+/** Grows with its text and can be dragged taller, but never hides itself or pushes Save off screen. */
 export const FieldText = ({
 	label,
 	hint,
@@ -388,8 +389,9 @@ export const FieldText = ({
 			</Label>
 			<textarea
 				id={id}
+				ref={caretAtEnd}
 				{...props}
-				className={`border-input bg-input/30 placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-ring/50 w-full resize-y rounded-lg border px-3 py-2 text-base transition-colors outline-none focus-visible:ring-3 md:text-sm ${props.className ?? ""}`}
+				className={`border-input bg-input/30 placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-ring/50 field-sizing-content max-h-[45dvh] min-h-24 w-full resize-y rounded-lg border px-3 py-2 text-base transition-colors outline-none focus-visible:ring-3 md:text-sm ${props.className ?? ""}`}
 			/>
 		</div>
 	)

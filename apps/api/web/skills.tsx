@@ -116,7 +116,7 @@ function Files({ files }: { files: ShownFile[] }) {
 					{file.lines ? (
 						<pre
 							tabIndex={0}
-							className="max-h-96 overflow-auto py-2 font-mono text-xs leading-5"
+							className="max-h-96 overflow-auto py-2 font-mono text-xs leading-5 focus-visible:shadow-[inset_0_0_0_2px_var(--ring)]"
 						>
 							{file.lines.map((line, index) => (
 								<span

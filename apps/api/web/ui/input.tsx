@@ -2,9 +2,23 @@ import * as React from "react"
 import { Input as InputPrimitive } from "@base-ui/react/input"
 import { cn } from "cn"
 
+/** Editing carries on from the end of what's there; browsers put the cursor before it. */
+export function caretAtEnd(
+	field: HTMLInputElement | HTMLTextAreaElement | null,
+) {
+	if (!field?.value) return
+	try {
+		field.setSelectionRange(field.value.length, field.value.length)
+	} catch {
+		// Not a kind of field with a cursor to place.
+	}
+	field.scrollTop = field.scrollHeight
+}
+
 function Input({ className, type, ...props }: React.ComponentProps<"input">) {
 	return (
 		<InputPrimitive
+			ref={caretAtEnd}
 			type={type}
 			data-slot="input"
 			className={cn(

@@ -55,6 +55,9 @@ export function prefetch(path: string) {
 		.finally(() => coming.delete(path))
 }
 
+/** What was last read from here, if anything. */
+export const known = <T,>(path: string) => seen.get(path) as T | undefined
+
 /** Its next read starts afresh, as it was renamed or removed. */
 export const forget = (path: string) => void seen.delete(path)
 

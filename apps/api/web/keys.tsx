@@ -69,6 +69,7 @@ type Open =
 	| { is: "describe"; key: Own }
 	| { is: "share"; key: Own }
 	| { is: "remove"; key: Own }
+	| { is: "drop"; key: Shared }
 	| { is: "stop"; key: Own; share: Own["shares"][number] }
 
 /** Shown keys hide themselves, in case someone walks up to the screen. */
@@ -109,7 +110,7 @@ function Value({
 	}
 	const shown = value !== null
 	return (
-		<div className="bg-background flex h-9 w-full items-center overflow-hidden rounded-lg border pr-0.5 pl-3 sm:w-60">
+		<div className="bg-background flex h-9 w-full items-center rounded-lg border pr-0.5 pl-3 sm:w-60">
 			<code
 				className={`no-scrollbar min-w-0 flex-1 overflow-x-auto font-mono text-[13px] whitespace-nowrap ${shown ? "select-all" : "text-muted-foreground select-none"}`}
 			>
@@ -566,10 +567,12 @@ export function Keys() {
 								<Value which={{ id: key.id }} label={label} />
 								<More label={label}>
 									<DropdownMenuItem
-										disabled={task.busy}
-										onClick={() => choose(key, false)}
+										variant="destructive"
+										onClick={() =>
+											setOpen({ is: "drop", key })
+										}
 									>
-										<XIcon /> Remove from your keys
+										<XIcon /> Remove…
 									</DropdownMenuItem>
 								</More>
 							</Row>
@@ -630,6 +633,23 @@ export function Keys() {
 					{open.key.shares.length
 						? `${open.key.name} is deleted for you and everyone you share it with. They may have copied it, so replace it at the service too.`
 						: `${open.key.name} is deleted. This can’t be undone.`}
+				</Confirm>
+			)}
+			{open?.is === "drop" && (
+				<Confirm
+					title={`Remove ${service(open.key.name)}?`}
+					action="Remove"
+					onClose={done.onClose}
+					run={async () => {
+						await ask("/api/keys/choose", {
+							id: open.key.id,
+							add: false,
+						})
+						await load()
+					}}
+				>
+					It can’t be used for you any more. You can add it back while{" "}
+					{open.key.from} shares it.
 				</Confirm>
 			)}
 			{open?.is === "stop" && (

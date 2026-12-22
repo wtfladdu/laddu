@@ -27,7 +27,10 @@ import { Button } from "./ui/button"
 import { DropdownMenuItem } from "./ui/dropdown-menu"
 
 type Store = "user" | "notes"
-type Open = { is: "edit"; was: string | null } | { is: "clear" }
+type Open =
+	| { is: "forget"; entry: string }
+	| { is: "edit"; was: string | null }
+	| { is: "clear" }
 
 function Edit({
 	store,
@@ -73,7 +76,7 @@ function Edit({
 }
 
 export function Memory({ bot }: { bot: string }) {
-	const { data, error, load, show } =
+	const { data, error, load } =
 		useData<Record<Store, string[]>>("/api/memory")
 	const [store, setStore] = useState<Store>("user")
 	const [query, setQuery] = useState("")
@@ -86,14 +89,8 @@ export function Memory({ bot }: { bot: string }) {
 	)
 	const forget = async (entry: string) => {
 		const from = store
-		show(now => ({
-			...now,
-			[from]: now[from].filter(one => one !== entry),
-		}))
-		const ok = await attempt("Couldn’t forget that", () =>
-			ask("/api/memory/forget", { store: from, was: entry }),
-		)
-		if (!ok) return load()
+		await ask("/api/memory/forget", { store: from, was: entry })
+		await load()
 		toast("Forgotten", {
 			action: {
 				label: "Undo",
@@ -188,7 +185,9 @@ export function Memory({ bot }: { bot: string }) {
 										<IconButton
 											label="Forget"
 											className="text-destructive/80 hover:bg-destructive/15 hover:text-destructive"
-											onClick={() => forget(entry)}
+											onClick={() =>
+												setOpen({ is: "forget", entry })
+											}
 										>
 											<Trash2Icon />
 										</IconButton>
@@ -226,6 +225,18 @@ export function Memory({ bot }: { bot: string }) {
 			)}
 			{open?.is === "edit" && (
 				<Edit store={store} was={open.was} {...done} />
+			)}
+			{open?.is === "forget" && (
+				<Confirm
+					title="Forget this?"
+					action="Forget"
+					onClose={done.onClose}
+					run={() => forget(open.entry)}
+				>
+					<span className="line-clamp-6 break-words">
+						“{open.entry}”
+					</span>
+				</Confirm>
 			)}
 			{open?.is === "clear" && (
 				<Confirm

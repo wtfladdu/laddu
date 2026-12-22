@@ -7,10 +7,11 @@ import {
 	SliderTrack,
 } from "@ui-sdk/react/slider"
 import {
+	CheckIcon,
 	CircleAlertIcon,
+	CopyIcon,
 	ExternalLinkIcon,
 	ImageUpIcon,
-	KeyRoundIcon,
 	MailIcon,
 	MonitorIcon,
 	PlugIcon,
@@ -27,7 +28,7 @@ import {
 	useRef,
 	useState,
 } from "react"
-import { ask, attempt, useData, useTask } from "./lib"
+import { ask, attempt, forget, known, prefetch, useData, useTask } from "./lib"
 import antigravity from "./logos/antigravity.svg"
 import claude from "./logos/claude.svg"
 import microsoft from "./logos/microsoft.svg"
@@ -277,6 +278,8 @@ function Reasoning({
 	)
 }
 
+const as = (agent: string) => `/api/settings/agent?agent=${agent}`
+
 function AgentSettings({
 	connected,
 	connect,
@@ -285,50 +288,63 @@ function AgentSettings({
 	connect: (one: Connection) => void
 }) {
 	const { data, error, load, show } = useData<Agent>("/api/settings/agent")
-	const [picking, setPicking] = useState<string | null>(null)
+	/** Switched to one whose models aren't here yet. */
+	const [waiting, setWaiting] = useState(false)
 	// Connecting or disconnecting an account changes which models there are.
 	const accounts = connected
 		?.map(one => `${one.id}:${one.connected ?? ""}`)
 		.join()
 	const before = useRef(accounts)
+	const ids = data?.agents.map(one => one.id).join()
 	useEffect(() => {
-		if (before.current !== undefined && before.current !== accounts)
-			void load()
+		if (!ids) return
+		const changed =
+			before.current !== undefined && before.current !== accounts
 		before.current = accounts
-	}, [accounts, load])
+		if (changed) void load()
+		// Every AI's models, ahead of time, so switching is instant.
+		for (const id of ids.split(",")) {
+			if (changed) forget(as(id))
+			prefetch(as(id))
+		}
+	}, [accounts, ids, load])
+	/** Changes are sent one after another; only the last one's answer is shown. */
+	const sending = useRef({ last: 0, queue: Promise.resolve() })
+	const send = (what: string, change: object) => {
+		const mine = ++sending.current.last
+		sending.current.queue = sending.current.queue.then(async () => {
+			await attempt(what, () => ask("/api/settings/agent", change))
+			if (mine !== sending.current.last) return
+			await load()
+			if (mine === sending.current.last) setWaiting(false)
+		})
+	}
 	const fast = useId()
 	const attribution = useId()
 	/** Shows it at once; the bot's answer follows quietly. */
-	const set = async (change: Partial<Agent>) => {
+	const set = (change: Partial<Agent>) => {
 		show(now => ({ ...now, ...change, changed: true }))
-		await attempt("Couldn’t save that", () =>
-			ask("/api/settings/agent", change),
-		)
-		await load()
+		send("Couldn’t save that", change)
 	}
-	const pick = async (agent: string) => {
-		if (agent === data!.agent || picking) return
-		setPicking(agent)
-		await attempt("Couldn’t switch", () =>
-			ask("/api/settings/agent", { agent }),
+	const pick = (agent: string) => {
+		if (agent === data!.agent) return
+		const ready = known<Agent>(as(agent))
+		show(now =>
+			ready
+				? { ...ready, attribution: now.attribution }
+				: { ...now, agent, changed: true },
 		)
-		await load()
-		setPicking(null)
+		setWaiting(!ready)
+		send("Couldn’t switch", { agent })
 	}
-	const reset = async () => {
-		await attempt("Couldn’t reset", () =>
-			ask("/api/settings/agent", { reset: true }),
-		)
-		await load()
-	}
+	const reset = () => send("Couldn’t reset", { reset: true })
 	const missing = connected?.find(
 		entry =>
 			// OpenCode works without an account, on its free models.
 			entry.id !== "opencode" &&
-			entry.id === (picking ?? data?.agent) &&
+			entry.id === data?.agent &&
 			!entry.connected,
 	)
-	const current = picking ?? data?.agent
 	return (
 		<Group
 			title="AI"
@@ -362,7 +378,7 @@ function AgentSettings({
 						className="grid grid-cols-[repeat(auto-fill,minmax(190px,1fr))] gap-2.5"
 					>
 						{data.agents.map(one => {
-							const on = one.id === current
+							const on = one.id === data.agent
 							return (
 								<label
 									key={one.id}
@@ -373,7 +389,7 @@ function AgentSettings({
 										name="agent"
 										value={one.id}
 										checked={on}
-										onChange={() => void pick(one.id)}
+										onChange={() => pick(one.id)}
 										className="sr-only"
 									/>
 									<Logo id={one.id} />
@@ -385,12 +401,11 @@ function AgentSettings({
 											{one.plan}
 										</span>
 									</span>
-									<Busy on={picking === one.id} />
 								</label>
 							)
 						})}
 					</div>
-					{missing && !picking && (
+					{missing && (
 						<div className="bg-card flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border py-3 pr-4 pl-4">
 							<CircleAlertIcon
 								className="size-4 shrink-0 text-amber-300"
@@ -405,7 +420,7 @@ function AgentSettings({
 						</div>
 					)}
 					<div
-						className={`transition-opacity duration-150 ${picking ? "pointer-events-none opacity-50" : ""}`}
+						className={`transition-opacity duration-150 ${waiting ? "pointer-events-none opacity-50" : ""}`}
 					>
 						<Rows>
 							<Setting
@@ -413,15 +428,14 @@ function AgentSettings({
 								about={
 									data.models.length
 										? data.about
-										: "Connect it below to pick a model."
+										: "Connect it to pick a model."
 								}
 							>
 								<Select
 									value={data.model}
 									disabled={!data.models.length}
 									onValueChange={model =>
-										model &&
-										void set({ model: String(model) })
+										model && set({ model: String(model) })
 									}
 									items={data.models.map(one => ({
 										value: one.id,
@@ -456,7 +470,7 @@ function AgentSettings({
 									key={data.model}
 									options={data.efforts}
 									value={data.effort}
-									onChange={effort => void set({ effort })}
+									onChange={effort => set({ effort })}
 								/>
 							)}
 							{data.canBeFast && (
@@ -469,7 +483,7 @@ function AgentSettings({
 										id={fast}
 										checked={data.fast}
 										onCheckedChange={on =>
-											void set({ fast: on })
+											set({ fast: on })
 										}
 									/>
 								</Setting>
@@ -483,7 +497,7 @@ function AgentSettings({
 									id={attribution}
 									checked={data.attribution}
 									onCheckedChange={on =>
-										void set({ attribution: on })
+										set({ attribution: on })
 									}
 								/>
 							</Setting>
@@ -622,7 +636,7 @@ function LookEdit({
 function LookSettings() {
 	const { data, error, load } = useData<Look>("/api/settings/look")
 	const [editing, setEditing] = useState(false)
-	const task = useTask()
+	const [resetting, setResetting] = useState(false)
 	return (
 		<Group title="Name and picture">
 			{error && <LoadFailed retry={load}>{error}</LoadFailed>}
@@ -656,17 +670,7 @@ function LookSettings() {
 						<Button
 							variant="ghost"
 							size="sm"
-							disabled={task.busy}
-							onClick={() =>
-								task.run(() =>
-									attempt("Couldn’t reset", async () => {
-										await ask("/api/settings/look", {
-											reset: true,
-										})
-										await load()
-									}),
-								)
-							}
+							onClick={() => setResetting(true)}
 						>
 							<RotateCcwIcon /> Reset
 						</Button>
@@ -679,6 +683,20 @@ function LookSettings() {
 						Change
 					</Button>
 				</div>
+			)}
+			{resetting && data && (
+				<Confirm
+					title="Reset the name and picture?"
+					action="Reset"
+					onClose={() => setResetting(false)}
+					run={async () => {
+						await ask("/api/settings/look", { reset: true })
+						await load()
+					}}
+				>
+					It goes back to being called {data.bot}, with its own
+					picture. The one you uploaded is deleted.
+				</Confirm>
 			)}
 			{editing && data && (
 				<LookEdit
@@ -719,6 +737,7 @@ function Connect({
 }: Done & { connected: boolean; useKey: () => void }) {
 	const [open, setOpen] = useState(true)
 	const [code, setCode] = useState("")
+	const [sent, setSent] = useState(false)
 	const [started, setStarted] = useState<{
 		link?: string
 		code?: string
@@ -745,17 +764,6 @@ function Connect({
 	useEffect(() => {
 		if (connected && one.how === "code") setOpen(false)
 	}, [connected, one.how])
-	const link = started?.link && (
-		<Button
-			variant={pastes ? "outline" : "default"}
-			size="sm"
-			className="mt-2"
-			nativeButton={false}
-			render={<a href={started.link} target="_blank" rel="noreferrer" />}
-		>
-			<ExternalLinkIcon /> Open {one.name}
-		</Button>
-	)
 	return (
 		<Dialog
 			open={open}
@@ -763,11 +771,12 @@ function Connect({
 			onOpenChangeComplete={next => !next && onClose()}
 		>
 			<DialogContent className="sm:max-w-md">
-				<DialogHeader>
-					<DialogTitle className="flex items-center gap-2">
-						<Logo id={one.id} /> Connect {one.name}
-					</DialogTitle>
-					<DialogDescription>{one.about}</DialogDescription>
+				<DialogHeader className="flex-row items-center gap-3.5">
+					<Logo id={one.id} big />
+					<div className="grid min-w-0">
+						<DialogTitle>Connect {one.name}</DialogTitle>
+						<DialogDescription>{one.about}</DialogDescription>
+					</div>
 				</DialogHeader>
 				{!started && !start.error && (
 					<p
@@ -788,32 +797,28 @@ function Connect({
 						Check your DMs in Slack. Open the link there to finish.
 					</p>
 				)}
-				{started?.link && one.how === "code" && (
-					<ol className="grid gap-4">
-						<Step n={1}>
-							In ChatGPT’s security settings, turn on device code
-							sign-in for Codex. You only do this once.
-						</Step>
-						<Step n={2}>
-							Copy this code:
-							<span className="bg-background mt-2 flex items-center justify-between rounded-lg border py-1 pr-1 pl-3">
-								<code className="font-mono text-base tracking-widest">
-									{started.code}
-								</code>
+				{started?.code && (
+					<div className="grid gap-4">
+						<div className="bg-background relative rounded-xl border py-5 text-center">
+							<code className="font-mono text-2xl font-medium tracking-[0.12em] select-all">
+								{started.code}
+							</code>
+							<span className="absolute top-1.5 right-1.5">
 								<CopyButton
 									label="Copy code"
 									read={async () => started.code!}
 								/>
 							</span>
-						</Step>
-						<Step n={3}>
-							<p>
-								Sign in there and enter it. This closes by
-								itself.
-							</p>
-							{link}
-						</Step>
-					</ol>
+						</div>
+						<p className="text-pretty">
+							Sign in to {one.name} and enter this code. This
+							closes by itself when you’re done.
+						</p>
+						<p className="text-muted-foreground text-[13px] leading-[18px] text-pretty">
+							First time? In ChatGPT’s security settings, turn on
+							device code sign‑in for Codex.
+						</p>
+					</div>
 				)}
 				{started?.link && pastes && (
 					<form
@@ -835,14 +840,27 @@ function Connect({
 							})
 						}}
 					>
-						<ol className="grid gap-4">
+						<ol className="grid gap-5">
 							<Step n={1}>
 								<p>
 									{one.how === "key"
 										? "Sign in on its page and create a key."
 										: "Sign in on its page."}
 								</p>
-								{link}
+								<Button
+									variant="outline"
+									className="mt-2.5 w-full"
+									nativeButton={false}
+									render={
+										<a
+											href={started.link}
+											target="_blank"
+											rel="noreferrer"
+										/>
+									}
+								>
+									Open {one.name} <ExternalLinkIcon />
+								</Button>
 							</Step>
 							<Step n={2}>
 								<Label
@@ -858,7 +876,7 @@ function Connect({
 									type={
 										one.how === "key" ? "password" : "text"
 									}
-									className="mt-2 font-mono"
+									className="mt-2.5 font-mono"
 									autoComplete="off"
 									spellCheck={false}
 									value={code}
@@ -871,19 +889,45 @@ function Connect({
 					</form>
 				)}
 				<Problem>{paste.error}</Problem>
+				{one.key && started && (
+					<button
+						type="button"
+						onClick={useKey}
+						className="text-muted-foreground hover:text-foreground w-fit cursor-pointer rounded-sm text-[13px] underline decoration-from-font underline-offset-4 transition-colors"
+					>
+						Use an API key instead
+					</button>
+				)}
 				<DialogFooter>
-					{one.key && (
-						<Button
-							variant="ghost"
-							className="text-muted-foreground sm:mr-auto"
-							onClick={useKey}
-						>
-							<KeyRoundIcon /> Use an API key
-						</Button>
-					)}
 					<DialogClose render={<Button variant="outline" />}>
 						{one.how === "dm" ? "Done" : "Cancel"}
 					</DialogClose>
+					{started?.code && started.link && (
+						<Button
+							nativeButton={false}
+							render={
+								<a
+									href={started.link}
+									target="_blank"
+									rel="noreferrer"
+									onClick={() => {
+										// If the browser won't, the code is still there to copy.
+										void navigator.clipboard
+											.writeText(started.code!)
+											.then(
+												() => setSent(true),
+												() => {},
+											)
+									}}
+								/>
+							}
+						>
+							{sent ? <CheckIcon /> : <CopyIcon />}
+							{sent
+								? `Copied. Open ${one.name}`
+								: `Copy and open ${one.name}`}
+						</Button>
+					)}
 					{pastes && (
 						<Button
 							type="submit"
@@ -972,7 +1016,7 @@ function AddAccount({
 						onChange={event => setQuery(event.target.value)}
 					/>
 				)}
-				<div className="grid max-h-[50dvh] gap-2 overflow-y-auto sm:grid-cols-2">
+				<div className="-m-1 grid max-h-[50dvh] gap-2 overflow-y-auto p-1 sm:grid-cols-2">
 					{shown.map(one => (
 						<button
 							key={one.id}

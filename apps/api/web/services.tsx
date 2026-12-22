@@ -53,17 +53,24 @@ export function ServiceLogo({
 	site?: string
 }) {
 	const src = `/api/keys/icon?${new URLSearchParams({ name, site })}`
+	/** Which address has loaded: until then, and if there's no logo, the letter stands in. */
+	const [loaded, setLoaded] = useState<string | null>(null)
 	const [missing, setMissing] = useState<string | null>(null)
 	const label = service(name)
-	if (missing === src)
-		return <Mark tone={toneOf(label)}>{label.charAt(0)}</Mark>
+	const shown = loaded === src
 	return (
-		<img
-			key={src}
-			src={src}
-			alt=""
-			onError={() => setMissing(src)}
-			className="size-9 shrink-0 rounded-lg object-contain"
-		/>
+		<span className="relative size-9 shrink-0">
+			{!shown && <Mark tone={toneOf(label)}>{label.charAt(0)}</Mark>}
+			{missing !== src && (
+				<img
+					key={src}
+					src={src}
+					alt=""
+					onLoad={() => setLoaded(src)}
+					onError={() => setMissing(src)}
+					className={`absolute inset-0 size-9 rounded-lg object-contain ${shown ? "" : "opacity-0"}`}
+				/>
+			)}
+		</span>
 	)
 }

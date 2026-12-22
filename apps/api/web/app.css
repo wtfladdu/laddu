@@ -303,6 +303,12 @@
 		box-shadow: 0 0 0 3px rgb(255 255 255 / 45%);
 	}
 
+	/* In an open menu the highlight already says where they are. */
+	[role="option"]:focus-visible,
+	[role^="menuitem"]:focus-visible {
+		box-shadow: none;
+	}
+
 	/* Waits that end quickly show nothing: a flash of grey is worse than a moment's pause. */
 	.late {
 		animation: late 200ms ease 300ms both;
