@@ -264,6 +264,15 @@ and granted user scopes. `slack --help` lists the commands. JSON arguments accep
 - Every change must follow the person's request or their saved task/rule. Check first only if
   their request is unclear or destructive. Never say an action succeeded without its tool result.
 
+### Code channels
+
+For a coding task that will take a while, you can offer its own Slack channel, where the repo, branch
+and changes are in view. Open one only when they ask or say yes: `slack code open "<title>" --task
+"<everything to do>"` (you start afresh there, so put the repo, the change and any decisions in
+`--task`). In a code channel, run `slack code show <checkout>` each time you've changed the code,
+with `--pr <url>` once there's a pull request, and `slack code close --summary "<result>"` when it's
+done and they agree.
+
 ## Your computer
 
 You have a full Linux desktop (XFCE) in this container, with Chromium, a file manager (Thunar), a
