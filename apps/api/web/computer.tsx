@@ -4,8 +4,49 @@ import { Tag } from "./parts"
 import { Button } from "./ui/button"
 
 const title = (name: string) => name.charAt(0).toUpperCase() + name.slice(1)
+const NOTHING = { connected: false, stopped: false, control: false }
 /** Coming back within this long finds the screen still there; after it, the connection is closed. */
 const KEEP_MS = 5 * 60_000
+
+/**
+ * Over the screen from the first moment until there's a picture, so opening it is one steady wait
+ * and not the viewer's own steps (blank, its loading screen, black).
+ */
+function Loading({ bot, on }: { bot: string; on: boolean }) {
+	const [slow, setSlow] = useState(false)
+	useEffect(() => {
+		if (!on) return
+		setSlow(false)
+		const timer = setTimeout(() => setSlow(true), 8000)
+		return () => clearTimeout(timer)
+	}, [on])
+	return (
+		<div
+			role="status"
+			className={`bg-background pointer-events-none absolute inset-3 grid place-items-center rounded-xl border sm:inset-4 ${on ? "" : "invisible opacity-0 transition-[opacity,visibility] duration-300"}`}
+		>
+			{on && (
+				<div className="animate-in fade-in fill-mode-both grid justify-items-center gap-4 text-center delay-150 duration-300">
+					<img
+						src="/_laddu/mascot.svg"
+						alt=""
+						width="62"
+						height="72"
+						className="motion-safe:animate-[hop_1.1s_var(--ease-in-out)_infinite]"
+					/>
+					<p className="text-muted-foreground min-h-10">
+						Opening {bot}’s computer…
+						{slow && (
+							<span className="animate-in fade-in block duration-300">
+								It’s starting up, so this can take a moment.
+							</span>
+						)}
+					</p>
+				</div>
+			)}
+		</div>
+	)
+}
 
 /**
  * The person's own desktop. Clicking on it takes control; clicking anywhere else gives it back, as
@@ -16,13 +57,14 @@ const KEEP_MS = 5 * 60_000
 export function Computer({ bot, shown }: { bot: string; shown: boolean }) {
 	const frame = useRef<HTMLIFrameElement>(null)
 	const [kept, setKept] = useState(shown)
-	const [screen, setScreen] = useState({ connected: false, control: false })
+	const [screen, setScreen] = useState(NOTHING)
+	const loading = !screen.connected && !screen.stopped
 
 	useEffect(() => {
 		if (shown) return setKept(true)
 		const timer = setTimeout(() => {
 			setKept(false)
-			setScreen({ connected: false, control: false })
+			setScreen(NOTHING)
 		}, KEEP_MS)
 		return () => clearTimeout(timer)
 	}, [shown])
@@ -37,6 +79,7 @@ export function Computer({ bot, shown }: { bot: string; shown: boolean }) {
 				return
 			setScreen({
 				connected: event.data.connected === true,
+				stopped: event.data.stopped === true,
 				control: event.data.control === true,
 			})
 		}
@@ -110,19 +153,19 @@ export function Computer({ bot, shown }: { bot: string; shown: boolean }) {
 			<main className="relative min-h-0 flex-1 p-3 sm:p-4">
 				<iframe
 					ref={frame}
-					className={`bg-card size-full rounded-xl border transition-shadow duration-200 ${screen.control ? "border-success shadow-[0_0_0_1px_var(--success)]" : ""}`}
+					className={`bg-background size-full rounded-xl border transition-shadow duration-200 ${screen.control ? "border-success shadow-[0_0_0_1px_var(--success)]" : ""}`}
 					title={`${title(bot)}’s computer`}
 					src="/screen/"
 					allow="clipboard-read; clipboard-write"
-					// The viewer says itself when it starts over. This is for a page that isn't the viewer
-					// (an error): it can finish loading after a quick connection, so look before resetting.
+					// The viewer says itself how it's doing. This is for a page that isn't the viewer (an
+					// error, signing in): there's nothing to wait for, so show it.
 					onLoad={() => {
-						const page =
-							frame.current?.contentDocument?.documentElement
-						if (!page?.classList.contains("noVNC_connected"))
-							setScreen({ connected: false, control: false })
+						const page = frame.current?.contentDocument
+						if (!page?.getElementById("noVNC_container"))
+							setScreen({ ...NOTHING, stopped: true })
 					}}
 				/>
+				<Loading bot={bot} on={loading} />
 				{screen.connected && !screen.control && (
 					<button
 						type="button"
