@@ -13,7 +13,7 @@
 exec docker exec -i -e LADDU_CALLER -e LADDU_KEY_CHOICE -e LADDU_API -e LADDU_TIMEZONE -e LADDU_TURN -e OPENCODE_CONFIG_CONTENT "$LADDU_CONTAINER" bash -c '
   config="$HOME/.config/opencode" &&
   mkdir -p "$config" "$CODEX_HOME/skills" &&
-  { cat /opt/laddu/persona/AGENTS.md
+  { cat /opt/laddu/runtime/persona.md
     notes=/opt/laddu/persona-local; [ -d "$notes" ] || notes=/opt/laddu/persona
     if [ -f "$notes/AGENTS.local.md" ]; then printf "\n\n"; cat "$notes/AGENTS.local.md"; fi
   } > "$config/AGENTS.md" &&

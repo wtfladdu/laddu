@@ -112,8 +112,7 @@ apps/
                        `ado` (Azure DevOps), `code` (Azure Repos / CodeCommit coding tasks), `connections` (the person's keys,
                        their own MCP servers and accounts signed in on the container; the Home tab lists them),
                        `ms` (Microsoft 365), `share` (sharing skills and keys), `slack` (Slack Free tools and event rules), `desktop` (laddu's computer:
-                       starts it, and serves Codex the tools that drive it, over MCP; with
-                       `desktop-agent.py`, the person's own computers over SSH), `tailnet`
+                       starts it, and serves Codex the tools that drive it, over MCP), `tailnet`
                        (the container on the person's Tailscale network)
     docker/Dockerfile  per-user runtime image (Debian + the SDK's own codex build)
     scripts/codex-docker.sh stand-in `codex` that runs the real one via `docker exec`
@@ -298,9 +297,9 @@ memory when it's first opened (`src/web/app.ts`), so there's no build step.
 
 ### The person's own computers
 
-The same tools take `machine`, an SSH host in the container's `~/.ssh/config`, and then drive that
-computer instead (KDE Plasma for now; macOS, Windows and GNOME later). It's for when the person
-isn't using it: there's one pointer, so laddu stops when it moves under it.
+An agent reaches the person's own computers over SSH, for commands and files. Seeing or using their
+screens is a separate tool's job, connected like any other (an MCP server or a skill): for KDE Plasma
+there's [desktop-kde](https://github.com/wtfladdu/desktop-kde), which used to be part of laddu.
 
 - **Reach.** `runtime/tailnet` runs Tailscale in userspace in the container (state on the volume,
   the person signs it in once), since the network rules close the tailnet's addresses to the
@@ -312,21 +311,13 @@ isn't using it: there's one pointer, so laddu stops when it moves under it.
   `tailnet ssh-on`. The key and host identity persist on the home volume. The next use of the
   container after a restart restores the listener after network isolation. `tailnet ssh-off`
   removes the grant and forwarding. Docker publishes no ports.
-- **Far end.** `desktop` keeps one SSH connection per machine for its MCP process and sends it
-  `runtime/desktop-agent.py`, which runs on that machine's own Python (nothing installed there)
-  and answers JSON lines: screenshots from spectacle; screens, windows, focus and the pointer from
-  a KWin script that reports back over D-Bus; mouse and keyboard from two virtual devices made
-  through `/dev/uinput` (an absolute tablet, so a move lands on the exact pixel, and a keyboard),
-  which Plasma's udev rule already opens to whoever is logged in at the screen; controls from
-  AT-SPI, turned on for the session (Qt apps share nothing until it is) and moved by each window's
-  place from KWin, since Wayland apps only know positions inside their own window.
-- **Codex's view.** One screen at a time (the active window's, or `screen=N`), cut out of the
-  whole-desktop screenshot and scaled into the same 1280×800 box as laddu's own. Before acting it
-  checks the screen isn't locked and that the pointer is where laddu left it; if not, someone is
-  using the machine and nothing is done. Text a US layout can't type is pasted.
-- `desktop check <host>` reports the desktop and anything missing, with the commands that fix it.
 
 ## Integrations
+
+Laddu's core is Slack, agents, isolation, and generic ways to extend them: skills, keys and MCP
+servers. The integrations below predate that and stay for those who use them, but new services belong
+in a skill or an MCP server. A bot that isn't set up with one has none of its commands, and its agents
+aren't told about it: `agent/persona.ts` leaves out those parts of `agent-home/AGENTS.md`.
 
 Per person, never shared: each person connects their own account, and laddu only sees what that
 account can. Tokens stay on the host; containers reach an integration through the bot API with the

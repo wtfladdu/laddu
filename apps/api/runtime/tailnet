@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 This container on the person's Tailscale network (their tailnet), so you can SSH into their own
-computers there (and drive their desktops: `desktop check <host>`). Tailscale runs in userspace:
+computers there. Tailscale runs in userspace:
 the container's network rules close private ranges, the tailnet's included, to everything else.
 Its state lives in your home, so it's set up once; it starts again by itself after a restart.
 
