@@ -38,15 +38,33 @@ export async function ask<T>(path: string, body?: object): Promise<T> {
 	return answer
 }
 
+/** Each page's last answer, so coming back shows it at once. Gone on reload; never holds a key's value. */
+const seen = new Map<string, unknown>()
+const coming = new Map<string, Promise<unknown>>()
+
+/** Reads a page before it's opened (pointing at its link is enough). */
+export function prefetch(path: string) {
+	if (seen.has(path) || coming.has(path)) return
+	const answer = ask(path)
+	coming.set(path, answer)
+	void answer
+		.then(found => seen.set(path, found))
+		.catch(() => {})
+		.finally(() => coming.delete(path))
+}
+
 /** What a page or dialog shows, and a way to read it again. Old answers never replace newer ones. */
 export function useData<T>(path: string) {
-	const [data, setData] = useState<T | null>(null)
+	const [data, setData] = useState<T | null>(
+		() => (seen.get(path) as T | undefined) ?? null,
+	)
 	const [error, setError] = useState("")
 	const latest = useRef(0)
 	const load = useCallback(async () => {
 		const mine = ++latest.current
 		try {
 			const found = await ask<T>(path)
+			seen.set(path, found)
 			if (mine !== latest.current) return
 			setData(found)
 			setError("")
@@ -55,9 +73,15 @@ export function useData<T>(path: string) {
 		}
 	}, [path])
 	useEffect(() => {
-		void load()
+		const early = coming.get(path)
+		if (early)
+			void early.then(
+				found => setData(now => now ?? (found as T)),
+				() => void load(),
+			)
+		else void load()
 		return () => void latest.current++
-	}, [load])
+	}, [load, path])
 	return { data, error, load }
 }
 

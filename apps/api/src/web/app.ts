@@ -1,9 +1,30 @@
+import tailwind from "bun-plugin-tailwind"
+
 /**
  * The web app's own files: apps/api/web, bundled in memory the first time they're needed (Bun runs
  * the bot from source, so there's no build step to forget). They hold nothing private; what a
  * person sees comes from the gateway's /api, which checks their session.
  */
+
 const entry = Bun.fileURLToPath(new URL("../../web/app.tsx", import.meta.url))
+
+/** Logos are small: they travel inside the script, so there's nothing more to serve. */
+const logos: Bun.BunPlugin = {
+	name: "logos",
+	setup(build) {
+		build.onLoad(
+			{ filter: /\/web\/logos\/.+\.(svg|png)$/ },
+			async ({ path }) => {
+				const file = Bun.file(path)
+				const url = `data:${file.type};base64,${(await file.bytes()).toBase64()}`
+				return {
+					contents: `export default ${JSON.stringify(url)}`,
+					loader: "js",
+				}
+			},
+		)
+	},
+}
 
 type Bundle = { files: Map<string, Blob>; html: string }
 let bundle: Promise<Bundle> | null = null
@@ -13,6 +34,7 @@ async function build(): Promise<Bundle> {
 		entrypoints: [entry],
 		target: "browser",
 		minify: true,
+		plugins: [tailwind, logos],
 		define: { "process.env.NODE_ENV": '"production"' },
 	})
 	const files = new Map<string, Blob>()
@@ -30,7 +52,7 @@ async function build(): Promise<Bundle> {
 	}
 	return {
 		files,
-		html: `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark"><title>laddu</title><link rel="icon" href="/_laddu/bot-picture"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..700&family=Geist+Mono:wght@400..500&display=swap">${tags.join("")}</head><body><div id="app"></div></body></html>`,
+		html: `<!doctype html><html lang="en" class="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark"><title>laddu</title><link rel="icon" href="/_laddu/bot-picture"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..700&family=Geist+Mono:wght@400..500&display=swap">${tags.join("")}</head><body><div id="app"></div></body></html>`,
 	}
 }
 

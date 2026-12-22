@@ -1,6 +1,6 @@
 /** The agent and model, the bot's name and picture, and what's connected. */
 import { type ReactNode, useEffect, useState } from "react"
-import { ask, Dialog, Failed, Switch, useData, useTask } from "./ui"
+import { ask, Dialog, Failed, Switch, useData, useTask } from "./lib"
 
 type Agent = {
 	agent: string

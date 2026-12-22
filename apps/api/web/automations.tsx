@@ -1,6 +1,6 @@
 /** Automations and scheduled tasks: what they do, whose account they run on, and who can edit them. */
 import { useState } from "react"
-import { ask, Dialog, Failed, Pick, Switch, useData, useTask } from "./ui"
+import { ask, Dialog, Failed, Pick, Switch, useData, useTask } from "./lib"
 
 type Item = {
 	kind: "rule" | "job"

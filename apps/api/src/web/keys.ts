@@ -162,6 +162,19 @@ export const keysApi = answering("keys", {
 	post: {
 		reveal,
 		save,
+		/** Changes only what it's for. Everyone it's shared with keeps the note it was shared with. */
+		async describe(deps, person, input) {
+			const name = String(input.name ?? "")
+			const { value } = await reveal(deps, person, { name })
+			const note = typeof input.note === "string" ? input.note.trim() : ""
+			await saveKey(
+				deps.config,
+				person,
+				name,
+				note.slice(0, MAX_NOTE),
+				value,
+			)
+		},
 		async remove(deps, person, input) {
 			const name = String(input.name ?? "")
 			if (!KEY_NAME.test(name)) throw new Problem("No such key.", 404)

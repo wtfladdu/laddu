@@ -1,6 +1,6 @@
 /** Lists of people to share with. Each is private to the person who made it. */
 import { useState } from "react"
-import { ask, Dialog, Failed, Pick, useData, useTask } from "./ui"
+import { ask, Dialog, Failed, Pick, useData, useTask } from "./lib"
 
 export type Targets = {
 	everyone: boolean

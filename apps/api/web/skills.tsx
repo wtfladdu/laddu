@@ -4,7 +4,7 @@
  */
 import { type FormEvent, type ReactNode, useState } from "react"
 import { Share } from "./share"
-import { ask, count, Dialog, Failed, useData, useTask } from "./ui"
+import { ask, count, Dialog, Failed, useData, useTask } from "./lib"
 
 type Shared = {
 	id: string

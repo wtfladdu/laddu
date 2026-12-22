@@ -1,6 +1,6 @@
 /** What's remembered about the person, for them to check, correct and forget. */
 import { useState } from "react"
-import { ask, Dialog, Failed, useData, useTask } from "./ui"
+import { ask, Dialog, Failed, useData, useTask } from "./lib"
 
 type Store = "user" | "notes"
 type Open = { is: "edit"; store: Store; was: string | null } | { is: "clear" }
