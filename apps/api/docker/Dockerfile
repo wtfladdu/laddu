@@ -1,11 +1,21 @@
 # Per-user runtime for laddu: every Slack user gets their own container from this image.
 # Their agent (Codex, Claude Code, Antigravity or OpenCode) runs inside it, so whatever it executes
 # only sees this container, never the host.
-# Two images from one base: `light`, and `desktop` with a computer to use (DESKTOP), which is most
-# of the size. CI publishes both (.github/workflows/runtime.yml); src/agent/runtime-image.ts downloads
+# Two images from one base: `light`, and `desktop` with a computer to use (DESKTOP), which adds
+# about 1.2 GB. CI publishes both (.github/workflows/runtime.yml); src/agent/runtime-image.ts downloads
 # the one the bot needs, or builds it here. The build context also holds `codex/`, the platform folder
 # of the @openai/codex npm package (same version the SDK expects), layout intact. It's copied last,
 # as it changes most often.
+ARG OPENCODE=1.19.3
+
+# The plugin package OpenCode installs for itself the first time each person uses it, with an npm of its
+# own that takes minutes and several GB of memory. Made here once instead, and linked into each home
+# (scripts/opencode-docker.sh). Its version has to be OpenCode's.
+FROM node:22-trixie-slim AS opencode-plugin
+ARG OPENCODE
+WORKDIR /opt/opencode-plugin
+RUN npm install --no-audit --no-fund --save-exact "@opencode-ai/plugin@${OPENCODE}"
+
 FROM debian:trixie AS base
 
 # Shell basics, then what Codex needs to read and make files people send and ask for: data and
@@ -43,12 +53,13 @@ RUN apt-get update \
  && /opt/laddu/audio/bin/pip check
 
 # OpenCode, laddu's other agent (src/agent/opencode.ts): one binary from its npm platform package.
-ARG OPENCODE=1.19.3
+ARG OPENCODE
 RUN case "$(dpkg --print-architecture)" in amd64) platform=x64 ;; arm64) platform=arm64 ;; esac \
  && curl -fsSL "https://registry.npmjs.org/opencode-linux-${platform}/-/opencode-linux-${platform}-${OPENCODE}.tgz" \
       | tar -xz -C /tmp \
  && install -m 755 /tmp/package/bin/opencode /usr/local/bin/opencode \
  && rm -rf /tmp/package
+COPY --from=opencode-plugin /opt/opencode-plugin /opt/opencode-plugin
 
 # Claude Code, the third agent (src/agent/claude.ts): Anthropic's own build, as published (the
 # platform package of @anthropic-ai/claude-code), run headless. People sign in with their own

@@ -46,6 +46,18 @@ exec docker exec -i -e LADDU_CALLER -e LADDU_KEY_CHOICE -e LADDU_API -e LADDU_TI
       unset "$name" 2>/dev/null || true
     fi
   done &&
+  # OpenCode installs this package for itself when it is missing or another version, which takes
+  # minutes and gigabytes of memory, so the copy in the image is linked in. Left alone if they have
+  # packages of their own there, or an image from before it was included.
+  plugin=/opt/opencode-plugin config="$HOME/.config/opencode" &&
+  version=".dependencies[\"@opencode-ai/plugin\"]" &&
+  if [ -d "$plugin" ] &&
+    { [ ! -f "$config/package.json" ] || [ "$(jq ".dependencies | length" "$config/package.json")" = 1 ]; } &&
+    ! { [ -e "$config/node_modules" ] && [ "$(jq -r "$version" "$config/package.json")" = "$(jq -r "$version" "$plugin/package.json")" ]; }; then
+    mkdir -p "$config" && rm -rf "$config/node_modules" &&
+    cp "$plugin/package.json" "$plugin/package-lock.json" "$config/" &&
+    ln -sfn "$plugin/node_modules" "$config/node_modules"
+  fi &&
   if [ -f "$HOME/.laddu/opencode.json" ]; then export OPENCODE_CONFIG="$HOME/.laddu/opencode.json"; fi &&
   cd "$HOME/workspace" &&
   PATH="$HOME/.local/bin:$PATH" OPENCODE_ENABLE_EXA=1 OPENCODE_DISABLE_AUTOUPDATE=1 \
