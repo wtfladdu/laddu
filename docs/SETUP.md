@@ -231,6 +231,11 @@ CONTAINER_MEMORY="1200m"
 Everyone still has their own container. When three requests are running, the next ones wait and show
 their place in line.
 
+Tested on a simulated server with 4 GB, 2 CPUs and no swap: 20 people, each asking OpenCode for a
+spreadsheet, a chart, a document or a web page at the same moment. All 20 finished within 90 seconds
+using 1.6 GB, and the longest wait was 76 seconds. Bigger tasks take longer and hold their place in
+line for longer.
+
 ### Slack Free tools and sending as people (optional)
 
 Without this, DMs laddu sends for someone come from laddu ("<them> asked me to send you this:"). With
