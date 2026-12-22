@@ -4,7 +4,7 @@ import { TextMorph } from "torph/react"
 
 export interface CopyButtonProps {
 	text: string
-	onCopied: (text: string) => void
+	onCopied?: () => void
 }
 
 async function copyText(text: string): Promise<boolean> {
@@ -46,7 +46,7 @@ export function CopyButton({ text, onCopied }: CopyButtonProps) {
 	async function handleCopy() {
 		const ok = await copyText(text)
 		if (!ok) return
-		onCopied(text)
+		onCopied?.()
 		if (timerRef.current !== null) window.clearTimeout(timerRef.current)
 
 		setCopied(true)
@@ -59,6 +59,7 @@ export function CopyButton({ text, onCopied }: CopyButtonProps) {
 	return (
 		<Button
 			className="copy-mini"
+			aria-label={copied ? "Copied" : "Copy command"}
 			data-copied={copied ? "true" : "false"}
 			onClick={e => {
 				e.stopPropagation()
@@ -84,9 +85,14 @@ export function CopyButton({ text, onCopied }: CopyButtonProps) {
 						<path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
 					</svg>
 				)}
-				<TextMorph as="span" duration={280}>
-					{copied ? "Copied" : "Copy"}
-				</TextMorph>
+				<span className="copy-text">
+					<TextMorph as="span" duration={280}>
+						{copied ? "Copied" : "Copy"}
+					</TextMorph>
+				</span>
+			</span>
+			<span className="sr-only" role="status">
+				{copied ? "Copied" : ""}
 			</span>
 		</Button>
 	)

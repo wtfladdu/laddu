@@ -1,80 +1,287 @@
 ---
-import "../styles/global.css"
-import { LadduShowcase } from "../components/LadduShowcase"
+import { ComputerDemo } from "../components/ComputerDemo"
+import Head from "../components/Head.astro"
+import { Hero } from "../components/Hero"
+import { InstallCommand } from "../components/InstallCommand"
+import { Laddu } from "../components/Laddu"
+import { SOURCE_URL } from "../data/site"
+import "../styles/home.css"
+
+const title = "laddu, an AI teammate in Slack that runs on your server"
+const description =
+	"Tag laddu in Slack and it does the work, on its own computer, on your own Linux server. Free and open source."
+
+const people = [
+	{ name: "Maya", face: "happy", tone: "orange" },
+	{ name: "Sam", face: "focused", tone: "marigold" },
+	{ name: "Priya", face: "wink", tone: "cream" },
+] as const
+
+const reach = [
+	{
+		icons: ["slack.svg"],
+		name: "Slack",
+		what: "The thread it’s tagged in. Connect your Slack and it can search and send DMs as you.",
+		login: "Stays on your server",
+	},
+	{
+		icons: ["microsoft.svg"],
+		name: "Microsoft 365",
+		what: "Your mail, calendar, OneDrive, SharePoint, Teams and Planner.",
+		login: "Stays on your server",
+	},
+	{
+		icons: ["azure.svg"],
+		name: "Azure DevOps",
+		what: "The projects and repos you can open. Code comes back as a pull request.",
+		login: "Stays on your server",
+	},
+	{
+		icons: ["aws-light.svg", "aws.svg"],
+		name: "AWS CodeCommit",
+		what: "The repos your profile allows. Code comes back as a pull request.",
+		login: "Stays on your server",
+	},
+	{
+		icons: ["chromium.svg"],
+		name: "Other websites",
+		what: "Whatever you sign in to in its browser.",
+		login: "Stays in your computer",
+	},
+]
+
+const plans = [
+	{
+		icons: ["openai-light.svg", "openai.svg"],
+		name: "ChatGPT",
+		how: "Your plan or an OpenAI key",
+	},
+	{
+		icons: ["claude.svg"],
+		name: "Claude",
+		how: "Your plan or an Anthropic key",
+	},
+	{
+		icons: ["antigravity.svg"],
+		name: "Antigravity",
+		how: "Your Google account or a Gemini key",
+	},
+	{
+		icons: ["opencode.svg"],
+		name: "OpenCode",
+		how: "Free models, no sign-in",
+	},
+]
+/** One file for both themes, or one for each. */
+const themed = (icons: string[]) =>
+	icons.map((file, i) => ({
+		file,
+		show: icons.length === 1 ? "" : i === 0 ? "on-light" : "on-dark",
+	}))
 ---
 
 <!doctype html>
 <html lang="en">
 	<head>
-		<meta charset="utf-8" />
-		<meta
-			name="viewport"
-			content="width=device-width, initial-scale=1, viewport-fit=cover"
-		/>
-		<meta name="theme-color" content="#111111" />
-		<title>laddu — your team’s private AI teammate in Slack</title>
-		<meta
-			name="description"
-			content="Self-hosted AI teammate that lives in Slack. Runs on your Linux server with a private sandboxed computer for every teammate."
-		/>
+		<Head title={title} description={description} />
 		<meta property="og:type" content="website" />
 		<meta property="og:url" content="https://laddu.wtf/" />
-		<meta
-			property="og:title"
-			content="laddu — your team’s private AI teammate in Slack"
-		/>
-		<meta
-			property="og:description"
-			content="Runs on your own Linux server. Tag @laddu in any thread—it works inside your own sandboxed computer and replies right there."
-		/>
+		<meta property="og:title" content={title} />
+		<meta property="og:description" content={description} />
 		<meta property="og:image" content="https://laddu.wtf/og.png" />
 		<meta property="og:image:width" content="1200" />
 		<meta property="og:image:height" content="630" />
 		<meta name="twitter:card" content="summary_large_image" />
-		<link rel="icon" href="/favicon.png" type="image/png" />
-		<link rel="apple-touch-icon" href="/apple-touch-icon.png" />
-		<link
-			rel="preload"
-			as="image"
-			href="/logo/laddu-512.webp"
-			type="image/webp"
-		/>
-		<link
-			rel="preload"
-			as="image"
-			href="/logo/laddu-160.webp"
-			type="image/webp"
-		/>
-		<script is:inline>
-			(function () {
-				var vw = window.innerWidth
-				var vh = window.innerHeight
-				var scale = vw < 640 ? 0.66 : vw < 1024 ? 0.84 : 1
-				var camX
-				var camY
-				if (vw >= 1024) {
-					var sidebarW = Math.min(528, Math.max(400, vw * 0.3))
-					camX = 830 - (sidebarW + (vw - sidebarW) / 2)
-					camY = 720 - (vh - 64) / 2
-				} else {
-					camX = 768 - vw / 2 / scale
-					camY = 602 - (56 + Math.max(180, vh - 346) / 2) / scale
-				}
-				document.documentElement.style.setProperty(
-					"--init-transform",
-					"scale(" +
-						scale +
-						") translate3d(" +
-						-camX +
-						"px, " +
-						-camY +
-						"px, 0)",
-				)
-			})()
-		</script>
 	</head>
 	<body>
-		<a class="skip-link" href="#stage">Skip to interactive showcase</a>
-		<LadduShowcase client:load />
+		<a class="skip-link" href="#more">Skip to how it works</a>
+		<Hero client:load />
+		<main id="more">
+			<section class="band">
+				<div class="wrap split">
+					<div>
+						<h2>It lives on your server</h2>
+						<p>
+							laddu is a service on a Linux machine you choose, not a
+							cloud you sign up for. Everyone who tags it gets their
+							own private computer there.
+						</p>
+						<p>
+							Those computers reach the internet and nothing else: not
+							the server, not your network, not each other. Whoever
+							runs the server can reach everything on it, so pick one
+							your team trusts.
+						</p>
+					</div>
+					<figure class="server">
+						<div class="server-rooms">
+							{
+								people.map(person => (
+									<div class="room">
+										<div class="room-screen">
+											<Laddu face={person.face} tone={person.tone} />
+										</div>
+										<span>{person.name}’s computer</span>
+									</div>
+								))
+							}
+						</div>
+						<figcaption>
+							<img
+								src="/icons/linux.svg"
+								alt=""
+								width="18"
+								height="21"
+							/>
+							Your Linux server
+						</figcaption>
+					</figure>
+				</div>
+			</section>
+
+			<section class="wrap computer-section">
+				<div class="center">
+					<h2>Watch it work, or take over</h2>
+					<p>
+						laddu has a desktop and a browser, so it can click and type
+						through things that have no API. Open it from the Home tab in
+						Slack. Files and sign-ins are still there next time.
+					</p>
+				</div>
+				<ComputerDemo client:visible />
+				<p class="note">
+					A recreation with made-up content. The buttons work.
+				</p>
+			</section>
+
+			<section class="wrap split reach-section">
+				<div class="reach-words">
+					<h2>It only sees what you can see</h2>
+					<p>
+						Each person connects their own accounts, and laddu acts only as
+						the person who asked. If it wants to send or delete something
+						you didn’t ask for, it checks with you first.
+					</p>
+					<figure class="thread">
+						<div class="message">
+							<span class="avatar" aria-hidden="true">M</span>
+							<div>
+								<strong>Maya</strong>
+								<p>
+									<span class="mention">@laddu</span> the date test
+									fails every Sunday. Can you fix it and open a PR?
+								</p>
+							</div>
+						</div>
+						<div class="message">
+							<Laddu tone="tile" className="avatar" />
+							<div>
+								<strong>laddu</strong> <span class="tag">AGENT</span>
+								<p>
+									Fixed. The test used today’s date, so it broke at
+									the end of the week. It uses a fixed date now, and
+									all the tests pass.
+								</p>
+								<p class="pull">
+									<img
+										src="/icons/azure.svg"
+										alt=""
+										width="18"
+										height="18"
+									/>
+									<span>
+										<b>Use a fixed date in the calendar test</b>
+										Draft pull request, opened as Maya
+									</span>
+								</p>
+							</div>
+						</div>
+						<figcaption class="note">
+							A recreation with made-up content.
+						</figcaption>
+					</figure>
+				</div>
+				<dl class="reach">
+					{
+						reach.map(place => (
+							<div>
+								<dt>
+									{themed(place.icons).map(icon => (
+										<img
+											class={icon.show}
+											src={`/icons/${icon.file}`}
+											alt=""
+											width="22"
+											height="22"
+										/>
+									))}
+									{place.name}
+								</dt>
+								<dd>{place.what}</dd>
+								<dd class="login">
+									<svg
+										class="ico"
+										viewBox="0 0 24 24"
+										aria-hidden="true"
+									>
+										<path d="M7 11V8a5 5 0 0 1 10 0v3M5 11h14v9H5z" />
+									</svg>
+									Sign-in: {place.login.toLowerCase()}
+								</dd>
+							</div>
+						))
+					}
+				</dl>
+			</section>
+
+			<section class="wrap plans-section">
+				<div class="center">
+					<h2>Bring the AI you already pay for</h2>
+					<p>
+						laddu is free forever and MIT licensed. Each person signs in to
+						their own provider, and that login stays in their own computer.
+					</p>
+				</div>
+				<ul class="plans">
+					{
+						plans.map(plan => (
+							<li>
+								{themed(plan.icons).map(icon => (
+									<img
+										class={icon.show}
+										src={`/icons/${icon.file}`}
+										alt=""
+										width="32"
+										height="32"
+									/>
+								))}
+								<strong>{plan.name}</strong>
+								<span>{plan.how}</span>
+							</li>
+						))
+					}
+				</ul>
+			</section>
+
+			<section class="closing">
+				<Laddu className="closing-laddu" face="delighted" tone="cream" />
+				<h2>Give your team a laddu</h2>
+				<p>
+					You need a Linux server with systemd and a Slack workspace. At
+					first it answers only you.
+				</p>
+				<InstallCommand client:visible />
+				<a href="/setup">Choose options first</a>
+			</section>
+		</main>
+		<footer class="footer">
+			<span>laddu, or <span lang="pa">ਲੱਡੂ</span> in Punjabi.</span>
+			<nav aria-label="Footer">
+				<a href={SOURCE_URL}>Source</a>
+				<a href={`${SOURCE_URL}/blob/main/docs/SETUP.md`}>Docs</a>
+				<a href="/install.sh">Read install.sh</a>
+				<a href={`${SOURCE_URL}/blob/main/LICENSE`}>MIT license</a>
+			</nav>
+		</footer>
 	</body>
 </html>

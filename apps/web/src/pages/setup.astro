@@ -1,32 +1,28 @@
 ---
-import "../styles/global.css"
-import "../styles/setup.css"
+import Head from "../components/Head.astro"
+import { Laddu } from "../components/Laddu"
 import { SetupForm } from "../components/SetupForm"
+import { ThemeSwitch } from "../components/ThemeSwitch"
+import "../styles/setup.css"
 ---
 
 <!doctype html>
 <html lang="en">
 	<head>
-		<meta charset="utf-8" />
-		<meta
-			name="viewport"
-			content="width=device-width, initial-scale=1, viewport-fit=cover"
+		<Head
+			title="Set up laddu"
+			description="Answer five questions and get one command that installs laddu on your own Linux server."
 		/>
-		<meta name="theme-color" content="#111111" />
-		<title>Set up laddu</title>
-		<meta
-			name="description"
-			content="Answer five questions and get one command that installs laddu on your own Linux server."
-		/>
-		<link rel="icon" href="/favicon.png" type="image/png" />
-		<link rel="apple-touch-icon" href="/apple-touch-icon.png" />
 	</head>
 	<body class="setup-body">
 		<main class="setup">
-			<a class="setup-home" href="/">
-				<img src="/logo/laddu-160.webp" alt="" width="40" height="40" />
-				laddu
-			</a>
+			<div class="setup-top">
+				<a class="logo" href="/">
+					<span class="logo-mark"><Laddu tone="tile" /></span>
+					laddu
+				</a>
+				<ThemeSwitch client:load />
+			</div>
 			<h1>Set up laddu</h1>
 			<p class="setup-lead">
 				It runs on your own server, as your own Slack app. Answer these and

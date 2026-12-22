@@ -39,6 +39,9 @@ laddu is a personal AI assistant that lives in Slack. You tag it in a channel, t
 
 - Name is **laddu** (lowercase), Punjabi ਲੱਡੂ. Formerly "dot"; "dot" must never appear on the site. Domain laddu.wtf.
 - Logo: a round cream character with three bumps, two feet and two dark eyes, on an orange tile. There are no other mascots: the owner dropped the mithai (sweets) theme on 2026-12-22. People can still give the bot their own name and picture.
+- The character on the site (`src/lib/art.ts`) is the logo's own body path. Expressions change only the eyes and small marks around them. Off its orange tile it's orange, marigold or cream with a thin edge, so it shows on a light page.
+- Look: warm white, cream, orange and dark brown, in a light and a dark theme that follow the system until someone picks one. Baloo Paaji 2 for headings, Mukta Mahee for text; both also draw Gurmukhi.
+- Homepage: a calm first screen with the install command, over a pile of laddus and the things laddu makes that people can throw around. It's decoration: it never takes a click from a control or rests on one, and with reduced motion it's a still picture.
 - Voice: warm, playful, plain words; never at the cost of being clear about what it is and what it can reach.
 - Source link: https://github.com/wtfladdu/laddu (confirmed by the owner).
 

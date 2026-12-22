@@ -8,21 +8,18 @@
 	padding: 40px 24px 80px;
 }
 
-.setup-home {
-	display: inline-flex;
+.setup-top {
+	display: flex;
 	align-items: center;
-	gap: 10px;
-	color: var(--ink);
-	font-weight: 600;
-	text-decoration: none;
+	justify-content: space-between;
 }
 
 .setup h1 {
 	margin: 32px 0 8px;
-	font-size: 2rem;
-	line-height: 1.15;
-	letter-spacing: -0.02em;
-	font-weight: 650;
+	font-size: 2.75rem;
+	line-height: 1.05;
+	letter-spacing: -0.025em;
+	font-weight: 700;
 }
 
 .setup-lead {
@@ -44,7 +41,7 @@
 .setup-field > span,
 .setup-set legend {
 	padding: 0;
-	font-weight: 550;
+	font-weight: 600;
 }
 
 .setup-field input {
@@ -64,7 +61,7 @@
 .setup-note,
 .setup-command p {
 	color: var(--ink-2);
-	font-size: 0.875rem;
+	font-size: 0.9375rem;
 }
 
 .setup-field input[aria-invalid="true"] + small {
@@ -118,7 +115,7 @@
 
 .setup-option strong {
 	display: block;
-	font-weight: 550;
+	font-weight: 600;
 }
 
 .setup-option small {

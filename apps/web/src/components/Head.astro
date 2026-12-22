@@ -1,0 +1,52 @@
+---
+import "@fontsource-variable/baloo-paaji-2/index.css"
+import "@fontsource/mukta-mahee/latin-400.css"
+import "@fontsource/mukta-mahee/latin-600.css"
+import "../styles/global.css"
+import display from "@fontsource-variable/baloo-paaji-2/files/baloo-paaji-2-latin-wght-normal.woff2?url"
+import text from "@fontsource/mukta-mahee/files/mukta-mahee-latin-400-normal.woff2?url"
+
+interface Props {
+	title: string
+	description: string
+}
+const { title, description } = Astro.props
+---
+
+<meta charset="utf-8" />
+<meta
+	name="viewport"
+	content="width=device-width, initial-scale=1, viewport-fit=cover"
+/>
+<title>{title}</title>
+<meta name="description" content={description} />
+<meta name="theme-color" content="#fffdf8" />
+<link rel="icon" href="/favicon.png" type="image/png" />
+<link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+<link rel="preload" as="font" type="font/woff2" href={display} crossorigin />
+<link rel="preload" as="font" type="font/woff2" href={text} crossorigin />
+<script is:inline>
+	// Before the first paint, so the page never flashes in the other theme.
+	;(function () {
+		var dark = matchMedia("(prefers-color-scheme: dark)")
+		function apply() {
+			var saved = null
+			try {
+				saved = localStorage.getItem("theme")
+			} catch (e) {}
+			var theme =
+				saved === "dark" || saved === "light"
+					? saved
+					: dark.matches
+						? "dark"
+						: "light"
+			document.documentElement.dataset.theme = theme
+			document.querySelector('meta[name="theme-color"]').content =
+				theme === "dark" ? "#1b110b" : "#fffdf8"
+		}
+		apply()
+		dark.addEventListener("change", apply)
+		window.addEventListener("storage", apply)
+		window.addEventListener("themechange", apply)
+	})()
+</script>

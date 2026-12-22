@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { INSTALL_COMMAND } from "../data/showcase"
+import { INSTALL_COMMAND } from "../data/site"
 import { CopyButton } from "./CopyButton"
 
 type Size = "small" | "medium" | "large"
@@ -157,7 +157,7 @@ export function SetupForm() {
 						</span>
 						{command}
 					</code>
-					<CopyButton text={command} onCopied={() => {}} />
+					<CopyButton text={command} />
 				</div>
 				<p>
 					It installs what’s missing, then asks you to paste one
