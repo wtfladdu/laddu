@@ -17,7 +17,6 @@ import {
 	nameProblem,
 	postAs,
 	picturesWork,
-	PRESETS,
 	savePicture,
 	setAppearance,
 	type Appearance,
@@ -913,11 +912,9 @@ async function handleAppearance(
 	const person = { teamId: caller.teamId, userId: caller.userId }
 	const describe = async () => {
 		const { name, picture } = await appearance(person)
-		const shown = !picture
-			? `${systemName()}'s own picture`
-			: picture in PRESETS
-				? `the ${PRESETS[picture]} picture`
-				: "a picture of theirs"
+		const shown = picture
+			? "a picture of theirs"
+			: `${systemName()}'s own picture`
 		return `Name: ${name ?? `${systemName()} (its own)`}. Picture: ${shown}.${picture && !picturesWork() ? " (Pictures don't show on this bot: it has no public HTTPS address, DESKTOP_PUBLIC_URL.)" : ""}`
 	}
 	if (request.method === "GET" && !id) return reply(200, await describe())
@@ -939,7 +936,6 @@ async function handleAppearance(
 	} else if (request.method === "POST" && !id) {
 		const body = (await request.json().catch(() => ({}))) as {
 			name?: string
-			preset?: string
 			reset?: string
 		}
 		if (body.reset)
@@ -952,10 +948,6 @@ async function handleAppearance(
 			const problem = await nameProblem(deps.client, name)
 			if (problem) return reply(400, problem)
 			change = { name }
-		} else if (body.preset) {
-			const picture = `${body.preset}.png`
-			if (!(picture in PRESETS)) return reply(400, "No such picture.")
-			change = { picture }
 		} else return reply(400, "Give a name, a picture or a reset.")
 	} else return reply(405, "Use name, picture or reset.")
 	await setAppearance(person, change)

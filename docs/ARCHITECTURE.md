@@ -38,7 +38,7 @@ apps/
   cli/                 `laddu`, the installer and admin CLI (docs/INSTALLER.md), published to
                        npm with the bot inside; install.sh is its one-command bootstrap
   web/                 laddu.wtf, the static marketing site (`bun run build` → dist/, serves
-                       install.sh too); mascot cutouts in public/mascots, sources in brand-source/
+                       install.sh too); the logo is in public/logo, its source in brand-source/
   api/                 the bot backend (this doc)
     src/
       index.ts         boot: config, runtime image, Slack Socket Mode

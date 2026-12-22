@@ -28,7 +28,7 @@ import {
 	DOCK_ITEMS,
 	MACRO_H,
 	MACRO_W,
-	MASCOTS,
+	LADDU,
 	MASONRY_LAYOUT,
 	SCENARIOS,
 	type CardId,
@@ -167,7 +167,6 @@ function cardKeysSignature(list: readonly VirtualCard[]): string {
 }
 
 export function LadduShowcase() {
-	const [mascotId, setMascotId] = useState("laddu")
 	const [promptIdx, setPromptIdx] = useState(0)
 	const [showTrace, setShowTrace] = useState(false)
 	const [takenOver, setTakenOver] = useState(false)
@@ -185,12 +184,9 @@ export function LadduShowcase() {
 	const [toaster] = useState(() => createToaster())
 	useEffect(() => () => toaster.dismiss(), [toaster])
 
-	const mascot = MASCOTS.find(m => m.id === mascotId) ?? MASCOTS[0]!
-
 	const stageRef = useRef<HTMLElement>(null)
 	const worldRef = useRef<HTMLDivElement>(null)
 	const panelRef = useRef<HTMLElement>(null)
-	const brandAvRef = useRef<HTMLSpanElement>(null)
 	const quietBtnRef = useRef<HTMLButtonElement>(null)
 
 	// Cached layout metrics (updated only on mount & resize — zero forced reflows during pan/wheel)
@@ -634,20 +630,6 @@ export function LadduShowcase() {
 		updateDockFromCamera()
 	}
 
-	const handleSelectMascot = useCallback((id: string) => {
-		setMascotId(id)
-		if (!prefersReduced()) {
-			brandAvRef.current?.animate(
-				[
-					{ transform: "scale(0.88)" },
-					{ transform: "scale(1.07)", offset: 0.55 },
-					{ transform: "scale(1)" },
-				],
-				{ duration: 280, easing: "cubic-bezier(0.23, 1, 0.32, 1)" },
-			)
-		}
-	}, [])
-
 	const handleCopySuccess = useCallback(
 		(cmd: string) => {
 			toaster.success("Copied install command", { description: cmd })
@@ -725,7 +707,6 @@ export function LadduShowcase() {
 							>
 								<ShowcaseCard
 									id={card.cardId}
-									mascot={mascot}
 									promptIdx={promptIdx}
 									showTrace={showTrace}
 									takenOver={takenOver}
@@ -740,7 +721,6 @@ export function LadduShowcase() {
 									onStoppedMineChange={setStoppedMine}
 									onTeamInvitedChange={setTeamInvited}
 									onSelectModel={setActiveModel}
-									onSelectMascot={handleSelectMascot}
 									onOpenInstall={handleOpenInstall}
 									onCopySuccess={handleCopySuccess}
 								/>
@@ -786,10 +766,10 @@ export function LadduShowcase() {
 					<div className="sidebar">
 						<header className="side-top intro-fade">
 							<div className="identity">
-								<span className="brand-av" ref={brandAvRef}>
+								<span className="brand-av">
 									<img
-										src={mascot.thumb}
-										alt={`${mascot.name} mascot`}
+										src={LADDU.thumb}
+										alt="laddu's logo"
 										width={36}
 										height={36}
 										decoding="async"
@@ -801,7 +781,7 @@ export function LadduShowcase() {
 										className="id-name"
 										duration={340}
 									>
-										{mascot.name}
+										{LADDU.name}
 									</TextMorph>
 									<span className="id-sub">
 										Self-hosted in Slack
@@ -837,7 +817,7 @@ export function LadduShowcase() {
 									className="lead-strong"
 									duration={340}
 								>
-									{`@${mascot.name}`}
+									{`@${LADDU.name}`}
 								</TextMorph>{" "}
 								in any thread—it works inside your own sandboxed
 								computer and replies right there.

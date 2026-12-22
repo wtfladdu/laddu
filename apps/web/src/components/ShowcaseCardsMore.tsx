@@ -1,11 +1,10 @@
 import { Toggle } from "@ui-sdk/react/toggle"
 import { TextMorph } from "torph/react"
-import type { ExtraHandcraftedId, Mascot } from "../data/showcase"
+import { LADDU, type ExtraHandcraftedId } from "../data/showcase"
 import { CopyButton } from "./CopyButton"
 
 export interface ExtraCardProps {
 	id: ExtraHandcraftedId
-	mascot: Mascot
 	stoppedMine: boolean
 	teamInvited: boolean
 	onStoppedMineChange: (v: boolean) => void
@@ -15,14 +14,13 @@ export interface ExtraCardProps {
 
 export function ExtraShowcaseCard({
 	id,
-	mascot,
 	stoppedMine,
 	teamInvited,
 	onStoppedMineChange,
 	onTeamInvitedChange,
 	onCopySuccess,
 }: ExtraCardProps) {
-	const bot = mascot.name
+	const bot = LADDU.name
 
 	switch (id) {
 		/* 13. PER-PERSON STOP IN SHARED THREADS (448x324, Crimson-Charcoal) */
@@ -111,7 +109,7 @@ export function ExtraShowcaseCard({
 					<div className="dm-bubble">
 						<div className="dm-from">
 							<img
-								src={mascot.thumb}
+								src={LADDU.thumb}
 								alt=""
 								width={22}
 								height={22}
@@ -565,7 +563,7 @@ export function ExtraShowcaseCard({
 						<div className="thr-item active">
 							<span className="thr-av bot">
 								<img
-									src={mascot.thumb}
+									src={LADDU.thumb}
 									alt=""
 									width={18}
 									height={18}

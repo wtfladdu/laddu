@@ -130,15 +130,6 @@ export type CatalogCardSpec =
 	  }
 	| {
 			id: string
-			kind: "mascot-card"
-			tone: CatalogTone
-			mascotId: "laddu" | "jalebi" | "kaju" | "jamun" | "rasgulla"
-			label: string
-			tagline: string
-			accentHex: string
-	  }
-	| {
-			id: string
 			kind: "checklist"
 			tone: CatalogTone
 			badge: string
@@ -1074,56 +1065,6 @@ export const CATALOG_CARDS: readonly CatalogCardSpec[] = [
 		title: "Bun + Docker + AWS CodeCommit",
 		pills: ["Fast startup", "systemd service", "1 Linux box"],
 		foot: "Installer sets up Docker and Bun if your server doesn't have them.",
-	},
-
-	/* ------------------------------------------
-	   9. MASCOT IDENTITY CARDS (5 cards — interactive switcher!)
-	   ------------------------------------------ */
-	{
-		id: "m-laddu",
-		kind: "mascot-card",
-		tone: "amber",
-		mascotId: "laddu",
-		label: "@laddu",
-		tagline: "Default handle & avatar—rename anytime for your workspace.",
-		accentHex: "#f47654",
-	},
-	{
-		id: "m-jalebi",
-		kind: "mascot-card",
-		tone: "crimson",
-		mascotId: "jalebi",
-		label: "@jalebi",
-		tagline: "Pick a custom bot name and icon during Slack setup.",
-		accentHex: "#fb7185",
-	},
-	{
-		id: "m-kaju",
-		kind: "mascot-card",
-		tone: "slate",
-		mascotId: "kaju",
-		label: "@kaju",
-		tagline: "Swap the avatar in one click to preview it across the site.",
-		accentHex: "#cbd5e1",
-	},
-	{
-		id: "m-jamun",
-		kind: "mascot-card",
-		tone: "espresso",
-		mascotId: "jamun",
-		label: "@jamun",
-		tagline:
-			"Match your team's vibe with built-in icons or your own image.",
-		accentHex: "#d97706",
-	},
-	{
-		id: "m-rasgulla",
-		kind: "mascot-card",
-		tone: "mint",
-		mascotId: "rasgulla",
-		label: "@rasgulla",
-		tagline: "Clean, recognizable presence in every channel and thread.",
-		accentHex: "#4cc38a",
 	},
 
 	/* ------------------------------------------

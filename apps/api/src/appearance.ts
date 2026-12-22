@@ -16,24 +16,10 @@ type Person = { teamId: string; userId: string }
 
 export type Appearance = {
 	name?: string
-	/** A preset (PRESETS) or an uploaded picture ("<hash>.png"). */
+	/** A picture they uploaded ("<hash>.png"). */
 	picture?: string
 }
 
-/**
- * Pictures anyone can pick, in assets/pictures/: the mascots on laddu's icon background (#282828),
- * filling the square like its icon. Bump PRESETS_VERSION when they change; Slack caches by address.
- */
-const PRESETS_VERSION = 2
-export const PRESETS: Record<string, string> = {
-	"jalebi.png": "Jalebi",
-	"kaju-katli.png": "Kaju katli",
-	"gulab-jamun.png": "Gulab jamun",
-	"rasgulla.png": "Rasgulla",
-}
-export const PRESET_DIR = Bun.fileURLToPath(
-	new URL("../assets/pictures/", import.meta.url),
-)
 export const UPLOAD_DIR = `${paths.dataDir}/pictures`
 const UPLOADED = /^[0-9a-f]{32}\.(png|jpg|gif)$/
 export const MAX_NAME = 40
@@ -48,7 +34,11 @@ async function load(): Promise<Record<string, Appearance>> {
 }
 
 export async function appearance(person: Person): Promise<Appearance> {
-	return (await load())[key(person)] ?? {}
+	const saved = (await load())[key(person)] ?? {}
+	// Older versions had ready-made pictures ("jalebi.png"), gone now: whoever wore one gets laddu's own.
+	if (!saved.picture || UPLOADED.test(saved.picture)) return saved
+	const { picture: _gone, ...rest } = saved
+	return rest
 }
 
 /** Changes their name or picture; undefined goes back to laddu's own. */
@@ -77,7 +67,6 @@ export async function setAppearance(
 
 /** The file behind /_laddu/pictures/<name>, or null if there's no such picture. */
 export function pictureFile(name: string): string | null {
-	if (name in PRESETS) return `${PRESET_DIR}${name}`
 	return UPLOADED.test(name) ? `${UPLOAD_DIR}/${name}` : null
 }
 
@@ -89,8 +78,7 @@ export function servePicturesAt(url: string) {
 export const picturesWork = () => publicUrl !== null
 
 export const pictureUrl = (picture: string) =>
-	publicUrl &&
-	`${publicUrl}/_laddu/pictures/${encodeURIComponent(picture)}${picture in PRESETS ? `?v=${PRESETS_VERSION}` : ""}`
+	publicUrl && `${publicUrl}/_laddu/pictures/${encodeURIComponent(picture)}`
 
 /** The fields to add to a chat.postMessage / chat.startStream laddu sends for them. */
 export async function postAs(

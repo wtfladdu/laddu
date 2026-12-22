@@ -33,7 +33,6 @@ import {
 	nameProblem,
 	pictureUrl,
 	picturesWork,
-	PRESETS,
 	savePicture,
 	setAppearance,
 	type Appearance,
@@ -547,7 +546,7 @@ async function appearanceSection(person: Person): Promise<Block[]> {
 			],
 		},
 		hint(
-			`Or ask ${own}, e.g. _“call yourself Jalebi”_. You still tag it as @${own}.`,
+			`Or ask ${own}, e.g. _“call yourself Max”_. You still tag it as @${own}.`,
 		),
 	]
 }
@@ -1698,13 +1697,10 @@ const KEEP = "keep"
 const OWN = "own"
 
 function appearanceView(current: Appearance): types.ModalView {
-	const uploaded = current.picture && !(current.picture in PRESETS)
 	const choices = [
+		{ text: "The one you uploaded", value: KEEP },
 		{ text: `${systemName()}'s own`, value: OWN },
-		...Object.entries(PRESETS).map(([value, text]) => ({ text, value })),
-		...(uploaded ? [{ text: "The one you uploaded", value: KEEP }] : []),
 	]
-	const picked = uploaded ? KEEP : (current.picture ?? OWN)
 	return {
 		type: "modal",
 		callback_id: "home_look",
@@ -1730,19 +1726,25 @@ function appearanceView(current: Appearance): types.ModalView {
 			},
 			...(picturesWork()
 				? ([
-						{
-							type: "input",
-							block_id: "picture",
-							label: plain("Picture"),
-							element: {
-								...select("value", choices, picked),
-							},
-						},
+						...(current.picture
+							? [
+									{
+										type: "input",
+										block_id: "picture",
+										label: plain("Picture"),
+										element: select("value", choices, KEEP),
+									},
+								]
+							: []),
 						{
 							type: "input",
 							block_id: "upload",
 							optional: true,
-							label: plain("Or upload your own"),
+							label: plain(
+								current.picture
+									? "Or upload another"
+									: "Your own picture",
+							),
 							hint: plain(
 								"PNG, JPEG or GIF up to 5 MB; square looks best.",
 							),
@@ -1957,8 +1959,7 @@ export function registerHome(app: App, given: Deps) {
 			})
 			if ("picture" in saved) change.picture = saved.picture
 			else notice = `:warning:  ${saved.problem} The name is saved.`
-		} else if (choice && choice !== KEEP)
-			change.picture = choice === OWN ? undefined : choice
+		} else if (choice === OWN) change.picture = undefined
 		await setAppearance(person, change)
 		if (notice) notices.set(personKey(person), notice)
 		await refreshHome(client, person).catch(error =>

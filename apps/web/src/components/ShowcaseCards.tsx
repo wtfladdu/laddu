@@ -10,11 +10,10 @@ import { TextMorph } from "torph/react"
 import {
 	EXTRA_HANDCRAFTED_IDS,
 	INSTALL_COMMAND,
-	MASCOTS,
+	LADDU,
 	SCENARIOS,
 	type CardId,
 	type ExtraHandcraftedId,
-	type Mascot,
 } from "../data/showcase"
 import { CopyButton } from "./CopyButton"
 import { CatalogShowcaseCard } from "./ShowcaseCardsCatalog"
@@ -24,7 +23,6 @@ const EXTRA_SET = new Set<string>(EXTRA_HANDCRAFTED_IDS)
 
 export interface CardProps {
 	id: CardId
-	mascot: Mascot
 	promptIdx: number
 	showTrace: boolean
 	takenOver: boolean
@@ -39,7 +37,6 @@ export interface CardProps {
 	onStoppedMineChange: (pressed: boolean) => void
 	onTeamInvitedChange: (pressed: boolean) => void
 	onSelectModel: (model: string) => void
-	onSelectMascot: (id: string) => void
 	onOpenInstall: () => void
 	onCopySuccess: (text: string) => void
 }
@@ -77,7 +74,6 @@ const MODELS = [
 
 export const ShowcaseCard = memo(function ShowcaseCard({
 	id,
-	mascot,
 	promptIdx,
 	showTrace,
 	takenOver,
@@ -92,7 +88,6 @@ export const ShowcaseCard = memo(function ShowcaseCard({
 	onStoppedMineChange,
 	onTeamInvitedChange,
 	onSelectModel,
-	onSelectMascot,
 	onOpenInstall,
 	onCopySuccess,
 }: CardProps) {
@@ -121,7 +116,7 @@ export const ShowcaseCard = memo(function ShowcaseCard({
 		)
 	}, [id, promptIdx])
 
-	const bot = mascot.name
+	const bot = LADDU.name
 
 	switch (id) {
 		/* 1. SLACK THREAD (540x404, Aubergine-tinted Slack window) */
@@ -217,7 +212,7 @@ export const ShowcaseCard = memo(function ShowcaseCard({
 						<div className="s-msg">
 							<div className="s-av bot">
 								<img
-									src={mascot.thumb}
+									src={LADDU.thumb}
 									alt={bot}
 									width={28}
 									height={28}
@@ -986,17 +981,16 @@ export const ShowcaseCard = memo(function ShowcaseCard({
 				</div>
 			)
 
-		/* 8. MASCOT HERO SHOWCASE (472x408, Warm Saffron Radial Spotlight + 512px Art) */
+		/* 8. NAME AND PICTURE (472x408, Warm Saffron Radial Spotlight + 512px Art) */
 		case "skins":
 			return (
 				<div className="tile-inner card-skins">
 					<div className="skins-stage">
 						<div className="skins-glow" aria-hidden="true" />
 						<img
-							key={mascot.id}
 							className="skins-hero-img"
-							src={mascot.hero}
-							alt={mascot.name}
+							src={LADDU.hero}
+							alt={LADDU.name}
 							width={156}
 							height={156}
 							fetchPriority="high"
@@ -1008,40 +1002,13 @@ export const ShowcaseCard = memo(function ShowcaseCard({
 								className="skins-display"
 								duration={360}
 							>
-								{`@${mascot.name}`}
+								{`@${LADDU.name}`}
 							</TextMorph>
 							<span className="skins-sub">
-								Rename &amp; pick any avatar
+								Give it your own name and picture
 							</span>
 						</div>
 					</div>
-
-					<ToggleGroup
-						className="skin-row"
-						aria-label="Choose bot avatar"
-						value={[mascot.id]}
-						deselectable={false}
-						onValueChange={values => {
-							const next = values[0]
-							if (next) onSelectMascot(next)
-						}}
-					>
-						{MASCOTS.map(m => (
-							<Toggle
-								className="skin-btn"
-								key={m.id}
-								value={m.id}
-							>
-								<img
-									src={m.thumb}
-									alt={m.name}
-									width={36}
-									height={36}
-								/>
-								<span>{m.name}</span>
-							</Toggle>
-						))}
-					</ToggleGroup>
 				</div>
 			)
 
@@ -1312,7 +1279,6 @@ export const ShowcaseCard = memo(function ShowcaseCard({
 				return (
 					<ExtraShowcaseCard
 						id={id as ExtraHandcraftedId}
-						mascot={mascot}
 						stoppedMine={stoppedMine}
 						teamInvited={teamInvited}
 						onStoppedMineChange={onStoppedMineChange}
@@ -1321,14 +1287,7 @@ export const ShowcaseCard = memo(function ShowcaseCard({
 					/>
 				)
 			}
-			return (
-				<CatalogShowcaseCard
-					id={id}
-					mascot={mascot}
-					onSelectMascot={onSelectMascot}
-					onCopySuccess={onCopySuccess}
-				/>
-			)
+			return <CatalogShowcaseCard id={id} onCopySuccess={onCopySuccess} />
 	}
 }, areCardPropsEqual)
 
@@ -1337,29 +1296,16 @@ function areCardPropsEqual(prev: CardProps, next: CardProps): boolean {
 	const id = next.id
 	if (id === "slack") {
 		return (
-			prev.mascot.id === next.mascot.id &&
 			prev.promptIdx === next.promptIdx &&
 			prev.showTrace === next.showTrace
 		)
 	}
 	if (id === "takeover") {
-		return (
-			prev.mascot.id === next.mascot.id &&
-			prev.takenOver === next.takenOver
-		)
+		return prev.takenOver === next.takenOver
 	}
 	if (id === "models") return prev.activeModel === next.activeModel
 	if (id === "reminders") return prev.reminderPaused === next.reminderPaused
 	if (id === "stop") return prev.stoppedMine === next.stoppedMine
 	if (id === "private") return prev.teamInvited === next.teamInvited
-	if (
-		id === "skins" ||
-		id === "dm" ||
-		id === "threads" ||
-		id.startsWith("sm-") ||
-		id.startsWith("m-")
-	) {
-		return prev.mascot.id === next.mascot.id
-	}
 	return true
 }
