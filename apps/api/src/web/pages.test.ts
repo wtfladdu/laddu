@@ -108,8 +108,9 @@ test("someone else's change to a shared automation waits for the person it runs 
 
 	const [theirs] = await list(priya)
 	expect(theirs).toMatchObject({ canEdit: true, runner: "Sam", mine: false })
-	await call(priya, "/api/automations/edit", {
-		...theirs,
+	await automations.manage(priya, {
+		operation: "update",
+		id: theirs.id,
 		text: "Say goodbye.",
 	})
 	const [waiting] = await list(sam)
@@ -137,7 +138,11 @@ test("taking an automation over is refused if it changed since it was shown", as
 	const [mine] = await list(sam)
 	await call(sam, "/api/automations/share", { ...mine, editors: [] })
 	const [shown] = await list(priya)
-	await call(sam, "/api/automations/edit", { ...mine, text: "Do more." })
+	await automations.manage(sam, {
+		operation: "update",
+		id: mine.id,
+		text: "Do more.",
+	})
 	const taken = await call(priya, "/api/automations/takeover", shown)
 	expect(taken.status).toBeGreaterThanOrEqual(400)
 	expect((await list(sam))[0].runsAsMe).toBe(true)

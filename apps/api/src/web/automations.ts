@@ -361,15 +361,6 @@ export const automationsApi = answering("automations", {
 			})
 		}),
 		share: action(share),
-		edit: action((deps, person, input) => {
-			const { kind, id } = target(input)
-			const text = String(input.text ?? "").trim()
-			if (!text) throw new Problem("Write what it should do.")
-			return manage(deps, person, kind, id, {
-				operation: "update",
-				[kind === "job" ? "task" : "text"]: text,
-			})
-		}),
 		decide: action((deps, person, input) => {
 			const { kind, id } = target(input)
 			const change = String(input.change ?? "")

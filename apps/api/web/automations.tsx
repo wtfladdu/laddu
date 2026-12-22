@@ -5,7 +5,7 @@ import {
 	HashIcon,
 	LinkIcon,
 	MessageSquareIcon,
-	PencilIcon,
+	FileTextIcon,
 	SmileIcon,
 	Trash2Icon,
 	UserCheckIcon,
@@ -21,7 +21,6 @@ import {
 	Confirm,
 	CopyButton,
 	Empty,
-	FieldText,
 	Initials,
 	LoadFailed,
 	Mark,
@@ -64,7 +63,7 @@ type Item = {
 	pending: { id: string; by: string; text: string; mine: boolean } | null
 }
 type Open = {
-	is: "edit" | "share" | "remove" | "review" | "takeover" | "unshare"
+	is: "instructions" | "share" | "remove" | "review" | "takeover" | "unshare"
 	item: Item
 }
 type Done = { item: Item; onClose: () => void; onDone: () => Promise<void> }
@@ -92,33 +91,21 @@ const KINDS: Record<string, [ComponentType, Tone]> = {
 	channel_archive: [HashIcon, "red"],
 }
 
-function Edit({ item, onClose, onDone }: Done) {
-	const [text, setText] = useState(item.text ?? "")
+/** All of what it does. laddu writes these for itself, so changing them goes through laddu too. */
+function Instructions({ item, bot, onClose }: Done & { bot: string }) {
 	return (
-		<Modal
-			wide
-			title={`Edit ${item.name}`}
-			about={
-				item.runsAsMe
-					? item.when
-					: `It runs as ${item.runner}, who approves the change first.`
-			}
-			action={item.runsAsMe ? "Save" : `Ask ${item.runner}`}
-			ready={!!text.trim() && text !== item.text}
-			submit={async () => {
-				await ask("/api/automations/edit", { ...of(item), text })
-				await onDone()
-			}}
-			onClose={onClose}
-		>
-			<FieldText
-				label="What it does"
-				rows={10}
-				maxLength={4000}
-				value={text}
-				onChange={event => setText(event.target.value)}
-			/>
-		</Modal>
+		<Panel title={item.name} about={item.when} onClose={onClose}>
+			<div className="grid gap-4">
+				<p className="leading-6 break-words whitespace-pre-wrap">
+					{item.text}
+				</p>
+				{item.canEdit && (
+					<p className="text-muted-foreground text-[13px] leading-5">
+						To change this, ask {bot} in Slack.
+					</p>
+				)}
+			</div>
+		</Panel>
 	)
 }
 
@@ -252,7 +239,6 @@ export function Automations({ bot }: { bot: string }) {
 			item.kind === "job"
 				? ([CalendarClockIcon, "purple"] as const)
 				: (KINDS[item.event ?? ""] ?? ([ZapIcon, "plain"] as const))
-		const editable = item.canEdit && item.text !== null
 		const shareable = item.shared ? item.canEdit : item.shareable
 		return (
 			<li
@@ -308,11 +294,16 @@ export function Automations({ bot }: { bot: string }) {
 						checked={item.on}
 						onCheckedChange={on => void toggle(item, on)}
 					/>
-					{(editable || shareable || item.canEdit || item.shared) && (
+					{(item.text ||
+						shareable ||
+						item.canEdit ||
+						item.shared) && (
 						<More label={item.name}>
-							{editable && (
-								<DropdownMenuItem onClick={show("edit")}>
-									<PencilIcon /> Edit instructions…
+							{item.text && (
+								<DropdownMenuItem
+									onClick={show("instructions")}
+								>
+									<FileTextIcon /> See instructions
 								</DropdownMenuItem>
 							)}
 							{shareable && (
@@ -410,7 +401,9 @@ export function Automations({ bot }: { bot: string }) {
 					</ul>
 				</div>
 			)}
-			{open?.is === "edit" && <Edit item={open.item} {...done} />}
+			{open?.is === "instructions" && (
+				<Instructions item={open.item} bot={bot} {...done} />
+			)}
 			{open?.is === "share" && <Share item={open.item} {...done} />}
 			{open?.is === "review" && <Review item={open.item} {...done} />}
 			{open?.is === "takeover" && (
