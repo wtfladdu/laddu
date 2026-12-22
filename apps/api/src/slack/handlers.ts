@@ -79,7 +79,7 @@ import {
 	attributionEnabled,
 	configFor,
 	preferences,
-	setPreferences,
+	switchAgent,
 } from "../preferences"
 import {
 	clearTurnAttribution,
@@ -1242,12 +1242,7 @@ export function registerHandlers(
 		if (entry.kind === "trigger") {
 			void (async () => {
 				if (entry.switchAgent) {
-					await setPreferences(entry.person, {
-						agent: entry.provider,
-						model: undefined,
-						effort: undefined,
-						fast: undefined,
-					})
+					await switchAgent(config, entry.person, entry.provider)
 					void refreshHome(app.client, entry.person).catch(() => {})
 				}
 				await handle(app.client, config, botUserId, entry.trigger, {

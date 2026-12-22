@@ -323,6 +323,7 @@ function AgentSettings({
 	const attribution = useId()
 	/** Shows it at once; the bot's answer follows quietly. */
 	const set = (change: Partial<Agent>) => {
+		forget(as(data!.agent))
 		show(now => ({ ...now, ...change, changed: true }))
 		send("Couldn’t save that", change)
 	}
@@ -337,7 +338,10 @@ function AgentSettings({
 		setWaiting(!ready)
 		send("Couldn’t switch", { agent })
 	}
-	const reset = () => send("Couldn’t reset", { reset: true })
+	const reset = () => {
+		for (const one of data!.agents) forget(as(one.id))
+		send("Couldn’t reset", { reset: true })
+	}
 	const missing = connected?.find(
 		entry =>
 			// OpenCode works without an account, on its free models.

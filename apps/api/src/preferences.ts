@@ -9,11 +9,15 @@ import { readJson, writeJsonPrivate } from "./files"
 import { AGENTS, type AgentId } from "./agent/agents"
 import type { ModelOption } from "./agent/turn"
 
-export type Preferences = {
-	agent?: AgentId
+type ModelPicks = {
 	model?: string
 	effort?: string
 	fast?: boolean
+}
+
+export type Preferences = ModelPicks & {
+	agent?: AgentId
+	otherAgents?: Partial<Record<AgentId, ModelPicks>>
 	/** Show which harness/model answered at the end of replies and sent messages (default: true). */
 	attribution?: boolean
 }
@@ -48,6 +52,59 @@ export async function setPreferences(
 /** The agent their turns run on: their pick, else the bot's. */
 export const agentFor = (config: BotConfig, picked: Preferences): AgentId =>
 	picked.agent ?? config.agent
+
+/** Keep the active picks at the top level so existing preferences need no migration. */
+export function forAgent(
+	config: BotConfig,
+	now: Preferences,
+	agent: AgentId,
+): Preferences {
+	const current = agentFor(config, now)
+	if (current === agent) return { ...now, agent }
+	const otherAgents = { ...now.otherAgents }
+	const { model, effort, fast } = otherAgents[agent] ?? {}
+	delete otherAgents[agent]
+	if (
+		now.model !== undefined ||
+		now.effort !== undefined ||
+		now.fast !== undefined
+	)
+		otherAgents[current] = {
+			model: now.model,
+			effort: now.effort,
+			fast: now.fast,
+		}
+	return {
+		agent,
+		model,
+		effort,
+		fast,
+		otherAgents: Object.keys(otherAgents).length ? otherAgents : undefined,
+		attribution: now.attribution,
+	}
+}
+
+export async function switchAgent(
+	config: BotConfig,
+	person: Person,
+	agent: AgentId,
+) {
+	await setPreferences(
+		person,
+		forAgent(config, await preferences(person), agent),
+	)
+}
+
+export function resetPreferences(person: Person) {
+	return setPreferences(person, {
+		agent: undefined,
+		model: undefined,
+		effort: undefined,
+		fast: undefined,
+		otherAgents: undefined,
+		attribution: undefined,
+	})
+}
 
 /** Whether model attribution is shown for this person (enabled by default). */
 export async function attributionEnabled(person: Person): Promise<boolean> {
@@ -122,7 +179,8 @@ export async function configFor(
 	person: Person,
 	override?: AgentId,
 ): Promise<BotConfig> {
-	const picked = override ? { agent: override } : await preferences(person)
+	const now = await preferences(person)
+	const picked = override ? forAgent(config, now, override) : now
 	const agent = agentFor(config, picked)
 	const hasModelPicks =
 		picked.agent !== undefined ||

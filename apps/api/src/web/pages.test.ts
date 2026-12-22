@@ -1,3 +1,5 @@
+import { AGENTS } from "../agent/agents"
+import { configFor } from "../preferences"
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import type { App } from "@slack/bolt"
 import * as tools from "../agent/tools"
@@ -199,4 +201,51 @@ test("schedules read the way people say them", () => {
 	// Nothing misleading for the unusual ones.
 	expect(says("0 9-17 * 3 1")).toBe("Repeats")
 	expect(inWords({ at: "2026-12-24T09:00:00Z" } as never)).toBe("Once")
+})
+
+test("Settings and new replies remember each agent's model across switches until Reset", async () => {
+	const path = "/api/settings/agent"
+	const astra = "gpt-6.3-astra"
+	const sol = "gpt-6.1-sol"
+	const models = spyOn(AGENTS.codex, "listModels").mockResolvedValue(
+		[sol, astra].map(id => ({
+			id,
+			name: id,
+			description: "",
+			efforts: ["low", "medium"].map(id => ({ id, description: "" })),
+			defaultEffort: "medium",
+			fast: true,
+			images: true,
+			isDefault: id === sol,
+		})),
+	)
+	try {
+		const choice = { model: astra, effort: "low", fast: false }
+		await call(sam, path, choice)
+		expect((await call(sam, path)).body).toMatchObject(choice)
+		for (const agent of ["agy", "claude", "opencode"]) {
+			await call(sam, path, { agent })
+			await call(sam, path, { model: agent, fast: true })
+			expect((await call(sam, path + "?agent=codex")).body).toMatchObject(
+				choice,
+			)
+			await call(sam, path, { agent: "codex" })
+			await call(sam, path, { agent: "codex" })
+			expect((await call(sam, path)).body).toMatchObject(choice)
+			expect(await configFor(config, sam)).toMatchObject({
+				model: astra,
+				reasoningEffort: "low",
+				fast: false,
+			})
+		}
+		await call(sam, path, { agent: "agy" })
+		await call(sam, path, { reset: true })
+		expect((await call(sam, path)).body).toMatchObject({
+			model: sol,
+			changed: false,
+		})
+	} finally {
+		models.mockRestore()
+		await call(sam, path, { reset: true })
+	}
 })
