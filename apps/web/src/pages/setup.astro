@@ -1,0 +1,38 @@
+---
+import "../styles/global.css"
+import "../styles/setup.css"
+import { SetupForm } from "../components/SetupForm"
+---
+
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta
+			name="viewport"
+			content="width=device-width, initial-scale=1, viewport-fit=cover"
+		/>
+		<meta name="theme-color" content="#111111" />
+		<title>Set up laddu</title>
+		<meta
+			name="description"
+			content="Answer five questions and get one command that installs laddu on your own Linux server."
+		/>
+		<link rel="icon" href="/favicon.png" type="image/png" />
+		<link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+	</head>
+	<body class="setup-body">
+		<main class="setup">
+			<a class="setup-home" href="/">
+				<img src="/mascots/laddu-160.webp" alt="" width="40" height="40" />
+				laddu
+			</a>
+			<h1>Set up laddu</h1>
+			<p class="setup-lead">
+				It runs on your own server, as your own Slack app. Answer these and
+				copy the command.
+			</p>
+			<SetupForm client:load />
+		</main>
+	</body>
+</html>

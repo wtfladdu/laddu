@@ -1,0 +1,38 @@
+import { expect, test } from "bun:test"
+import { limitsFor, readGiven } from "./options"
+
+test("answers given up front are checked before anything is set up", () => {
+	expect(
+		readGiven(
+			new Map([
+				["bot-name", "Dot"],
+				["computer", "no"],
+				["for", "everyone"],
+				["url", "https://bot.example.com/"],
+			]),
+		),
+	).toEqual({
+		botName: "Dot",
+		computer: false,
+		access: "all",
+		url: "https://bot.example.com",
+	})
+	expect(readGiven(new Map())).toEqual({})
+	for (const [name, value] of [
+		["bot-name", "x".repeat(36)],
+		["computer", "maybe"],
+		["for", "team"],
+		["url", "bot.example.com"],
+		["url", true],
+	] as const)
+		expect(() => readGiven(new Map([[name, value]]))).toThrow(`--${name}`)
+})
+
+test("small machines get limits that fit; big ones get none", () => {
+	// "4 GB" servers report a little less.
+	expect(limitsFor(3.7, false)).toEqual({ turns: "3", memory: "1200m" })
+	expect(limitsFor(1.9, false)).toEqual({ turns: "1", memory: "1200m" })
+	expect(limitsFor(7.8, true)).toEqual({ turns: "3", memory: null })
+	expect(limitsFor(31, true)).toEqual({ turns: null, memory: null })
+	expect(limitsFor(0, false)).toEqual({ turns: null, memory: null })
+})
