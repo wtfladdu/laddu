@@ -1,4 +1,6 @@
-# laddu.wtf on GitHub Pages: built on every PR that touches it, published when it lands on main.
+# laddu.wtf on Vercel: built on every PR that touches it, published when it lands on main. The build
+# is uploaded because Vercel's free plan won't connect to an organisation's repository. The token is
+# in the laddu.wtf environment, which only main can use, and never in a job that installs packages.
 # install.sh is part of the site (apps/web/build.ts), so a change to it publishes too.
 name: Site
 
@@ -26,9 +28,10 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run build
         working-directory: apps/web
-      - uses: actions/upload-pages-artifact@v5
+      - uses: actions/upload-artifact@v4
         if: github.ref == 'refs/heads/main'
         with:
+          name: site
           path: apps/web/dist
 
   deploy:
@@ -36,15 +39,27 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
-      pages: write
-      id-token: write
+      contents: read
     environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+      name: laddu.wtf
+      url: https://laddu.wtf
     # One at a time, and never cut a running one short.
     concurrency:
-      group: pages
+      group: site
       cancel-in-progress: false
     steps:
-      - id: deploy
-        uses: actions/deploy-pages@v5
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: site
+          path: .vercel/output/static
+      - run: cp apps/web/vercel-output.json .vercel/output/config.json
+      - run: npx --yes vercel@68.7.0 deploy --prebuilt --prod --yes --token "$VERCEL_TOKEN"
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
+      - name: laddu.wtf has this version
+        run: |
+          curl -fsS --retry 5 --retry-all-errors https://laddu.wtf/ | cmp - .vercel/output/static/index.html
+          curl -fsS --retry 5 --retry-all-errors https://laddu.wtf/i | cmp - apps/cli/install.sh
