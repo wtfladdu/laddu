@@ -1,0 +1,26 @@
+{
+	"version": 3,
+	"routes": [
+		{
+			"src": "/(i|install\\.sh)",
+			"headers": { "content-type": "text/x-shellscript; charset=utf-8" },
+			"continue": true
+		},
+		{
+			"src": "/_astro/(.*)",
+			"headers": {
+				"cache-control": "public, max-age=31536000, immutable"
+			},
+			"continue": true
+		},
+		{
+			"src": "/(logo|icons)/(.*)",
+			"headers": {
+				"cache-control": "public, max-age=86400, stale-while-revalidate=604800"
+			},
+			"continue": true
+		},
+		{ "handle": "filesystem" },
+		{ "src": "/setup/?", "dest": "/setup/index.html" }
+	]
+}
