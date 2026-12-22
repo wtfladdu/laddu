@@ -32,6 +32,7 @@ import { people } from "../slack/messaging"
 import {
 	approve,
 	AudienceChanged,
+	changeGroup,
 	draftShare,
 	isAdmin,
 	mayUse,
@@ -56,6 +57,13 @@ class Problem extends Error {
 		super(message)
 	}
 }
+
+const strings = (value: unknown): string[] =>
+	Array.isArray(value)
+		? value.filter(entry => typeof entry === "string")
+		: typeof value === "string"
+			? [value]
+			: []
 
 const MAX_TEXT = 200_000
 const DRAFT_MS = 10 * 60_000
@@ -194,7 +202,9 @@ async function overview(deps: Deps, person: Person) {
 		store.items
 			.filter(
 				item =>
-					item.kind === "skill" && eligible(item, person, isMember),
+					item.kind === "skill" &&
+					eligible(item, person, isMember) &&
+					(!item.stopped || versionOf(store, person, item) !== null),
 			)
 			.map(async item => {
 				const have = versionOf(store, person, item)
@@ -207,9 +217,11 @@ async function overview(deps: Deps, person: Person) {
 					note: item.note,
 					from: nameOf(item.publisher),
 					where:
-						item.scope.type === "person"
+						item.scope.type === "person" ||
+						item.scope.type === "audience"
 							? ""
 							: scopeLabel(item.scope),
+					stopped: !!item.stopped,
 					version: item.version,
 					have,
 					declined: state?.subs[item.id]?.mode === "off",
@@ -228,15 +240,13 @@ async function overview(deps: Deps, person: Person) {
 				item =>
 					item.kind === "skill" &&
 					item.teamId === person.teamId &&
-					item.publisher === person.userId,
+					item.publisher === person.userId &&
+					!item.stopped,
 			)
 			.map(item => ({
 				id: item.id,
 				name: item.name,
-				to:
-					item.scope.type === "person"
-						? nameOf(item.scope.userId)
-						: scopeLabel(item.scope),
+				to: scopeLabel(item.scope, nameOf),
 				version: item.version,
 				using: Object.values(store.people).filter(other =>
 					["auto", "pinned"].includes(
@@ -253,7 +263,11 @@ async function sharedWith({ client }: Deps, person: Person, id: string) {
 	const item = store.items.find(
 		entry => entry.id === id && entry.kind === "skill",
 	)
-	if (!item || !(await mayUse(client, item, person)))
+	if (
+		!item ||
+		(item.stopped && versionOf(store, person, item) === null) ||
+		!(await mayUse(client, item, person))
+	)
 		throw new Problem("This skill isn’t shared with you any more.", 404)
 	return { store, item }
 }
@@ -400,6 +414,13 @@ async function targets({ config, client }: Deps, person: Person) {
 	} while (cursor)
 	const { allowedUsers } = config
 	return {
+		groups: (await shares()).groups
+			.filter(
+				group =>
+					group.teamId === person.teamId &&
+					group.owner === person.userId,
+			)
+			.map(({ id, name, members }) => ({ id, name, members })),
 		everyone: isAdmin(config, person.userId),
 		people: (await people(client, person.teamId))
 			.filter(
@@ -427,7 +448,8 @@ async function draft(
 		deps.client,
 		deps.config,
 		person,
-		String(input.to ?? ""),
+		strings(input.to).join(","),
+		strings(input.except).join(","),
 	)
 	const { pending, current } = await draftShare(
 		deps.client,
@@ -448,10 +470,7 @@ async function preview(deps: Deps, pending: PendingShare, current?: number) {
 	const nameOf = await names(deps, pending)
 	return {
 		id: pending.id,
-		to:
-			pending.scope.type === "person"
-				? nameOf(pending.scope.userId)
-				: scopeLabel(pending.scope),
+		to: scopeLabel(pending.scope, nameOf),
 		files: pending.files,
 		people: pending.recipients.map(nameOf).sort(),
 		version: (current ?? pending.base) + 1,
@@ -559,6 +578,20 @@ export async function skillsApi(
 			case "drop":
 				await answer(deps, person, id, false, undefined)
 				break
+			case "group":
+				await changeGroup(
+					deps.client,
+					deps.config,
+					person,
+					typeof input.remove === "string"
+						? { remove: input.remove }
+						: {
+								...(id ? { id } : {}),
+								name: String(input.name ?? ""),
+								members: strings(input.members),
+							},
+				)
+				break
 			case "copy":
 				return json(await copy(deps, person, id))
 			case "share":
@@ -573,7 +606,8 @@ export async function skillsApi(
 						entry.teamId === person.teamId &&
 						entry.publisher === person.userId,
 				)
-				if (item) await unpublish(deps.client, item)
+				if (item)
+					await unpublish(deps.client, item, input.recall === true)
 				break
 			}
 			default:

@@ -544,3 +544,53 @@ textarea {
 		font-size: 16px;
 	}
 }
+
+.list.spaced {
+	margin-top: 24px;
+}
+
+.pick {
+	display: grid;
+	gap: 6px;
+	min-width: 0;
+}
+
+.pick ul {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.pick li button {
+	display: flex;
+	gap: 6px;
+	height: 28px;
+	align-items: center;
+	padding: 0 10px;
+	border: 0;
+	border-radius: 14px;
+	background: var(--fill);
+	font-size: 13px;
+}
+
+.pick li span {
+	color: var(--muted);
+}
+
+.check {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin-top: 16px;
+	font-weight: 400;
+}
+
+.check input {
+	width: 16px;
+	min-height: 16px;
+	height: 16px;
+	accent-color: var(--primary);
+}

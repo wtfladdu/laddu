@@ -3,7 +3,8 @@
  * their own access, so its files are shown before it's added, and changes before it's updated.
  */
 import { type FormEvent, type ReactNode, useState } from "react"
-import { ask, Dialog, Failed, useData, useTask } from "./ui"
+import type { Targets } from "./groups"
+import { ask, Dialog, Failed, Pick, useData, useTask } from "./ui"
 
 type Shared = {
 	id: string
@@ -15,6 +16,7 @@ type Shared = {
 	version: number
 	have: number | null
 	declined: boolean
+	stopped: boolean
 	shadowed: boolean
 	files: number
 	scripts: number
@@ -270,27 +272,25 @@ type Preview = {
 
 /** Who, then exactly who that reaches, then Share. */
 function Share({ name, onClose, onDone }: { name: string } & Done) {
-	const { data, error } = useData<{
-		everyone: boolean
-		people: { id: string; name: string }[]
-		channels: { id: string; name: string }[]
-	}>("/api/skills/targets")
+	const { data, error } = useData<Targets>("/api/skills/targets")
+	const [to, setTo] = useState<string[]>([])
+	const [except, setExcept] = useState<string[]>([])
+	const [note, setNote] = useState("")
 	const [preview, setPreview] = useState<Preview | null>(null)
 	const [changed, setChanged] = useState(false)
 	const task = useTask()
-	const check = (event: FormEvent<HTMLFormElement>) => {
-		event.preventDefault()
-		const form = new FormData(event.currentTarget)
-		void task.run(async () =>
+	const people = data?.people ?? []
+	const check = () =>
+		task.run(async () =>
 			setPreview(
 				await ask<Preview>("/api/skills/share", {
 					name,
-					to: form.get("to"),
-					note: form.get("note"),
+					to,
+					except,
+					note,
 				}),
 			),
 		)
-	}
 	const share = () =>
 		task.run(async () => {
 			const answer = await ask<{ changed?: Preview }>(
@@ -309,57 +309,70 @@ function Share({ name, onClose, onDone }: { name: string } & Done) {
 		<Dialog title={`Share ${name}`} onClose={onClose}>
 			{preview ? (
 				<div className="summary">
-					<strong>
-						{preview.people.length
-							? `${preview.to} · ${count(preview.people.length, "person", "people")}`
-							: `${preview.to} · nobody yet`}
-					</strong>
+					<strong>{preview.to}</strong>
 					<p>
-						{preview.people.join(", ") ||
-							"People who join later will be asked."}
+						{preview.people.length
+							? `${count(preview.people.length, "person", "people")}: ${preview.people.join(", ")}`
+							: "Nobody yet. People who join later will be asked."}
 					</p>
 					<strong>{count(preview.files.length, "file")}</strong>
 					<p>{preview.files.join(", ")}</p>
 				</div>
 			) : (
-				<form id="share" onSubmit={check}>
-					<label>
-						With
-						<select
-							name="to"
-							required
-							disabled={!data}
-							defaultValue=""
-						>
-							<option value="" disabled>
-								{data ? "Choose" : "Loading…"}
-							</option>
-							{data?.everyone && (
-								<option value="everyone">Everyone</option>
-							)}
-							<optgroup label="Channels">
-								{data?.channels.map(channel => (
-									<option key={channel.id} value={channel.id}>
-										#{channel.name}
-									</option>
-								))}
-							</optgroup>
-							<optgroup label="People">
-								{data?.people.map(person => (
-									<option key={person.id} value={person.id}>
-										{person.name}
-									</option>
-								))}
-							</optgroup>
-						</select>
-					</label>
+				<form
+					id="share"
+					onSubmit={event => {
+						event.preventDefault()
+						void check()
+					}}
+				>
+					<Pick
+						label="With"
+						placeholder={data ? "Add…" : "Loading…"}
+						options={[
+							{
+								label: "Everyone",
+								options: data?.everyone
+									? [{ id: "everyone", name: "Everyone" }]
+									: [],
+							},
+							{
+								label: "Groups",
+								options: (data?.groups ?? []).map(group => ({
+									id: `group:${group.id}`,
+									name: group.name,
+								})),
+							},
+							{
+								label: "Channels",
+								options: (data?.channels ?? []).map(
+									channel => ({
+										id: channel.id,
+										name: `#${channel.name}`,
+									}),
+								),
+							},
+							{ label: "People", options: people },
+						]}
+						chosen={to}
+						onChange={setTo}
+					/>
+					{to.some(id => !people.some(p => p.id === id)) && (
+						<Pick
+							label="Except"
+							options={[{ label: "People", options: people }]}
+							chosen={except}
+							onChange={setExcept}
+						/>
+					)}
 					<label>
 						Note (optional)
 						<input
-							name="note"
 							maxLength={300}
 							placeholder="What it’s for, or what changed"
 							autoComplete="off"
+							value={note}
+							onChange={event => setNote(event.target.value)}
 						/>
 					</label>
 				</form>
@@ -374,7 +387,14 @@ function Share({ name, onClose, onDone }: { name: string } & Done) {
 				<button
 					type="button"
 					className="button"
-					onClick={preview ? () => setPreview(null) : onClose}
+					onClick={
+						preview
+							? () => {
+									setPreview(null)
+									setChanged(false)
+								}
+							: onClose
+					}
 				>
 					{preview ? "Back" : "Cancel"}
 				</button>
@@ -396,11 +416,58 @@ function Share({ name, onClose, onDone }: { name: string } & Done) {
 						type="submit"
 						form="share"
 						className="button primary"
-						disabled={task.busy || !data}
+						disabled={task.busy || !to.length}
 					>
 						Next
 					</button>
 				)}
+			</div>
+		</Dialog>
+	)
+}
+
+function Stop({ share, onClose, onDone }: { share: Sharing } & Done) {
+	const [recall, setRecall] = useState(false)
+	const task = useTask()
+	return (
+		<Dialog
+			title={`Stop sharing ${share.name}?`}
+			about="Nobody new can add it. People who added it keep their copy, without updates."
+			onClose={onClose}
+		>
+			{share.using > 0 && (
+				<label className="check">
+					<input
+						type="checkbox"
+						checked={recall}
+						onChange={event => setRecall(event.target.checked)}
+					/>
+					Also remove it from {count(share.using, "person", "people")}{" "}
+					who added it
+				</label>
+			)}
+			<Failed>{task.error}</Failed>
+			<div className="actions">
+				<button type="button" className="button" onClick={onClose}>
+					Cancel
+				</button>
+				<button
+					type="button"
+					className="button danger"
+					disabled={task.busy}
+					onClick={() =>
+						task.run(async () => {
+							await ask("/api/skills/stop", {
+								id: share.id,
+								recall,
+							})
+							await onDone()
+							onClose()
+						})
+					}
+				>
+					Stop sharing
+				</button>
 			</div>
 		</Dialog>
 	)
@@ -582,6 +649,8 @@ export function Skills() {
 										{skill.description}
 										<small>
 											From {from(skill)}
+											{skill.stopped &&
+												" · No longer shared, so it won’t get updates"}
 											{skill.shadowed &&
 												" · Another skill with this name is used instead"}
 										</small>
@@ -709,23 +778,18 @@ export function Skills() {
 			{open?.is === "drop" && (
 				<Confirm
 					title={`Remove ${open.skill.name}?`}
-					about={`You can add it again while ${open.skill.from} shares it.`}
+					about={
+						open.skill.stopped
+							? `${open.skill.from} no longer shares it, so you can’t add it again. Make your own copy first if you might need it.`
+							: `You can add it again while ${open.skill.from} shares it.`
+					}
 					action="Remove"
 					path="/api/skills/drop"
 					body={{ id: open.skill.id }}
 					{...done}
 				/>
 			)}
-			{open?.is === "stop" && (
-				<Confirm
-					title={`Stop sharing ${open.share.name}?`}
-					about={`It’s removed for everyone in ${open.share.to} who added it. Your own copy stays.`}
-					action="Stop sharing"
-					path="/api/skills/stop"
-					body={{ id: open.share.id }}
-					{...done}
-				/>
-			)}
+			{open?.is === "stop" && <Stop share={open.share} {...done} />}
 		</main>
 	)
 }

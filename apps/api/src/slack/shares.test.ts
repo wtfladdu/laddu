@@ -17,6 +17,7 @@ import { beforeTurn, personDir, SharedKeyRevoked } from "../agent/shared"
 import { resetShares, shares } from "../shares"
 import { AGENTS, runTurn } from "../agent/agents"
 import {
+	changeGroup,
 	handleShareApi,
 	reconcileAll,
 	retryCleanup,
@@ -404,6 +405,7 @@ test("share → sender card → Approve → recipient opts in → files appear r
 
 	// Revoke: gone from her laddu at once.
 	const revoked = await api(client, caller(KAMAL), "revoke", {
+		recall: true,
 		kind: "skill",
 		name: "lead-research",
 	})
@@ -856,6 +858,7 @@ test("revoking an Everyone share removes every copy even when the Slack director
 	setSystemTime(new Date(Date.now() + 60 * 60_000))
 	try {
 		const revoked = await api(client, caller(ADMIN, "D1"), "revoke", {
+			recall: true,
 			name: "lead-research",
 		})
 		expect(revoked.status).toBe(200)
@@ -885,6 +888,7 @@ test("a revoke that couldn't remove every copy says so, and the cleanup is retri
 	let revoked: { status: number; text: string }
 	try {
 		revoked = await api(client, caller(KAMAL), "revoke", {
+			recall: true,
 			name: "lead-research",
 		})
 	} finally {
@@ -978,7 +982,10 @@ test("revoking closes open cards for the same share", async () => {
 		to: "#sales",
 	})
 	const update = (await shares()).pending[0]!.id
-	await api(client, caller(KAMAL, "D1"), "revoke", { name: "lead-research" })
+	await api(client, caller(KAMAL, "D1"), "revoke", {
+		recall: true,
+		name: "lead-research",
+	})
 	expect((await shares()).pending).toHaveLength(0)
 	await actions.laddu_share_approve!(click(client, KAMAL, update))
 	expect((await shares()).items).toHaveLength(0)
@@ -1487,6 +1494,7 @@ test("a skill shared into #team and one shared with Everyone don't land on the s
 		).toBe(true)
 	// Revoking one leaves the other in place.
 	await api(client, caller(ADMIN, "D1"), "revoke", {
+		recall: true,
 		kind: "skill",
 		name: "lead-research",
 		to: "everyone",
@@ -2100,4 +2108,149 @@ test("a failed key preference write is reported and later writes still work", as
 			"CSALES|CHOICE_KEY"
 		],
 	).toBe(next[1]!.split("|")[1]!)
+})
+
+test("stopping keeps the skill for people who added it, without updates, until they remove it", async () => {
+	const { client, posted } = fakeClient({ CSALES: [KAMAL, ASHIMA, ADMIN] })
+	const { actions } = register(client)
+	const share = async () => {
+		await api(client, caller(KAMAL), "skill", {
+			name: "lead-research",
+			to: "#sales",
+		})
+		await actions.laddu_share_approve!(
+			click(client, KAMAL, (await shares()).pending[0]!.id),
+		)
+	}
+	await share()
+	const mine = (await shares()).offers.find(o => o.userId === ASHIMA)!
+	await actions.laddu_share_pinned!(click(client, ASHIMA, mine.id))
+	const path = "skills/channel-csales-ukamal/lead-research/SKILL.md"
+	const stopped = await api(client, caller(KAMAL), "revoke", {
+		name: "lead-research",
+	})
+	expect(stopped.text).toContain("keep their copy")
+	await beforeTurn({ teamId: team, userId: ASHIMA })
+	expect(await sharedFile(ASHIMA, path).exists()).toBe(true)
+	// Nobody else can still get it, even from the card they have or by its ID.
+	const store = await shares()
+	expect(store.offers).toHaveLength(0)
+	await actions.laddu_share_manage!({
+		...click(client, ADMIN, ""),
+		action: { selected_option: { value: `pinned|${store.items[0]!.id}` } },
+	})
+	expect(await indexOf(ADMIN)).toEqual([])
+	expect((await api(client, caller(KAMAL), "list")).text).toContain(
+		"haven't shared anything",
+	)
+	// Shared again unchanged: offered to who doesn't have it, nothing new for who does.
+	posted.length = 0
+	await share()
+	expect(store.items[0]).toMatchObject({ version: 1 })
+	expect(posted.map(message => message.channel)).toContain(ADMIN)
+	expect(posted.map(message => message.channel)).not.toContain(ASHIMA)
+	// Stopped again, and she removes it: nothing is left of it.
+	await api(client, caller(KAMAL), "revoke", { name: "lead-research" })
+	await actions.laddu_share_manage!({
+		...click(client, ASHIMA, ""),
+		action: { selected_option: { value: `off|${store.items[0]!.id}` } },
+	})
+	expect(await sharedFile(ASHIMA, path).exists()).toBe(false)
+	expect((await shares()).items).toHaveLength(0)
+})
+
+test("everyone in a channel except one person: they're never asked, offered or let in", async () => {
+	const { client, posted } = fakeClient({ CSALES: [KAMAL, ASHIMA, ADMIN] })
+	const { actions, events } = register(client)
+	await api(client, caller(KAMAL), "skill", {
+		name: "lead-research",
+		to: "#sales",
+		except: `<@${ASHIMA}>`,
+	})
+	const pending = (await shares()).pending[0]!
+	expect(pending.recipients).toEqual([ADMIN])
+	await actions.laddu_share_approve!(click(client, KAMAL, pending.id))
+	expect(posted.some(message => message.channel === ASHIMA)).toBe(false)
+	await events.member_joined_channel!({
+		event: { user: ASHIMA, channel: "CSALES" },
+		client,
+		context: { teamId: team },
+	})
+	const item = (await shares()).items[0]!
+	await actions.laddu_share_manage!({
+		...click(client, ASHIMA, ""),
+		action: { selected_option: { value: `pinned|${item.id}` } },
+	})
+	expect(await indexOf(ASHIMA)).toEqual([])
+	// Leaving them out isn't the same share as one for the whole channel.
+	await api(client, caller(KAMAL), "skill", {
+		name: "lead-research",
+		to: "#sales",
+	})
+	await actions.laddu_share_approve!(
+		click(client, KAMAL, (await shares()).pending[0]!.id),
+	)
+	expect((await shares()).items).toHaveLength(2)
+})
+
+test("a group follows its owner's changes, and nobody else can use or change it", async () => {
+	const { client, posted } = fakeClient({})
+	const { actions } = register(client)
+	const kamal = { teamId: team, userId: KAMAL }
+	const save = (members: string[], id?: string) =>
+		changeGroup(client, config, kamal, { id, name: "Leads", members })
+	await save([ASHIMA])
+	const group = (await shares()).groups[0]!
+	// Someone else's group: not theirs to share with, change or remove.
+	expect(
+		(
+			await api(client, caller(ADMIN), "skill", {
+				name: "lead-research",
+				to: "Leads",
+			})
+		).status,
+	).toBe(400)
+	const admin = { teamId: team, userId: ADMIN }
+	for (const change of [
+		{ id: group.id, name: "Leads", members: [ADMIN] },
+		{ remove: group.id },
+	])
+		expect(changeGroup(client, config, admin, change)).rejects.toThrow()
+
+	await api(client, caller(KAMAL), "skill", {
+		name: "lead-research",
+		to: "leads",
+	})
+	expect((await shares()).pending[0]!.recipients).toEqual([ASHIMA])
+	await actions.laddu_share_approve!(
+		click(client, KAMAL, (await shares()).pending[0]!.id),
+	)
+	await acceptAll(client, actions)
+	expect(await indexOf(ASHIMA)).toHaveLength(1)
+	// Swapped for the admin: she loses it, the admin is asked.
+	posted.length = 0
+	await save([ADMIN], group.id)
+	expect(await indexOf(ASHIMA)).toEqual([])
+	expect(posted.map(message => message.channel)).toEqual([ADMIN])
+	await changeGroup(client, config, kamal, { remove: group.id })
+	await acceptAll(client, actions)
+	expect(await indexOf(ADMIN)).toEqual([])
+})
+
+test("only admins can reach everyone, however it's put, and a role nobody defined isn't guessed", async () => {
+	const { client } = fakeClient({ CSALES: [KAMAL, ASHIMA] })
+	register(client)
+	const ask = (to: string, except = "") =>
+		api(client, caller(KAMAL), "skill", {
+			name: "lead-research",
+			to,
+			except,
+		})
+	expect((await ask("everyone", `<@${ASHIMA}>`)).status).toBe(400)
+	expect((await ask("#sales, everyone")).status).toBe(400)
+	const role = await ask("CEOs")
+	expect(role.status).toBe(400)
+	expect(role.text).toContain("don't guess")
+	expect((await ask(`<@${ASHIMA}>`, `<@${ASHIMA}>`)).status).toBe(400)
+	expect((await shares()).pending).toHaveLength(0)
 })

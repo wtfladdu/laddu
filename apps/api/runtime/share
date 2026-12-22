@@ -2,19 +2,23 @@
 """
 Share one of this person's skills with a person, a channel or everyone. Every share first shows
 them a private card with exactly what will be shared and with whom (Approve / Something else… /
-Deny); nothing is shared until they approve. Each recipient accepts once; after that, updates they
-share again reach them on their own.
+Deny); nothing is shared until they approve. Each recipient chooses whether to add a skill, and
+whether to update it when a new version is shared.
 
-  share skill NAME --to TARGET [--note "what it's for / what changed"]
-                       TARGET: @person (Slack ID, <@U…> or email), #channel, or everyone (admins)
-  share key NAME --to TARGET --note "what it's for"
+  share skill NAME --to TARGET [--except PEOPLE] [--note "what it's for / what changed"]
+                       TARGET: @person (Slack ID, <@U…> or email), #channel, everyone (admins), or
+                       one of their groups by name ("CEOs"); several with commas. --except leaves
+                       people out: --to "#sales, CEOs" --except "@sam". Never guess who a role or
+                       group means: if they have no group of that name, ask.
+  share key NAME --to TARGET [--except PEOPLE] --note "what it's for"
                        one of their keys (~/.laddu/keys/NAME); its value never goes through
                        the chat. Never put a key inside a skill: share it this way instead.
   share choose-key NAME  private picker for conflicting shared keys; remembers the choice here
   share list           what they've shared, and what others shared with them
-  share revoke skill|key NAME [--to TARGET]
-                       stops sharing it; it's removed from everyone's laddu at once (a key
-                       should then be rotated with its provider too)
+  share revoke skill|key NAME [--to TARGET] [--recall]
+                       stops sharing it. People who added a skill keep their copy, without
+                       updates, unless --recall. A key is always removed from everyone at once
+                       (and should then be rotated with its provider too)
 
 Skills shared with them are read-only, one folder per share under /opt/laddu/shared/skills, and
 named <from>/<name> (<from>: everyone, a channel's name, or @person; plus (@publisher) when two
@@ -239,10 +243,12 @@ def main():
     skill = commands.add_parser("skill")
     skill.add_argument("name")
     skill.add_argument("--to", required=True)
+    skill.add_argument("--except", dest="without", default="")
     skill.add_argument("--note", default="")
     key = commands.add_parser("key")
     key.add_argument("name")
     key.add_argument("--to", required=True)
+    key.add_argument("--except", dest="without", default="")
     key.add_argument("--note", required=True)
     commands.add_parser("choose-key").add_argument("name")
     commands.add_parser("list")
@@ -250,6 +256,8 @@ def main():
     revoke.add_argument("kind", choices=["skill", "key"])
     revoke.add_argument("name")
     revoke.add_argument("--to", default="")
+    revoke.add_argument("--except", dest="without", default="")
+    revoke.add_argument("--recall", action="store_true")
     link = commands.add_parser("link-skills")
     link.add_argument("dest")
     link.add_argument("--flat", action="store_true")
@@ -258,9 +266,9 @@ def main():
     args = parser.parse_args()
 
     if args.command == "skill":
-        bot("POST", "/share/skill", {"name": args.name, "to": args.to, "note": args.note})
+        bot("POST", "/share/skill", {"name": args.name, "to": args.to, "except": args.without, "note": args.note})
     elif args.command == "key":
-        bot("POST", "/share/key", {"name": args.name, "to": args.to, "note": args.note})
+        bot("POST", "/share/key", {"name": args.name, "to": args.to, "except": args.without, "note": args.note})
     elif args.command == "choose-key":
         bot("POST", "/share/choose-key", {"name": args.name})
     elif args.command == "key-env":
@@ -268,7 +276,7 @@ def main():
     elif args.command == "list":
         show_list()
     elif args.command == "revoke":
-        bot("POST", "/share/revoke", {"kind": args.kind, "name": args.name, "to": args.to})
+        bot("POST", "/share/revoke", {"kind": args.kind, "name": args.name, "to": args.to, "except": args.without, "recall": args.recall})
     elif args.command == "link-skills":
         link_skills(args.dest, args.flat, args.codex)
 

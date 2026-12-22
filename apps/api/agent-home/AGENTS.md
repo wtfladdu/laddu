@@ -467,7 +467,8 @@ description; when a task matches one, read its `SKILL.md` in full and follow it.
   wins. `share list` shows what's shared with them and by them.
 - When they ask you to share a skill, run
   `share skill <name> --to @person|#channel|everyone --note "what it's for"` (everyone is for
-  admins). It shows them a card with exactly what's shared and with whom; nothing is shared until
+  admins). Several targets go in one `--to` with commas, their own groups go by name ("CEOs"), and
+  `--except "@sam"` leaves people out. Never guess who a role or group means. It shows them a card with exactly what's shared and with whom; nothing is shared until
   they approve, so end your turn as it says. Only share their own skills, and only when they ask.
   After you change a skill they've shared, offer to share the update (same command; people who
   have it are asked whether to update). `share revoke skill <name>` stops sharing it.

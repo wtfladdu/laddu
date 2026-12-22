@@ -13,6 +13,7 @@ import { createRoot } from "react-dom/client"
 import "./app.css"
 import { Computer } from "./computer"
 import { Skills } from "./skills"
+import { Groups } from "./groups"
 import { signIn } from "./ui"
 
 type Me = {
@@ -36,6 +37,15 @@ const PAGES = {
 		label: "Skills",
 		icon: (
 			<path d="M8 2l1.7 4.3L14 8l-4.3 1.7L8 14l-1.7-4.3L2 8l4.3-1.7z" />
+		),
+	},
+	"/groups": {
+		label: "Groups",
+		icon: (
+			<>
+				<circle cx="6" cy="5.5" r="2.5" />
+				<path d="M1.5 13.5c0-2.500 2-4 4.500-4s4.500 1.500 4.500 4M10.500 3.300a2.500 2.500 0 010 4.400M12 9.900c1.500.5 2.500 1.800 2.500 3.600" />
+			</>
 		),
 	},
 }
@@ -195,7 +205,13 @@ function App() {
 					{me.canSignOut && <SignOut />}
 				</div>
 			</header>
-			{path === "/computer" ? <Computer bot={me.bot} /> : <Skills />}
+			{path === "/computer" ? (
+				<Computer bot={me.bot} />
+			) : path === "/groups" ? (
+				<Groups />
+			) : (
+				<Skills />
+			)}
 		</div>
 	)
 }
