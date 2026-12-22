@@ -175,7 +175,14 @@ export async function openCodeChannel(
 	const stated = await client.chat
 		.postMessage({ channel, markdown_text: task })
 		.catch(error => failed(error, "post the task there"))
-	start(client, caller, channel, stated.ts!, task)
+	// Only who it's for: where they asked is not where this happens.
+	start(
+		client,
+		{ teamId: caller.teamId, userId: caller.userId },
+		channel,
+		stated.ts!,
+		task,
+	)
 	console.log(`[code channels] ${caller.userId} opened ${channel}`)
 	return `Opened <#${channel}> and started on the task there, with what you gave in --task. Your work on it here is done: end your turn with one line that links to it.`
 }
