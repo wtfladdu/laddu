@@ -84,6 +84,7 @@ const CODE_MINUTES = 15
  * Sends them a ChatGPT sign-in link and code, privately where they are (`where`; null: their
  * DM), and keeps Codex waiting for it in their container; the outcome goes to the same place.
  * `done` runs once it ends either way (to redraw their Home tab). A newer sign-in replaces this one.
+ * `show` takes the link and code instead, for a page they're already on; nothing is sent then.
  */
 export async function signIn(
 	config: BotConfig,
@@ -91,6 +92,7 @@ export async function signIn(
 	user: TurnUser,
 	where: Where,
 	done: () => void = () => {},
+	show?: (started: { link: string; code: string }) => void,
 ): Promise<void> {
 	const id = key(user)
 	const earlier = signingIn.get(id)
@@ -125,26 +127,32 @@ export async function signIn(
 					})
 			}),
 		)
-		await sendNotice(client, user, where, {
-			icon: ":key:",
-			title: "Connect your ChatGPT account",
-			text: `${systemName()} runs on your own ChatGPT plan.${earlier ? " (New code; the earlier one no longer works.)" : ""}`,
-			steps: [
-				`Turn on *device code sign-in for Codex* in <${SECURITY_URL}|ChatGPT security settings> (once).`,
-				"Open the sign-in page and sign in to ChatGPT.",
-				"Enter this code:",
-			],
-			code: started.userCode,
-			link: { label: "Open sign-in page", url: started.verificationUrl },
-			buttons: [
-				{
-					label: "Use an API key",
-					action: "home_chatgpt",
-					value: "key",
+		if (show)
+			show({ link: started.verificationUrl, code: started.userCode })
+		else
+			await sendNotice(client, user, where, {
+				icon: ":key:",
+				title: "Connect your ChatGPT account",
+				text: `${systemName()} runs on your own ChatGPT plan.${earlier ? " (New code; the earlier one no longer works.)" : ""}`,
+				steps: [
+					`Turn on *device code sign-in for Codex* in <${SECURITY_URL}|ChatGPT security settings> (once).`,
+					"Open the sign-in page and sign in to ChatGPT.",
+					"Enter this code:",
+				],
+				code: started.userCode,
+				link: {
+					label: "Open sign-in page",
+					url: started.verificationUrl,
 				},
-			],
-			footer: `Works for ${CODE_MINUTES} minutes. Didn't ask for this? Ignore it.`,
-		})
+				buttons: [
+					{
+						label: "Use an API key",
+						action: "home_chatgpt",
+						value: "key",
+					},
+				],
+				footer: `Works for ${CODE_MINUTES} minutes. Didn't ask for this? Ignore it.`,
+			})
 		signingIn.set(id, session)
 		void (async () => {
 			const outcome = await Promise.race([
@@ -164,12 +172,13 @@ export async function signIn(
 					() => null,
 				)
 				const resumed = resumeAfterSignIn(user, "codex")
-				await sendNotice(client, user, where, {
-					icon: ":white_check_mark:",
-					title: "ChatGPT connected",
-					text: `${account?.email ? `Signed in as ${account.email}. ` : ""}${resumed ? "Picking up your request now." : "Send your message again."}`,
-				})
-			} else
+				if (!show)
+					await sendNotice(client, user, where, {
+						icon: ":white_check_mark:",
+						title: "ChatGPT connected",
+						text: `${account?.email ? `Signed in as ${account.email}. ` : ""}${resumed ? "Picking up your request now." : "Send your message again."}`,
+					})
+			} else if (!show)
 				await sendNotice(client, user, where, {
 					icon: ":warning:",
 					title: "ChatGPT isn't connected",

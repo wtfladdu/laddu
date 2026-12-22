@@ -23,7 +23,10 @@ import { startBotApi } from "./agent/bot-api"
 import { startScheduler } from "./scheduler"
 import { BunSocketModeReceiver } from "./slack/socket-mode"
 import { oauthCallback } from "./slack/user-tokens"
+import { automationsApi } from "./web/automations"
 import { keysApi } from "./web/keys"
+import { memoryApi } from "./web/memory"
+import { settingsApi } from "./web/settings"
 import { skillsApi } from "./web/skills"
 import { SlackAutomations } from "./slack/automations"
 import { SlackForms } from "./slack/forms"
@@ -101,8 +104,19 @@ if (config.desktop || slackSignIn || picturesWork()) {
 			}
 		},
 		async (request, path, person) => {
-			const deps = { config, client: app.client }
-			for (const api of [skillsApi, keysApi]) {
+			const deps = {
+				config,
+				client: app.client,
+				automations: slack.automations,
+				isAllowed: allowed,
+			}
+			for (const api of [
+				skillsApi,
+				keysApi,
+				automationsApi,
+				memoryApi,
+				settingsApi,
+			]) {
 				const answer = await api(request, path, person, deps)
 				if (answer) return answer
 			}

@@ -1,0 +1,184 @@
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
+import type { App } from "@slack/bolt"
+import * as tools from "../agent/tools"
+import { type BotConfig, paths } from "../config"
+import { SlackAutomations } from "../slack/automations"
+import { resetMembers } from "../slack/shares"
+import { automationsApi } from "./automations"
+import { memoryApi } from "./memory"
+import { settingsApi } from "./settings"
+
+const teamId = "TPAGES111"
+const sam = { teamId, userId: "USAM11111" }
+const priya = { teamId, userId: "UPRIYA111" }
+const leo = { teamId, userId: "ULEO11111" }
+const config = {
+	agent: "codex",
+	allowedUsers: "*",
+	adminUserIds: new Set(),
+} as unknown as BotConfig
+const channel = "CSALES222"
+const members = [sam.userId, priya.userId]
+const client = {
+	chat: {
+		postMessage: async () => ({ ts: "1", channel: "D1" }),
+		postEphemeral: async () => ({}),
+	},
+	conversations: {
+		members: async () => ({ members }),
+		info: async () => ({
+			channel: { id: channel, name: "sales", is_member: true },
+		}),
+		open: async () => ({ channel: { id: "D1" } }),
+	},
+	users: {
+		list: async () => ({
+			members: Object.entries({ Sam: sam, Priya: priya, Leo: leo }).map(
+				([real_name, { userId }]) => ({
+					id: userId,
+					team_id: teamId,
+					real_name,
+				}),
+			),
+		}),
+	},
+} as unknown as App["client"]
+
+let dir: string
+let automations: SlackAutomations
+const originalDir = paths.dataDir
+beforeEach(async () => {
+	dir = (await Bun.$`mktemp -d`.text()).trim()
+	paths.dataDir = dir
+	resetMembers()
+	automations = new SlackAutomations(client, "UBOT11111", {
+		file: `${dir}/automations.json`,
+		allowed: () => true,
+		task: async () => {
+			throw new Error("nothing should run")
+		},
+	})
+	await automations.manage(sam, {
+		operation: "add",
+		name: "Welcome people",
+		event: "member_joined_channel",
+		channel,
+		action: "task",
+		text: "Say hello.",
+	})
+})
+afterEach(async () => {
+	paths.dataDir = originalDir
+	await Bun.$`rm -rf ${dir}`.quiet()
+})
+
+const deps = () => ({ config, client, automations, isAllowed: () => true })
+async function call(
+	person: typeof sam,
+	path: string,
+	body?: object,
+): Promise<{ status: number; body: any }> {
+	const request = new Request(
+		`http://laddu${path}`,
+		body && { method: "POST", body: JSON.stringify(body) },
+	)
+	for (const api of [automationsApi, memoryApi, settingsApi]) {
+		const answer = await api(request, path.split("?")[0]!, person, deps())
+		if (answer) return { status: answer.status, body: await answer.json() }
+	}
+	throw new Error("no answer")
+}
+const list = async (person: typeof sam) =>
+	(await call(person, "/api/automations")).body
+
+test("someone else's change to a shared automation waits for the person it runs as", async () => {
+	const [mine] = await list(sam)
+	expect(mine).toMatchObject({
+		name: "Welcome people",
+		when: expect.stringContaining("in #sales"),
+		shared: false,
+		canEdit: true,
+	})
+	expect(await list(priya)).toEqual([])
+	// Someone outside the channel can't be given it.
+	const share = (editors: string[]) =>
+		call(sam, "/api/automations/share", { ...mine, editors })
+	expect((await share([leo.userId])).status).toBe(409)
+	expect((await share([priya.userId])).status).toBe(200)
+
+	const [theirs] = await list(priya)
+	expect(theirs).toMatchObject({ canEdit: true, runner: "Sam", mine: false })
+	await call(priya, "/api/automations/edit", {
+		...theirs,
+		text: "Say goodbye.",
+	})
+	const [waiting] = await list(sam)
+	expect(waiting).toMatchObject({
+		text: "Say hello.",
+		pending: { by: "Priya", text: "Say goodbye.", mine: true },
+	})
+	const decide = (person: typeof sam) =>
+		call(person, "/api/automations/decide", {
+			...waiting,
+			change: waiting.pending.id,
+			approved: true,
+		})
+	expect((await decide(priya)).status).toBe(403)
+	expect((await list(sam))[0].text).toBe("Say hello.")
+	expect((await decide(sam)).status).toBe(200)
+	expect((await list(sam))[0]).toMatchObject({
+		text: "Say goodbye.",
+		pending: null,
+	})
+	expect(await list(leo)).toEqual([])
+})
+
+test("taking an automation over is refused if it changed since it was shown", async () => {
+	const [mine] = await list(sam)
+	await call(sam, "/api/automations/share", { ...mine, editors: [] })
+	const [shown] = await list(priya)
+	await call(sam, "/api/automations/edit", { ...mine, text: "Do more." })
+	const taken = await call(priya, "/api/automations/takeover", shown)
+	expect(taken.status).toBeGreaterThanOrEqual(400)
+	expect((await list(sam))[0].runsAsMe).toBe(true)
+})
+
+test("a memory that changed meanwhile isn't edited or forgotten by its place in the list", async () => {
+	const entries = ["Likes tea", "Works in sales"]
+	const ran: string[][] = []
+	const tool = spyOn(tools, "runTool").mockImplementation(
+		async (_config, _person, args) => {
+			if (args[1] === "json")
+				return JSON.stringify({ user: entries, notes: [] })
+			ran.push(args.slice(1))
+			return ""
+		},
+	)
+	try {
+		const forget = (was: string) =>
+			call(sam, "/api/memory/forget", { store: "user", was })
+		expect((await forget("Works in sales")).status).toBe(200)
+		expect((await forget("Likes coffee")).status).toBe(409)
+		await call(sam, "/api/memory/save", {
+			store: "user",
+			was: "Likes tea",
+			entry: "Likes chai",
+		})
+		expect(ran).toEqual([
+			["forget", "user", "2"],
+			["set", "user", "1", "Likes chai"],
+		])
+	} finally {
+		tool.mockRestore()
+	}
+})
+
+test("unknown agents and connections are refused", async () => {
+	expect(
+		(await call(sam, "/api/settings/agent", { agent: "toString" })).status,
+	).toBe(400)
+	for (const what of ["connect", "disconnect"])
+		expect(
+			(await call(sam, `/api/settings/${what}`, { id: "nope" })).status,
+		).toBe(404)
+})

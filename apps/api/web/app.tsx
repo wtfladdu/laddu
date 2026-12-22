@@ -13,7 +13,10 @@ import { createRoot } from "react-dom/client"
 import "./app.css"
 import { Computer } from "./computer"
 import { Keys } from "./keys"
+import { Memory } from "./memory"
+import { Settings } from "./settings"
 import { Skills } from "./skills"
+import { Automations } from "./automations"
 import { Groups } from "./groups"
 import { signIn } from "./ui"
 
@@ -40,6 +43,10 @@ const PAGES = {
 			<path d="M8 2l1.7 4.3L14 8l-4.3 1.7L8 14l-1.7-4.3L2 8l4.3-1.7z" />
 		),
 	},
+	"/automations": {
+		label: "Automations",
+		icon: <path d="M9 1.5L3.5 9H8l-1 5.5L12.5 7H8z" />,
+	},
 	"/keys": {
 		label: "Keys",
 		icon: (
@@ -49,12 +56,28 @@ const PAGES = {
 			</>
 		),
 	},
+	"/memory": {
+		label: "Memory",
+		icon: (
+			<path d="M3 2.5h8.500a1.500 1.500 0 011.500 1.500v9.500H4.500A1.500 1.500 0 013 12zM6 6h4M6 8.500h4" />
+		),
+	},
 	"/groups": {
 		label: "Groups",
 		icon: (
 			<>
 				<circle cx="6" cy="5.5" r="2.5" />
 				<path d="M1.5 13.5c0-2.500 2-4 4.500-4s4.500 1.500 4.500 4M10.500 3.300a2.500 2.500 0 010 4.400M12 9.900c1.500.5 2.500 1.800 2.500 3.600" />
+			</>
+		),
+	},
+	"/settings": {
+		label: "Settings",
+		icon: (
+			<>
+				<path d="M2 5h7M13 5h1M2 11h1M7 11h7" />
+				<circle cx="11" cy="5" r="2" />
+				<circle cx="5" cy="11" r="2" />
 			</>
 		),
 	},
@@ -175,7 +198,12 @@ function App() {
 	}, [])
 	useEffect(() => void load(), [load])
 	useEffect(() => {
-		if (me) document.title = `${PAGES[path].label} · ${me.bot}`
+		if (!me) return
+		document.title = `${PAGES[path].label} · ${me.bot}`
+		// On a phone the menu scrolls sideways: keep where they are in sight.
+		document
+			.querySelector('nav [aria-current="page"]')
+			?.scrollIntoView({ block: "nearest", inline: "center" })
 	}, [me, path])
 
 	if (failed)
@@ -215,15 +243,17 @@ function App() {
 					{me.canSignOut && <SignOut />}
 				</div>
 			</header>
-			{path === "/computer" ? (
-				<Computer bot={me.bot} />
-			) : path === "/keys" ? (
-				<Keys />
-			) : path === "/groups" ? (
-				<Groups />
-			) : (
-				<Skills />
-			)}
+			{
+				{
+					"/computer": <Computer bot={me.bot} />,
+					"/skills": <Skills />,
+					"/automations": <Automations bot={me.bot} />,
+					"/keys": <Keys />,
+					"/memory": <Memory bot={me.bot} />,
+					"/groups": <Groups />,
+					"/settings": <Settings />,
+				}[path]
+			}
 		</div>
 	)
 }

@@ -40,16 +40,9 @@ import {
 	syncPerson,
 	unpublish,
 } from "../slack/shares"
-import { type Deps, failed, json, namesOf, Problem } from "./api"
+import { type Deps, failed, json, namesOf, Problem, strings } from "./api"
 import { diffLines, type Line } from "./diff"
 import type { Person } from "./sessions"
-
-const strings = (value: unknown): string[] =>
-	Array.isArray(value)
-		? value.filter(entry => typeof entry === "string")
-		: typeof value === "string"
-			? [value]
-			: []
 
 const MAX_TEXT = 200_000
 const DRAFT_MS = 10 * 60_000

@@ -108,7 +108,7 @@ async function call(
 		),
 		url.split("?")[0]!,
 		person,
-		{ config, client },
+		{ config, client, isAllowed: () => true },
 	)
 	return { status: response!.status, body: await response!.json() }
 }

@@ -2,11 +2,25 @@
 import type { App } from "@slack/bolt"
 import type { BotConfig } from "../config"
 import { object } from "../slack/api"
+import type { SlackAutomations } from "../slack/automations"
 import { people } from "../slack/messaging"
 import { ShareError } from "../slack/shares"
 import type { Person } from "./sessions"
 
-export type Deps = { config: BotConfig; client: App["client"] }
+export type Deps = {
+	config: BotConfig
+	client: App["client"]
+	/** Off when the bot has none. */
+	automations?: SlackAutomations
+	isAllowed: (userId: string) => boolean
+}
+
+export const strings = (value: unknown): string[] =>
+	Array.isArray(value)
+		? value.filter(entry => typeof entry === "string")
+		: typeof value === "string"
+			? [value]
+			: []
 
 /** Something the person can fix or should know; anything else is logged and kept vague. */
 export class Problem extends Error {
