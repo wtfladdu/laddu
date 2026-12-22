@@ -16,6 +16,9 @@ display_information:
   description: Personal assistant backed by Codex.
   background_color: "#000000"
 features:
+  # Slack Code: a channel for one coding task (src/slack/code-channels.ts).
+  code_channels:
+    enabled: true
   agent_view:
     agent_description: Personal assistant backed by Codex. Ask laddu to research, work with your apps, or complete coding tasks.
   app_home:

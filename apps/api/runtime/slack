@@ -19,10 +19,19 @@ send you this:".
   slack automate update <id> '<JSON changes>' | share|unshare|takeover <id> | backup <id> on|off
   slack automate maintainers <id> [--add U123]... [--remove U123]...
   slack form '<JSON form>'
+  slack code open "<title>" --task "<everything to do>"    a Slack channel for one coding task
+  slack code show [<checkout>] [--base main] [--pr <url>] [--pr-status open|draft|merged|closed|blocked]
+  slack code close --summary "<result>"
   slack ask '<question>' [--choice 'A' --choice 'B' ...] [--danger 'Deny'] [--multiple | --buttons | --radio] [--no-other]
   slack post "text" [--file <path>]...                    a message in this thread now, as you
   slack todo "done: First" "now: Second" "Third" [--title "Task name"]   your to-do list here
   slack ask '<JSON question>'                              a form: several fields in a popup
+
+code open makes a channel for one coding task and starts you on it there, with only what --task says:
+include the repo, the change they want and anything decided so far. Only when they ask for one, or say
+yes when you offer it for a longer task. In that channel everything the person writes is for you.
+After you change code there, run code show from the checkout: it puts the repo, branch and changes
+where they can see them. When it's finished and they agree, code close archives it.
 
 ask puts a question to the person in this thread (Standard Markdown is supported). Pass `-` as the
 question to read it from stdin (e.g. `slack ask - --choice 'Approve' --danger 'Deny' --no-other <<'EOF'`),
@@ -216,6 +225,39 @@ class AddChoice(argparse.Action):
         setattr(namespace, self.dest, items)
 
 
+def changes(checkout, base):
+    """Everything changed on this branch since it left its base, new files included, as one diff."""
+    import re
+    import subprocess
+
+    def git(*args, ok=(0,)):
+        result = subprocess.run(["git", "-C", checkout, *args], capture_output=True, text=True, errors="replace")
+        if result.returncode not in ok:
+            sys.exit(f"error: git {args[0]}: {result.stderr.strip() or 'failed'}")
+        return result.stdout
+
+    checkout = git("rev-parse", "--show-toplevel").strip()
+    base = base or git("rev-parse", "--abbrev-ref", "origin/HEAD", ok=(0, 128)).strip().removeprefix("origin/")
+    if not base or base == "HEAD":
+        base = "main"
+    known = [ref for ref in (f"origin/{base}", base) if git("rev-parse", "--verify", "--quiet", ref, ok=(0, 1)).strip()]
+    if not known:
+        sys.exit(f"error: no branch {base} here; say which one with --base.")
+    start = git("merge-base", known[0], "HEAD").strip()
+    diff = git("diff", "--no-color", "--no-ext-diff", start)
+    for path in git("ls-files", "--others", "--exclude-standard", "-z").split("\0"):
+        if path:
+            diff += git("diff", "--no-color", "--no-ext-diff", "--no-index", "--", "/dev/null", path, ok=(0, 1))
+    # Never a login someone put in the address.
+    remote = re.sub(r"//[^/@]*@", "//", git("remote", "get-url", "origin", ok=(0, 2, 128)).strip())
+    ssh = re.fullmatch(r"(?:ssh://)?git@([^:/]+)[:/](.+)", remote)
+    url = (f"https://{ssh[1]}/{ssh[2]}" if ssh else remote).removesuffix(".git")
+    if not url.startswith("https://"):
+        url = ""
+    return {"diff": diff, "base": base, "branch": git("rev-parse", "--abbrev-ref", "HEAD").strip(),
+            "repo": "/".join(url.split("/")[-2:]) if url else os.path.basename(checkout), "repoUrl": url}
+
+
 def main():
     parser = argparse.ArgumentParser(prog="slack", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -279,6 +321,16 @@ def main():
     layout.add_argument("--buttons", action="store_true", help="choices as one-click buttons")
     layout.add_argument("--radio", action="store_true", help="choices as radio buttons instead of one-click buttons")
     question.add_argument("--no-other", action="store_true", help="no typed answer besides the choices")
+    code = commands.add_parser("code").add_subparsers(dest="operation", required=True)
+    code_open = code.add_parser("open")
+    code_open.add_argument("title")
+    code_open.add_argument("--task", required=True)
+    code_show = code.add_parser("show")
+    code_show.add_argument("checkout", nargs="?", default=".")
+    code_show.add_argument("--base", default="")
+    code_show.add_argument("--pr", default="")
+    code_show.add_argument("--pr-status", default="")
+    code.add_parser("close").add_argument("--summary", required=True)
     automate = commands.add_parser("automate")
     automation_commands = automate.add_subparsers(dest="operation", required=True)
     welcome = automation_commands.add_parser("welcome")
@@ -356,6 +408,14 @@ def main():
             elif args.radio:
                 body["buttons"] = False
             ask(body)
+    elif args.command == "code":
+        if args.operation == "open":
+            body = {"title": args.title, "task": args.task}
+        elif args.operation == "show":
+            body = {**changes(args.checkout, args.base), "prUrl": args.pr, "prStatus": args.pr_status}
+        else:
+            body = {"summary": args.summary}
+        call("/slack/code", {**body, "operation": args.operation})
     elif args.command == "automate":
         if args.operation == "welcome":
             body = {"operation": "add", "event": "member_joined_channel", "channel": args.channel, "action": "message", "text": args.text}

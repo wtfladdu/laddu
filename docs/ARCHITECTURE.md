@@ -603,6 +603,21 @@ STOP withdraws open requests; they are persisted in `.data/pending-approvals.jso
   answers in that message's thread.
 - If laddu can't post where it was asked (not in the channel), it DMs the person instead.
 
+### Code channels
+
+Slack Code gives one coding task its own channel (`src/slack/code-channels.ts`), with the repo, branch
+and pull request in a bar and the changes in its Code tab. laddu opens one when its person asks
+(`slack code open`), and starts there with the task as its first message; `slack code show` updates the
+bar and the diff, and `slack code close` archives it with a summary.
+
+The channel is one conversation without threads, while everything else in laddu works in threads. So
+it goes by a stand-in thread ID (`WHOLE_CHANNEL`), and every Slack client translates calls that use it:
+no `thread_ts`, and the channel's history instead of a thread's replies. New code that posts or reads
+in "the thread" works there without knowing about it.
+
+It belongs to the person whose laddu opened it, as the checkout is in their container. What they write
+there needs no mention; anyone else who tags laddu gets their own, in a thread.
+
 ## Scheduled tasks
 
 Codex creates them with the `schedule` command (`--at` once, or `--cron`, minimum interval one

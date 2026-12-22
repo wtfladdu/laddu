@@ -51,6 +51,11 @@ import {
 } from "./context"
 import { downloadAttachments, uploadFiles } from "./attachments"
 import { userToken } from "./user-tokens"
+import {
+	isTheirCodeChannel,
+	onCodeChannel,
+	WHOLE_CHANNEL,
+} from "./code-channels"
 import { keyMask, maskReply } from "./key-mask"
 import {
 	closeInterrupted,
@@ -1278,28 +1283,26 @@ export function registerHandlers(
 	// else's, and a click that stopped nothing tells the clicker whose work it is.
 	app.event("agent_session_stopped", async ({ event, client }) => {
 		if (!isAllowed(event.user)) return
-		const stopped = agentSessions.stop(
-			event.channel,
-			event.thread_ts,
-			event.user,
-		)
-		const key = sessionKey(event.channel, event.thread_ts, event.user)
+		// Without one, it was the Stop of a code channel.
+		const threadTs = event.thread_ts ?? WHOLE_CHANNEL
+		const stopped = agentSessions.stop(event.channel, threadTs, event.user)
+		const key = sessionKey(event.channel, threadTs, event.user)
 		const cancelled = [
 			cancelSignInContinuations(key),
 			cancelEngineRetry(key),
 		].some(Boolean)
 		console.log(
-			`[agent session] Stop from ${event.user} in ${event.channel}:${event.thread_ts}: stopped ${stopped}`,
+			`[agent session] Stop from ${event.user} in ${event.channel}:${threadTs}: stopped ${stopped}`,
 		)
-		await agentSessions.resume(event.channel, event.thread_ts)
+		await agentSessions.resume(event.channel, threadTs)
 		if (stopped || cancelled) return
-		const askers = agentSessions.askers(event.channel, event.thread_ts)
+		const askers = agentSessions.askers(event.channel, threadTs)
 		if (!askers.length) return
 		await client.chat
 			.postEphemeral({
 				channel: event.channel,
 				user: event.user,
-				thread_ts: event.thread_ts,
+				thread_ts: threadTs,
 				text: `Only ${askers.map(id => `<@${id}>`).join(" or ")} can stop this. ${systemName()} keeps working.`,
 			})
 			.catch(() => {})
@@ -1343,13 +1346,32 @@ export function registerHandlers(
 		isAllowed,
 	})
 
+	/** The conversation a message in a code channel of theirs belongs to; undefined anywhere else. */
+	const wholeChannel = (channel: string, teamId: string, userId: string) =>
+		isTheirCodeChannel(channel, { teamId, userId })
+			? WHOLE_CHANNEL
+			: undefined
+	onCodeChannel((client, person, channel, ts, request) => {
+		void handle(client, config, botUserId, {
+			channel,
+			ts,
+			threadTs: WHOLE_CHANNEL,
+			isDm: false,
+			...person,
+			via: "command",
+			request,
+		})
+	})
+
 	// @mentions in channels (and in threads inside channels).
 	app.event("app_mention", async ({ event, client, context }) => {
 		if (!isAllowed(event.user)) return
 		void handle(client, config, botUserId, {
 			channel: event.channel,
 			ts: event.ts,
-			threadTs: event.thread_ts,
+			threadTs:
+				event.thread_ts ??
+				wholeChannel(event.channel, context.teamId!, event.user),
 			isDm: false,
 			teamId: context.teamId!,
 			userId: event.user,
@@ -1378,8 +1400,24 @@ export function registerHandlers(
 		const tagged = text.includes(`<@${botUserId}>`)
 		const groupMention = message.channel_type === "mpim" && tagged
 		if (message.channel_type !== "im" && !groupMention) {
-			// Tagged ones come as app_mention; top-level messages aren't laddu's business.
-			if (tagged || !threadTs || threadTs === message.ts) return
+			// Tagged ones come as app_mention.
+			if (tagged) return
+			// In a code channel of theirs, everything they say is for it.
+			const whole =
+				!threadTs &&
+				wholeChannel(message.channel, context.teamId!, message.user)
+			if (whole)
+				return void handle(client, config, botUserId, {
+					channel: message.channel,
+					ts: message.ts,
+					threadTs: whole,
+					isDm: false,
+					teamId: context.teamId!,
+					userId: message.user,
+					text,
+				})
+			// Other top-level messages aren't laddu's business.
+			if (!threadTs || threadTs === message.ts) return
 			const thread = await threadFor(
 				client,
 				message.channel,

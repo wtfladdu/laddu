@@ -17,6 +17,7 @@ import {
 	scheduledRunner,
 } from "./slack/handlers"
 import { startShareReconciliation } from "./slack/shares"
+import { loadCodeChannels, translateCodeChannels } from "./slack/code-channels"
 import { loadKeys } from "./slack/keys"
 import { loadQuestions } from "./slack/questions"
 import { startBotApi } from "./agent/bot-api"
@@ -42,6 +43,7 @@ if (config.reasoningEffort === "low")
 // Per-user containers from one runtime image.
 const runtime = `docker (${await prepareDocker(config)})`
 // Socket Mode: Slack connects over a websocket, so no public URL is needed.
+translateCodeChannels()
 const app = new App({
 	token: config.slackBotToken,
 	receiver: new BunSocketModeReceiver(config.slackAppToken),
@@ -132,7 +134,12 @@ if (config.interactionForwarding)
 startShareReconciliation(app.client)
 // A previous bot process may have left Codex runs going in containers (they hold thread locks).
 await stopOrphanedRuns(auth.team_id!)
-await Promise.all([loadKeys(), loadQuestions(), loadApprovals()])
+await Promise.all([
+	loadKeys(),
+	loadQuestions(),
+	loadApprovals(),
+	loadCodeChannels(),
+])
 
 await app.start()
 // Turns the previous process was in the middle of: close their replies and answer again.
