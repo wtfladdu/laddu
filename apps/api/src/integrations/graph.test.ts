@@ -306,3 +306,31 @@ describe("graph.request retries", () => {
 		expect(authHeaders).toEqual(["Bearer token-1", "Bearer token-2"])
 	})
 })
+
+test("a read never carries a body, which would be refused before it's sent", async () => {
+	mockToken()
+	const bodies: unknown[] = []
+	mockFetch((url, init) => {
+		// As the real one does.
+		new Request(url, init)
+		bodies.push(init?.body)
+		return Response.json({ ok: true })
+	})
+	// What `ms get` sends.
+	for (const [method, body] of [
+		["GET", null],
+		["GET", {}],
+		[undefined, undefined],
+		["DELETE", null],
+	] as const)
+		expect(
+			(
+				await graph.request(settings, person, {
+					method,
+					path: "me",
+					body,
+				})
+			).status,
+		).toBe(200)
+	expect(bodies).toEqual([undefined, undefined, undefined, undefined])
+})
