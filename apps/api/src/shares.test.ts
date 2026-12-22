@@ -132,13 +132,13 @@ test("a skill auto-synced before updates were a choice stays at the version they
 	)
 })
 
-test("accepting auto-sync for a key makes later keys from that source arrive on their own", () => {
+test("a key is there once shared, follows its owner, and stays away once removed", () => {
 	const store = emptyStore()
-	const key = (name: string, hash = "h1") =>
+	const key = (hash = "h1") =>
 		publish(store, {
 			teamId: team,
 			kind: "key",
-			name,
+			name: "ONE",
 			scope: channel,
 			qualifier: "sales",
 			publisher: kamal.userId,
@@ -146,10 +146,20 @@ test("accepting auto-sync for a key makes later keys from that source arrive on 
 			note: "",
 			files: [],
 		}).item
-	choose(store, ashima, key("ONE"), "auto")
-	expect(react(store, ashima, key("TWO"))).toBe("added")
-	expect(react(store, ashima, key("ONE", "h2"))).toBe("updated")
-	expect(react(store, ashima, key("ONE", "h2"))).toBe("none")
+	const version = () => activeFor(store, ashima, everyoneIn)[0]?.version
+	expect(react(store, ashima, key())).toBe("added")
+	expect(version()).toBe(1)
+	expect(react(store, ashima, key("h2"))).toBe("updated")
+	expect(react(store, ashima, key("h2"))).toBe("none")
+	// One pinned before keys followed their owner does now.
+	store.people[`${team}-${ashima.userId}`]!.subs[store.items[0]!.id] = {
+		mode: "pinned",
+		version: 1,
+	}
+	expect(version()).toBe(2)
+	choose(store, ashima, store.items[0]!, "off")
+	expect(react(store, ashima, key("h3"))).toBe("none")
+	expect(version()).toBeUndefined()
 })
 
 test("pinned stays on its version and asks again about updates; declined hears nothing", () => {

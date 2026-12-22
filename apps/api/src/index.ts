@@ -23,6 +23,7 @@ import { startBotApi } from "./agent/bot-api"
 import { startScheduler } from "./scheduler"
 import { BunSocketModeReceiver } from "./slack/socket-mode"
 import { oauthCallback } from "./slack/user-tokens"
+import { keysApi } from "./web/keys"
 import { skillsApi } from "./web/skills"
 import { SlackAutomations } from "./slack/automations"
 import { SlackForms } from "./slack/forms"
@@ -99,8 +100,14 @@ if (config.desktop || slackSignIn || picturesWork()) {
 				}
 			}
 		},
-		(request, path, person) =>
-			skillsApi(request, path, person, { config, client: app.client }),
+		async (request, path, person) => {
+			const deps = { config, client: app.client }
+			for (const api of [skillsApi, keysApi]) {
+				const answer = await api(request, path, person, deps)
+				if (answer) return answer
+			}
+			return null
+		},
 	)
 }
 if (config.desktop) startDesktopReaper(config)

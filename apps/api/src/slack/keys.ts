@@ -59,6 +59,12 @@ const escape = (text: string) =>
 	text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
 const plain = (text: string) => ({ type: "plain_text" as const, text })
 
+/** Set by shares.ts: people they share the key with get its new value. */
+let keySaved: (person: Person, name: string) => Promise<void> = async () => {}
+export const onKeySaved = (hook: typeof keySaved) => {
+	keySaved = hook
+}
+
 /** Saves a key in their container; the value goes on stdin, never on a command line. */
 export async function saveKey(
 	config: BotConfig,
@@ -73,6 +79,7 @@ export async function saveKey(
 		["connections", "key", "save", name, "--note", note],
 		value,
 	)
+	await keySaved(person, name)
 }
 
 /** The form for a key: the name and note are fixed when laddu asked for this one. */
