@@ -426,7 +426,7 @@ export async function agentSection(
 		),
 		// Slack trims a trailing line break; the zero-width space keeps an empty line under it.
 		hint(
-			`${AGENTS[agent].plan}${agent === "opencode" ? ". No sign-in; they may keep what they're sent" : ""}.\n\u200b`,
+			`${AGENTS[agent].plan}${agent === "opencode" ? ", or free models without one, which may keep what they're sent" : ""}.\n\u200b`,
 		),
 	]
 	if (

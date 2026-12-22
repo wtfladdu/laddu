@@ -1840,6 +1840,7 @@ export function scheduledRunner(
 				failure.kind === "free_limit" ||
 				failure.kind === "auth" ||
 				failure.kind === "claude_auth" ||
+				failure.kind === "opencode_auth" ||
 				failure.kind === "agy_auth"
 			if (pauseable) {
 				const pauseAgent = agentName ?? config.agent

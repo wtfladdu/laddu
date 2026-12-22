@@ -1,8 +1,8 @@
 /**
  * The agents laddu can run a turn on, one per person (picked on the Home tab, see preferences.ts):
  * Codex on their own ChatGPT plan (native app-server), Claude Code on their own Claude plan
- * (headless `claude`), Antigravity on their own Google account (over ACP), or OpenCode's free
- * models (over ACP).
+ * (headless `claude`), Antigravity on their own Google account (over ACP), or OpenCode on their own
+ * account or its free models (over ACP).
  * Everything for a person runs on their pick, background memory reviews included.
  */
 import { listAgyModels, runAgyTurn } from "./agy"
@@ -50,8 +50,8 @@ export const AGENTS: Record<
 	},
 	opencode: {
 		name: "OpenCode",
-		plan: "Free models",
-		listModels: () => listOpenCodeModels(),
+		plan: "Your OpenCode plan",
+		listModels: listOpenCodeModels,
 		runTurn: runOpenCodeTurn,
 	},
 }

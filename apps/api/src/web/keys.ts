@@ -3,6 +3,7 @@
  * A value is sent only when they ask to see it, to them alone, and is never logged.
  */
 import { keyPath, personDir } from "../agent/shared"
+import { forgetOpenCode, OPENCODE_KEY } from "../agent/opencode"
 import { runTool } from "../agent/tools"
 import {
 	activeFor,
@@ -204,6 +205,7 @@ export const keysApi = answering("keys", {
 				"remove",
 				name,
 			])
+			if (name === OPENCODE_KEY) forgetOpenCode(person)
 		},
 		async choose(deps, person, input) {
 			const { store, item } = await sharedKey(

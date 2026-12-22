@@ -95,7 +95,7 @@ type Connection = {
 	name: string
 	about: string
 	connected: string | null
-	how: "code" | "paste" | "dm"
+	how: "code" | "paste" | "key" | "dm"
 	key: boolean
 }
 type Tools = {
@@ -286,6 +286,16 @@ function AgentSettings({
 }) {
 	const { data, error, load, show } = useData<Agent>("/api/settings/agent")
 	const [picking, setPicking] = useState<string | null>(null)
+	// Connecting or disconnecting an account changes which models there are.
+	const accounts = connected
+		?.map(one => `${one.id}:${one.connected ?? ""}`)
+		.join()
+	const before = useRef(accounts)
+	useEffect(() => {
+		if (before.current !== undefined && before.current !== accounts)
+			void load()
+		before.current = accounts
+	}, [accounts, load])
 	const fast = useId()
 	const attribution = useId()
 	/** Shows it at once; the bot's answer follows quietly. */
@@ -312,7 +322,11 @@ function AgentSettings({
 		await load()
 	}
 	const missing = connected?.find(
-		entry => entry.id === (picking ?? data?.agent) && !entry.connected,
+		entry =>
+			// OpenCode works without an account, on its free models.
+			entry.id !== "opencode" &&
+			entry.id === (picking ?? data?.agent) &&
+			!entry.connected,
 	)
 	const current = picking ?? data?.agent
 	return (
@@ -711,6 +725,7 @@ function Connect({
 	} | null>(null)
 	const start = useTask()
 	const paste = useTask()
+	const pastes = one.how === "paste" || one.how === "key"
 	const begin = () =>
 		start.run(async () =>
 			setStarted(
@@ -732,7 +747,7 @@ function Connect({
 	}, [connected, one.how])
 	const link = started?.link && (
 		<Button
-			variant={one.how === "paste" ? "outline" : "default"}
+			variant={pastes ? "outline" : "default"}
 			size="sm"
 			className="mt-2"
 			nativeButton={false}
@@ -800,16 +815,21 @@ function Connect({
 						</Step>
 					</ol>
 				)}
-				{started?.link && one.how === "paste" && (
+				{started?.link && pastes && (
 					<form
 						id="paste"
 						onSubmit={event => {
 							event.preventDefault()
 							void paste.run(async () => {
-								await ask("/api/settings/paste", {
-									id: one.id,
-									code,
-								})
+								await (one.how === "key"
+									? ask("/api/settings/key", {
+											id: one.id,
+											value: code,
+										})
+									: ask("/api/settings/paste", {
+											id: one.id,
+											code,
+										}))
 								await onDone()
 								setOpen(false)
 							})
@@ -817,7 +837,11 @@ function Connect({
 					>
 						<ol className="grid gap-4">
 							<Step n={1}>
-								<p>Sign in on its page.</p>
+								<p>
+									{one.how === "key"
+										? "Sign in on its page and create a key."
+										: "Sign in on its page."}
+								</p>
 								{link}
 							</Step>
 							<Step n={2}>
@@ -825,10 +849,15 @@ function Connect({
 									htmlFor="connect-code"
 									className="leading-5 font-normal"
 								>
-									Paste the code it gives you:
+									{one.how === "key"
+										? "Paste the key:"
+										: "Paste the code it gives you:"}
 								</Label>
 								<Input
 									id="connect-code"
+									type={
+										one.how === "key" ? "password" : "text"
+									}
 									className="mt-2 font-mono"
 									autoComplete="off"
 									spellCheck={false}
@@ -855,7 +884,7 @@ function Connect({
 					<DialogClose render={<Button variant="outline" />}>
 						{one.how === "dm" ? "Done" : "Cancel"}
 					</DialogClose>
-					{one.how === "paste" && (
+					{pastes && (
 						<Button
 							type="submit"
 							form="paste"

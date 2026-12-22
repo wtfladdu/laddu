@@ -16,6 +16,7 @@ const SPELLED: Record<string, string> = {
 	LINKEDIN: "LinkedIn",
 	NPM: "npm",
 	OPENAI: "OpenAI",
+	OPENCODE: "OpenCode",
 	OPENROUTER: "OpenRouter",
 	PAYPAL: "PayPal",
 	POSTHOG: "PostHog",
