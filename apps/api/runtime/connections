@@ -27,7 +27,7 @@ per share; `connections key list` shows each one's path). Their own key is never
 shared one only in the channel it was shared into, theirs everywhere else; with several shared
 ones and no clear winner, use `share choose-key NAME` to ask privately and remember the choice here.
 
-For the bot (not for you to use): connections json, connections key save NAME [--note "…"] (the
+For the bot (not for you to use): connections json, connections key save NAME [--note "…"] [--site DOMAIN] (the
 value on stdin), connections key export NAME, connections key values, connections sync, connections agy-run.
 """
 import argparse
@@ -270,7 +270,8 @@ def describe_mcp(server):
 
 def listing(state):
     return {
-        "keys": [{"name": name, "note": info.get("note", ""), "added": info.get("added", "")}
+        "keys": [{"name": name, "note": info.get("note", ""), "added": info.get("added", ""),
+                  "site": info.get("site", "")}
                  for name, info in sorted(state["keys"].items())],
         "mcp": [{"name": name, "target": describe_mcp(server)[0], "keys": describe_mcp(server)[1],
                  "note": server.get("note", ""), "added": server.get("added", "")}
@@ -363,9 +364,11 @@ def main():
     request = key.add_parser("request")
     request.add_argument("name")
     request.add_argument("note")
+    request.add_argument("--site", default="")
     key_save = key.add_parser("save")
     key_save.add_argument("name")
     key_save.add_argument("--note", default="")
+    key_save.add_argument("--site", default="")
     key.add_parser("remove").add_argument("name")
     key.add_parser("export").add_argument("name")
     key.add_parser("list")
@@ -406,7 +409,7 @@ def main():
                 sys.exit(f"error: no key called {args.name}.")
             return sys.stdout.write(value)
         if args.action == "request":
-            return bot("POST", "/keys/request", {"name": args.name, "note": args.note})
+            return bot("POST", "/keys/request", {"name": args.name, "note": args.note, "site": args.site})
         if args.action == "save":
             value = sys.stdin.read().strip()
             if not value:
@@ -418,7 +421,9 @@ def main():
             path = KEYS / args.name
             path.touch(mode=0o600)
             path.write_text(value)
-            state["keys"][args.name] = {"note": args.note.strip()[:200], "added": now()}
+            # The service's website, for its logo; a new value for the same key keeps it.
+            site = args.site.strip()[:200] or state["keys"].get(args.name, {}).get("site", "")
+            state["keys"][args.name] = {"note": args.note.strip()[:200], "added": now(), **({"site": site} if site else {})}
             save(state)
             return print(f"Saved {args.name}.")
         if args.name not in state["keys"]:

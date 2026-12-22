@@ -2,10 +2,51 @@
  * Skills: what others offer, what the person has, and what they share. A shared skill runs with
  * their own access, so its files are shown before it's added, and changes before it's updated.
  */
-import { type FormEvent, type ReactNode, useState } from "react"
+import {
+	ArrowLeftIcon,
+	CircleAlertIcon,
+	CircleArrowUpIcon,
+	CopyPlusIcon,
+	FileCode2Icon,
+	FileTextIcon,
+	PencilIcon,
+	PlusIcon,
+	SparklesIcon,
+	Trash2Icon,
+	UserMinusIcon,
+	UserPlusIcon,
+	UsersIcon,
+} from "lucide-react"
+import { type ReactNode, useEffect, useState } from "react"
+import { ask, attempt, count, forget, go, useData, useTask } from "./lib"
+import { MarkdownEditor } from "./markdown-editor"
+import {
+	Busy,
+	Confirm,
+	Empty,
+	Initials,
+	LoadFailed,
+	Mark,
+	More,
+	NoMatch,
+	Page,
+	Panel,
+	Problem,
+	Search,
+	Section,
+	SkeletonRows,
+	Tag,
+	toneOf,
+} from "./parts"
+import { Segmented } from "./segmented"
 import { Share } from "./share"
-import { ask, count, Dialog, Failed, useData, useTask } from "./ui"
+import { Button } from "./ui/button"
+import { Checkbox } from "./ui/checkbox"
+import { DropdownMenuItem, DropdownMenuSeparator } from "./ui/dropdown-menu"
+import { Label } from "./ui/label"
+import { Skeleton } from "./ui/skeleton"
 
+type Own = { name: string; description: string; linked: boolean }
 type Shared = {
 	id: string
 	name: string
@@ -28,90 +69,97 @@ type Sharing = {
 	version: number
 	using: number
 }
-type Overview = {
-	own: { name: string; description: string; linked: boolean }[]
-	shared: Shared[]
-	sharing: Sharing[]
-}
+type Overview = { own: Own[]; shared: Shared[]; sharing: Sharing[] }
 type Open =
 	| { is: "look"; skill: Shared }
-	| { is: "edit"; name: string | null }
 	| { is: "share"; name: string }
 	| { is: "remove"; name: string }
 	| { is: "drop"; skill: Shared }
 	| { is: "stop"; share: Sharing }
 
-function Item({
-	name,
-	badge,
-	children,
-	actions,
-}: {
-	name: string
-	badge?: string | false
-	children: ReactNode
-	actions: ReactNode
-}) {
-	return (
-		<li>
-			<div>
-				<strong>{name}</strong>
-				{badge && <span className="badge">{badge}</span>}
-				<p>{children}</p>
-			</div>
-			<div className="row-actions">{actions}</div>
-		</li>
-	)
+/** Skills' names start with a letter or digit, so this can't be one. */
+const NEW = "/skills/-new"
+
+/** Skills are named like files; people read "Weekly report", not weekly-report. */
+const titled = (name: string) => {
+	const words = name.replace(/[-_]+/g, " ").trim()
+	return words.charAt(0).toUpperCase() + words.slice(1)
 }
 
-/** A skill's files: what's in them, or what an update changes. */
-function Files({ files }: { files: ShownFile[] }) {
-	return (
-		<div className="files">
-			{files.map(file => (
-				<section key={file.path}>
-					<h3>
-						{file.path}
-						{file.script && <span className="badge">Script</span>}
-						{file.is !== "same" && (
-							<span className="badge">
-								{file.is[0]!.toUpperCase() + file.is.slice(1)}
-							</span>
-						)}
-					</h3>
-					{file.lines ? (
-						<pre tabIndex={0}>
-							{file.lines.map((line, index) => (
-								<span key={index} className={line.is}>
-									{line.is === "added"
-										? "+ "
-										: line.is === "removed"
-											? "- "
-											: "  "}
-									{line.text}
-									{"\n"}
-								</span>
-							))}
-						</pre>
-					) : (
-						<p>This file can’t be shown here.</p>
-					)}
-				</section>
-			))}
-		</div>
-	)
-}
 type ShownFile = {
 	path: string
 	is: "same" | "added" | "changed" | "removed"
 	script: boolean
 	lines: { is: "same" | "added" | "removed"; text: string }[] | null
 }
+const LINE = {
+	same: "",
+	added: "bg-success/10 text-success",
+	removed: "bg-destructive/10 text-destructive",
+}
+
+/** A skill's files: what's in them, or what an update changes. */
+function Files({ files }: { files: ShownFile[] }) {
+	return (
+		<div className="grid min-w-0 gap-4">
+			{files.map(file => (
+				<section
+					key={file.path}
+					className="bg-card min-w-0 overflow-hidden rounded-lg border"
+				>
+					<h3 className="[&_svg]:text-muted-foreground flex items-center gap-2 border-b px-3 py-2 text-[13px] font-medium [&_svg]:size-4">
+						{file.script ? <FileCode2Icon /> : <FileTextIcon />}
+						<span className="truncate">{file.path}</span>
+						{file.script && <Tag tone="amber">Runs code</Tag>}
+						{file.is !== "same" && <Tag>{titled(file.is)}</Tag>}
+					</h3>
+					{file.lines ? (
+						<pre
+							tabIndex={0}
+							className="max-h-96 overflow-auto py-2 font-mono text-xs leading-5 focus-visible:shadow-[inset_0_0_0_2px_var(--ring)]"
+						>
+							{file.lines.map((line, index) => (
+								<span
+									key={index}
+									className={`block min-w-fit px-3 whitespace-pre-wrap ${LINE[line.is]}`}
+								>
+									{line.is === "added"
+										? "+ "
+										: line.is === "removed"
+											? "- "
+											: ""}
+									{line.text || " "}
+								</span>
+							))}
+						</pre>
+					) : (
+						<p className="text-muted-foreground px-3 py-3 text-[13px]">
+							This file can’t be shown here.
+						</p>
+					)}
+				</section>
+			))}
+		</div>
+	)
+}
+
+const Waiting = () => (
+	<div role="status" aria-label="Loading" className="grid gap-3">
+		<Skeleton className="h-4 w-2/3" />
+		<Skeleton className="h-4 w-1/2" />
+		<Skeleton className="mt-3 h-64 w-full rounded-lg" />
+	</div>
+)
 
 type Done = { onClose: () => void; onDone: () => Promise<void> }
 
 /** Adding, updating, or just reading a shared skill. */
-function Look({ skill, onClose, onDone }: { skill: Shared } & Done) {
+function Look({
+	skill,
+	onClose,
+	onDone,
+	onDrop,
+}: { skill: Shared; onDrop: () => void } & Done) {
 	const { data, error, load } = useData<{
 		version: number
 		files: ShownFile[]
@@ -132,499 +180,785 @@ function Look({ skill, onClose, onDone }: { skill: Shared } & Done) {
 			onClose()
 		})
 	return (
-		<Dialog
-			wide
-			title={update ? `Update ${skill.name}` : skill.name}
+		<Panel
+			title={titled(skill.name)}
 			about={
-				update
-					? `What ${skill.from} changed. It runs with your access.`
-					: `From ${skill.from}. It runs with your access.`
+				<span className="flex items-center gap-2">
+					<Initials name={skill.from} />
+					From {skill.from}
+					{skill.where && ` in ${skill.where}`}. It runs with your
+					access.
+				</span>
 			}
 			onClose={onClose}
+			footer={
+				<>
+					<span className="mr-auto">
+						<Problem>{task.error}</Problem>
+					</span>
+					{has && (
+						<Button
+							variant="destructive"
+							disabled={task.busy}
+							onClick={onDrop}
+						>
+							<Trash2Icon /> Remove
+						</Button>
+					)}
+					{has && !update && (
+						<Button
+							variant="outline"
+							disabled={task.busy || !data}
+							onClick={() =>
+								act("/api/skills/copy", { id: skill.id })
+							}
+						>
+							{task.busy ? <Busy on /> : <CopyPlusIcon />} Make my
+							own copy
+						</Button>
+					)}
+					{(!has || update) && (
+						<Button
+							disabled={task.busy || !data}
+							onClick={() =>
+								act("/api/skills/add", {
+									id: skill.id,
+									version: data!.version,
+								})
+							}
+						>
+							{task.busy ? (
+								<Busy on />
+							) : update ? (
+								<CircleArrowUpIcon />
+							) : (
+								<PlusIcon />
+							)}
+							{update ? "Update" : "Add skill"}
+						</Button>
+					)}
+				</>
+			}
 		>
-			{data ? <Files files={data.files} /> : !error && <p>Loading…</p>}
-			<Failed>{task.error || error}</Failed>
-			<div className="actions">
-				<button type="button" className="button" onClick={onClose}>
-					{has && !update ? "Close" : "Not now"}
-				</button>
-				{has && !update && (
-					<button
-						type="button"
-						className="button"
-						disabled={task.busy || !data}
-						onClick={() =>
-							act("/api/skills/copy", { id: skill.id })
-						}
-					>
-						Make my own copy
-					</button>
+			<div className="grid min-w-0 gap-5">
+				<p className="text-pretty">{skill.note || skill.description}</p>
+				{update && (
+					<p className="text-muted-foreground text-[13px]">
+						What {skill.from} changed since you added it:
+					</p>
 				)}
-				{(!has || update) && (
-					<button
-						type="button"
-						className="button primary"
-						disabled={task.busy || !data}
-						onClick={() =>
-							act("/api/skills/add", {
-								id: skill.id,
-								version: data!.version,
-							})
-						}
-					>
-						{update ? "Update" : "Add"}
-					</button>
+				{error ? (
+					<LoadFailed retry={load}>{error}</LoadFailed>
+				) : data ? (
+					<Files files={data.files} />
+				) : (
+					<Waiting />
 				)}
 			</div>
-		</Dialog>
+		</Panel>
 	)
 }
 
-function Edit({ name, onClose, onDone }: { name: string | null } & Done) {
-	const { data, error } = useData<{
-		text?: string
+type Draft = { title: string; description: string; steps: string }
+/** Unsaved changes by skill, so looking at another page doesn't lose them. */
+const drafts = new Map<string, Draft>()
+const BLANK: Draft = { title: "", description: "", steps: "" }
+
+/** A page for one skill: its name, when it's used, and its steps, all changed in place. */
+function Editor({
+	name,
+	skill,
+	sharing,
+	onDone,
+	open,
+}: {
+	/** Null for a new one. */
+	name: string | null
+	skill?: Own
+	sharing: Sharing[]
+	onDone: () => Promise<void>
+	open: (open: Open) => void
+}) {
+	const path = `/api/skills/own?name=${name}`
+	const { data, error, load } = useData<{
+		text: string
 		description: string
 		steps: string
-	}>(name ? `/api/skills/own?name=${name}` : "/api/skills")
+	}>(name ? path : "/api/skills", { fresh: !!name })
+	const id = name ?? ""
+	const [draft, setDraft] = useState<Draft | null>(
+		() => drafts.get(id) ?? (name ? null : BLANK),
+	)
 	const task = useTask()
-	const save = (event: FormEvent<HTMLFormElement>) => {
-		event.preventDefault()
-		const form = new FormData(event.currentTarget)
+	const locked = !!skill?.linked
+	const saved: Draft | null = !name
+		? BLANK
+		: data && {
+				title: titled(name),
+				description: data.description,
+				steps: data.steps,
+			}
+	const now = draft ?? saved
+	const dirty =
+		!!draft &&
+		!!saved &&
+		(draft.title !== saved.title ||
+			draft.description !== saved.description ||
+			draft.steps !== saved.steps)
+	const ready = !!(
+		now?.title.trim() &&
+		now.description.trim() &&
+		now.steps.trim()
+	)
+	const change = (part: Partial<Draft>) => {
+		const next = { ...now!, ...part }
+		setDraft(next)
+		drafts.set(id, next)
+	}
+	const drop = () => {
+		drafts.delete(id)
+		setDraft(name ? null : BLANK)
+	}
+	useEffect(() => {
+		if (!dirty) return
+		const stay = (event: BeforeUnloadEvent) => event.preventDefault()
+		addEventListener("beforeunload", stay)
+		return () => removeEventListener("beforeunload", stay)
+	}, [dirty])
+	const save = () => {
+		if (!dirty || !ready) return
 		void task.run(async () => {
-			await ask("/api/skills/save", {
-				name: name ?? form.get("name"),
-				description: form.get("description"),
-				steps: form.get("steps"),
-				...(name ? { before: data!.text } : {}),
+			// Only a changed title renames it: "Call log" and call-log are the same name.
+			const called =
+				name && now!.title === saved!.title ? name : now!.title.trim()
+			const answer = await ask<{ name: string }>("/api/skills/save", {
+				name: called,
+				description: now!.description,
+				steps: now!.steps,
+				...(name ? { was: name, before: data!.text } : {}),
 			})
+			drafts.delete(id)
+			forget(path)
 			await onDone()
-			onClose()
+			if (answer.name === name) {
+				await load()
+				setDraft(null)
+			} else go(`/skills/${answer.name}`, true)
 		})
 	}
 	return (
-		<Dialog wide title={name ?? "New skill"} onClose={onClose}>
-			{!data ? (
-				!error && <p>Loading…</p>
-			) : (
-				<form id="skill" onSubmit={save}>
-					{!name && (
-						<label>
-							Name
+		<>
+			<header className="bg-background/85 sticky top-0 z-30 border-b backdrop-blur">
+				<div className="mx-auto flex h-14 max-w-4xl items-center gap-2 px-4 sm:px-6">
+					<Button
+						variant="ghost"
+						size="sm"
+						className="text-muted-foreground -ml-2"
+						onClick={() => go("/skills")}
+					>
+						<ArrowLeftIcon /> Skills
+					</Button>
+					<div className="ml-auto flex items-center gap-2">
+						{dirty && name && (
+							<>
+								<Tag tone="amber">Unsaved</Tag>
+								<Button
+									variant="ghost"
+									size="sm"
+									disabled={task.busy}
+									onClick={drop}
+								>
+									Undo
+								</Button>
+							</>
+						)}
+						{name && !locked && (
+							<Button
+								variant="outline"
+								size="sm"
+								onClick={() => open({ is: "share", name })}
+							>
+								<UserPlusIcon /> Share
+							</Button>
+						)}
+						{!locked && (
+							<Button
+								size="sm"
+								disabled={!dirty || !ready || task.busy}
+								onClick={save}
+							>
+								<Busy on={task.busy} />
+								{name ? "Save" : "Create"}
+							</Button>
+						)}
+						{name && (
+							<More label={titled(name)}>
+								{sharing.map(share => (
+									<DropdownMenuItem
+										key={share.id}
+										onClick={() =>
+											open({ is: "stop", share })
+										}
+									>
+										<UserMinusIcon />
+										<span className="truncate">
+											Stop sharing with {share.to}…
+										</span>
+									</DropdownMenuItem>
+								))}
+								<DropdownMenuItem
+									variant="destructive"
+									onClick={() => open({ is: "remove", name })}
+								>
+									<Trash2Icon /> Remove…
+								</DropdownMenuItem>
+							</More>
+						)}
+					</div>
+				</div>
+			</header>
+			<main className="mx-auto grid max-w-4xl gap-5 px-4 py-6 sm:px-6">
+				{error && name && <LoadFailed retry={load}>{error}</LoadFailed>}
+				{task.error && (
+					<div
+						role="alert"
+						className="flex items-center gap-2 rounded-lg bg-red-950 px-3 py-2 text-red-200 [&_svg]:size-4 [&_svg]:shrink-0"
+					>
+						<CircleAlertIcon aria-hidden /> {task.error}
+					</div>
+				)}
+				{!now && !error && <Waiting />}
+				{now && (
+					<>
+						<div className="grid gap-2">
 							<input
-								name="name"
-								required
+								aria-label="Title"
 								maxLength={64}
-								placeholder="weekly-sales-report"
-								autoComplete="off"
+								readOnly={locked}
+								autoFocus={!name}
+								placeholder="Name this skill"
+								className="placeholder:text-muted-foreground/60 w-full bg-transparent text-2xl font-semibold tracking-tight outline-none focus-visible:shadow-none"
+								value={now.title}
+								onChange={event =>
+									change({ title: event.target.value })
+								}
 							/>
-						</label>
-					)}
-					<label>
-						When to use it
-						<textarea
-							name="description"
-							required
-							rows={2}
-							maxLength={1000}
-							defaultValue={name ? data.description : ""}
+							<textarea
+								aria-label="When it’s used"
+								maxLength={1000}
+								readOnly={locked}
+								rows={1}
+								placeholder="When should it be used? Such as: when someone asks for this week’s sales numbers."
+								className="text-muted-foreground placeholder:text-muted-foreground/60 focus:text-foreground field-sizing-content w-full resize-none bg-transparent leading-5 outline-none focus-visible:shadow-none"
+								value={now.description}
+								onChange={event =>
+									change({
+										description: event.target.value.replace(
+											/\n/g,
+											" ",
+										),
+									})
+								}
+							/>
+							{!!sharing.length && (
+								<p className="flex flex-wrap gap-1.5">
+									{sharing.map(share => (
+										<Tag
+											key={share.id}
+											tone="blue"
+											icon={<UsersIcon />}
+										>
+											{share.to} ·{" "}
+											{share.using
+												? `${count(share.using, "person", "people")} using it`
+												: "not added yet"}
+										</Tag>
+									))}
+								</p>
+							)}
+							{locked && (
+								<p className="text-muted-foreground text-[13px]">
+									This one comes from somewhere else, so it
+									can’t be changed here.
+								</p>
+							)}
+						</div>
+						<MarkdownEditor
+							ariaLabel="Steps"
+							placeholder="Write the steps, one after another."
+							readOnly={locked}
+							value={now.steps}
+							onChange={steps => change({ steps })}
+							onSave={save}
 						/>
-					</label>
-					<label>
-						Steps
-						<textarea
-							name="steps"
-							required
-							rows={14}
-							className="mono"
-							defaultValue={name ? data.steps : ""}
-						/>
-					</label>
-				</form>
-			)}
-			<Failed>{task.error || error}</Failed>
-			<div className="actions">
-				<button type="button" className="button" onClick={onClose}>
-					Cancel
-				</button>
-				<button
-					type="submit"
-					form="skill"
-					className="button primary"
-					disabled={task.busy || !data}
-				>
-					Save
-				</button>
-			</div>
-		</Dialog>
+					</>
+				)}
+			</main>
+		</>
 	)
 }
 
 function Stop({ share, onClose, onDone }: { share: Sharing } & Done) {
 	const [recall, setRecall] = useState(false)
-	const task = useTask()
 	return (
-		<Dialog
-			title={`Stop sharing ${share.name}?`}
-			about="Nobody new can add it. People who added it keep their copy, without updates."
+		<Confirm
+			title={`Stop sharing ${titled(share.name)}?`}
+			action="Stop sharing"
+			run={async () => {
+				await ask("/api/skills/stop", { id: share.id, recall })
+				await onDone()
+			}}
 			onClose={onClose}
+			extra={
+				share.using > 0 && (
+					<Label className="items-start leading-5 font-normal">
+						<Checkbox
+							className="mt-0.5"
+							checked={recall}
+							onCheckedChange={on => setRecall(on === true)}
+						/>
+						Also remove it from{" "}
+						{count(share.using, "person", "people")} who added it
+					</Label>
+				)
+			}
 		>
-			{share.using > 0 && (
-				<label className="check">
-					<input
-						type="checkbox"
-						checked={recall}
-						onChange={event => setRecall(event.target.checked)}
-					/>
-					Also remove it from {count(share.using, "person", "people")}{" "}
-					who added it
-				</label>
-			)}
-			<Failed>{task.error}</Failed>
-			<div className="actions">
-				<button type="button" className="button" onClick={onClose}>
-					Cancel
-				</button>
-				<button
-					type="button"
-					className="button danger"
-					disabled={task.busy}
-					onClick={() =>
-						task.run(async () => {
-							await ask("/api/skills/stop", {
-								id: share.id,
-								recall,
-							})
-							await onDone()
-							onClose()
-						})
-					}
-				>
-					Stop sharing
-				</button>
-			</div>
-		</Dialog>
+			Nobody new can add it. People who added it keep their copy, without
+			updates.
+		</Confirm>
 	)
 }
 
-function Confirm({
-	title,
+/** A row that opens; its own buttons sit above that. */
+function Row({
+	mark,
+	name,
+	tags,
 	about,
-	action,
-	path,
-	body,
-	onClose,
-	onDone,
+	onOpen,
+	children,
 }: {
-	title: string
+	mark: ReactNode
+	name: string
+	tags?: ReactNode
 	about: string
-	action: string
-	path: string
-	body: object
-} & Done) {
-	const task = useTask()
+	onOpen: () => void
+	children?: ReactNode
+}) {
 	return (
-		<Dialog title={title} about={about} onClose={onClose}>
-			<Failed>{task.error}</Failed>
-			<div className="actions">
-				<button type="button" className="button" onClick={onClose}>
-					Cancel
-				</button>
-				<button
-					type="button"
-					className="button danger"
-					disabled={task.busy}
-					onClick={() =>
-						task.run(async () => {
-							await ask(path, body)
-							await onDone()
-							onClose()
-						})
-					}
-				>
-					{action}
-				</button>
-			</div>
-		</Dialog>
-	)
-}
-
-export function Skills() {
-	const { data, error, load } = useData<Overview>("/api/skills")
-	const [open, setOpen] = useState<Open | null>(null)
-	const task = useTask()
-	const done = { onClose: () => setOpen(null), onDone: load }
-	const offers = data?.shared.filter(
-		skill => skill.have === null && !skill.declined,
-	)
-	const declined = data?.shared.filter(
-		skill => skill.have === null && skill.declined,
-	)
-	const added = data?.shared.filter(skill => skill.have !== null)
-	const from = (skill: Shared) =>
-		`${skill.from}${skill.where ? `, ${skill.where}` : ""}`
-	const look = (skill: Shared, label: string, primary = false) => (
-		<button
-			type="button"
-			className={primary ? "button small primary" : "button small"}
-			onClick={() => setOpen({ is: "look", skill })}
-		>
-			{label}
-		</button>
-	)
-
-	return (
-		<main className="page scroll">
-			<div className="column">
-				<div className="head">
-					<h1>Skills</h1>
-					<button
-						type="button"
-						className="button small"
-						onClick={() => setOpen({ is: "edit", name: null })}
-					>
-						New skill
-					</button>
-				</div>
-				{error && (
-					<div className="problem">
-						<Failed>{error}</Failed>
+		<li className="hover:bg-foreground/[0.03] relative flex items-center gap-3.5 p-4 transition-colors">
+			{mark}
+			<div className="min-w-0 flex-1">
+				<div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+					<h3 className="min-w-0 truncate font-medium">
 						<button
 							type="button"
-							className="button small"
-							onClick={load}
+							onClick={onOpen}
+							className="cursor-pointer text-left after:absolute after:inset-0 focus-visible:shadow-none focus-visible:after:shadow-[inset_0_0_0_2px_var(--ring)]"
 						>
-							Try again
+							{titled(name)}
 						</button>
-					</div>
-				)}
-				<Failed>{task.error}</Failed>
-				{!data && !error && <p className="muted">Loading…</p>}
-				{!!offers?.length && (
-					<>
-						<h2>Shared with you</h2>
-						<ul className="list">
-							{offers.map(skill => (
-								<Item
-									key={skill.id}
-									name={skill.name}
-									actions={
-										<>
-											<button
-												type="button"
-												className="button small"
-												disabled={task.busy}
-												onClick={() =>
-													task.run(async () => {
-														await ask(
-															"/api/skills/drop",
-															{ id: skill.id },
-														)
-														await load()
-													})
-												}
-											>
-												Decline
-											</button>
-											{look(skill, "Review", true)}
-										</>
-									}
-								>
-									{skill.note || skill.description}
-									<small>
-										{from(skill)} ·{" "}
-										{count(skill.files, "file")}
-										{skill.scripts
-											? `, ${count(skill.scripts, "script")}`
-											: ""}
-									</small>
-								</Item>
-							))}
-						</ul>
-					</>
-				)}
-				{data && (
-					<>
-						<h2>Yours</h2>
-						{data.own.length || added!.length ? (
-							<ul className="list">
-								{added!.map(skill => (
-									<Item
-										key={skill.id}
-										name={skill.name}
-										badge={
-											skill.version > skill.have! &&
-											"Update available"
-										}
-										actions={
-											<>
-												<button
-													type="button"
-													className="button small"
-													onClick={() =>
-														setOpen({
-															is: "drop",
-															skill,
-														})
-													}
-												>
-													Remove
-												</button>
-												{skill.version > skill.have!
-													? look(
-															skill,
-															"See changes",
-															true,
-														)
-													: look(skill, "View")}
-											</>
-										}
-									>
-										{skill.description}
-										<small>
-											From {from(skill)}
-											{skill.stopped &&
-												" · No longer shared, so it won’t get updates"}
-											{skill.shadowed &&
-												" · Another skill with this name is used instead"}
-										</small>
-									</Item>
-								))}
-								{data.own.map(skill => (
-									<Item
-										key={skill.name}
-										name={skill.name}
-										actions={
-											<>
-												<button
-													type="button"
-													className="button small"
-													onClick={() =>
-														setOpen({
-															is: "remove",
-															name: skill.name,
-														})
-													}
-												>
-													Remove
-												</button>
-												{!skill.linked && (
-													<>
-														<button
-															type="button"
-															className="button small"
-															onClick={() =>
-																setOpen({
-																	is: "share",
-																	name: skill.name,
-																})
-															}
-														>
-															Share
-														</button>
-														<button
-															type="button"
-															className="button small"
-															onClick={() =>
-																setOpen({
-																	is: "edit",
-																	name: skill.name,
-																})
-															}
-														>
-															Edit
-														</button>
-													</>
-												)}
-											</>
-										}
-									>
-										{skill.description}
-									</Item>
-								))}
-							</ul>
-						) : (
-							<p className="muted">
-								No skills yet. New ones also appear here as the
-								bot learns your work.
-							</p>
-						)}
-					</>
-				)}
-				{!!data?.sharing.length && (
-					<>
-						<h2>Shared by you</h2>
-						<ul className="list">
-							{data.sharing.map(share => (
-								<Item
-									key={share.id}
-									name={share.name}
-									actions={
-										<button
-											type="button"
-											className="button small"
-											onClick={() =>
-												setOpen({ is: "stop", share })
-											}
-										>
-											Stop sharing
-										</button>
-									}
-								>
-									With {share.to} · version {share.version} ·{" "}
-									{count(share.using, "person", "people")}{" "}
-									added it
-								</Item>
-							))}
-						</ul>
-					</>
-				)}
-				{!!declined?.length && (
-					<>
-						<h2>Declined or removed</h2>
-						<ul className="list">
-							{declined.map(skill => (
-								<Item
-									key={skill.id}
-									name={skill.name}
-									actions={look(skill, "Review")}
-								>
-									From {from(skill)}
-								</Item>
-							))}
-						</ul>
-					</>
-				)}
+					</h3>
+					{tags}
+				</div>
+				<p
+					className="text-muted-foreground truncate text-[13px] leading-[18px]"
+					title={about}
+				>
+					{about}
+				</p>
 			</div>
-			{open?.is === "look" && <Look skill={open.skill} {...done} />}
-			{open?.is === "edit" && <Edit name={open.name} {...done} />}
+			{children && (
+				<div className="relative z-10 flex shrink-0 items-center gap-2">
+					{children}
+				</div>
+			)}
+		</li>
+	)
+}
+
+export function Skills({ bot, name }: { bot: string; name: string }) {
+	const { data, error, load } = useData<Overview>("/api/skills")
+	const [open, setOpen] = useState<Open | null>(null)
+	const [which, setWhich] = useState<"own" | "others">("own")
+	const [query, setQuery] = useState("")
+	const task = useTask()
+	const done = { onClose: () => setOpen(null), onDone: load }
+	const fits = (skill: { name: string; description: string }) =>
+		`${skill.name} ${titled(skill.name)} ${skill.description}`
+			.toLowerCase()
+			.includes(query.trim().toLowerCase())
+	const shared = data?.shared ?? []
+	const offers = shared.filter(
+		skill => skill.have === null && !skill.declined,
+	)
+	const others = shared.filter(skill => skill.have !== null || skill.declined)
+	const own = data?.own ?? []
+	const tab = others.length ? which : "own"
+	const list = (tab === "own" ? own : others).filter(fits)
+	const total = tab === "own" ? own.length : others.length
+	const add = (
+		<Button size="sm" onClick={() => go(NEW)}>
+			<PlusIcon /> New skill
+		</Button>
+	)
+	const from = (skill: Shared) =>
+		`${skill.from}${skill.where ? ` in ${skill.where}` : ""}`
+	const dialogs = (
+		<>
+			{open?.is === "look" && (
+				<Look
+					skill={open.skill}
+					onDrop={() => setOpen({ is: "drop", skill: open.skill })}
+					{...done}
+				/>
+			)}
 			{open?.is === "share" && (
-				<Share kind="skill" name={open.name} {...done} />
+				<Share
+					kind="skill"
+					name={open.name}
+					title={titled(open.name)}
+					about="They see its files first, and choose whether to add it."
+					{...done}
+				/>
 			)}
 			{open?.is === "remove" && (
 				<Confirm
-					title={`Remove ${open.name}?`}
-					about="This deletes the skill and its files. It can’t be undone. Copies you’ve shared stay shared."
+					title={`Remove ${titled(open.name)}?`}
 					action="Remove"
-					path="/api/skills/remove"
-					body={{ name: open.name }}
-					{...done}
-				/>
+					onClose={done.onClose}
+					run={async () => {
+						await ask("/api/skills/remove", { name: open.name })
+						drafts.delete(open.name)
+						forget(`/api/skills/own?name=${open.name}`)
+						await load()
+						if (name === open.name) go("/skills", true)
+					}}
+				>
+					The skill and its files are deleted. This can’t be undone.
+					Copies you’ve shared stay shared.
+				</Confirm>
 			)}
 			{open?.is === "drop" && (
 				<Confirm
-					title={`Remove ${open.skill.name}?`}
-					about={
-						open.skill.stopped
-							? `${open.skill.from} no longer shares it, so you can’t add it again. Make your own copy first if you might need it.`
-							: `You can add it again while ${open.skill.from} shares it.`
-					}
+					title={`Remove ${titled(open.skill.name)}?`}
 					action="Remove"
-					path="/api/skills/drop"
-					body={{ id: open.skill.id }}
-					{...done}
-				/>
+					onClose={done.onClose}
+					run={async () => {
+						await ask("/api/skills/drop", { id: open.skill.id })
+						await load()
+					}}
+				>
+					{open.skill.stopped
+						? `${open.skill.from} no longer shares it, so you can’t add it again. Make your own copy first if you might need it.`
+						: `You can add it again while ${open.skill.from} shares it.`}
+				</Confirm>
 			)}
 			{open?.is === "stop" && <Stop share={open.share} {...done} />}
-		</main>
+		</>
+	)
+	if (name)
+		return (
+			<>
+				<Editor
+					key={name}
+					name={name === NEW.split("/")[2] ? null : name}
+					skill={own.find(skill => skill.name === name)}
+					sharing={
+						data?.sharing.filter(share => share.name === name) ?? []
+					}
+					onDone={load}
+					open={setOpen}
+				/>
+				{dialogs}
+			</>
+		)
+	return (
+		<Page title="Skills" action={add}>
+			{error && <LoadFailed retry={load}>{error}</LoadFailed>}
+			{!data && !error && <SkeletonRows rows={4} />}
+			{!!offers.length && (
+				<Section title="Waiting for you" count={offers.length}>
+					{offers.map(skill => (
+						<Row
+							key={skill.id}
+							mark={<Initials name={skill.from} large />}
+							name={skill.name}
+							tags={
+								!!skill.scripts && (
+									<Tag tone="amber">Runs code</Tag>
+								)
+							}
+							about={`${from(skill)} · ${skill.note || skill.description}`}
+							onOpen={() => setOpen({ is: "look", skill })}
+						>
+							<Button
+								variant="ghost"
+								size="sm"
+								disabled={task.busy}
+								onClick={() =>
+									task.run(() =>
+										attempt(
+											"Couldn’t decline it",
+											async () => {
+												await ask("/api/skills/drop", {
+													id: skill.id,
+												})
+												await load()
+											},
+										),
+									)
+								}
+							>
+								Decline
+							</Button>
+							<Button
+								size="sm"
+								onClick={() => setOpen({ is: "look", skill })}
+							>
+								Review
+							</Button>
+						</Row>
+					))}
+				</Section>
+			)}
+			{data && !own.length && !others.length && (
+				<Empty
+					icon={<SparklesIcon />}
+					title="No skills yet"
+					action={add}
+				>
+					A skill is a set of steps {bot} follows. Write one, or let{" "}
+					{bot} save its own as it learns how you work.
+				</Empty>
+			)}
+			{data && !!(own.length || others.length) && (
+				<div className="grid min-w-0 gap-4">
+					{(!!others.length || total > 5) && (
+						<div className="flex flex-wrap items-center gap-3">
+							{!!others.length && (
+								<Segmented
+									label="Which skills"
+									value={which}
+									onChange={setWhich}
+									stretch
+									options={[
+										{
+											value: "own",
+											label: "Yours",
+											count: own.length,
+										},
+										{
+											value: "others",
+											label: "From others",
+											count: others.length,
+										},
+									]}
+								/>
+							)}
+							{(total > 5 || query) && (
+								<Search
+									label="Search skills"
+									value={query}
+									onChange={setQuery}
+								/>
+							)}
+						</div>
+					)}
+					{list.length ? (
+						<ul className="bg-card divide-y overflow-hidden rounded-xl border">
+							{tab === "own"
+								? (list as Own[]).map(skill => {
+										const sharing = data.sharing.filter(
+											share => share.name === skill.name,
+										)
+										return (
+											<Row
+												key={skill.name}
+												mark={
+													<Mark
+														tone={toneOf(
+															skill.name,
+														)}
+													>
+														{titled(
+															skill.name,
+														).charAt(0)}
+													</Mark>
+												}
+												name={skill.name}
+												tags={
+													!!sharing.length && (
+														<Tag
+															icon={<UsersIcon />}
+														>
+															{sharing
+																.map(
+																	share =>
+																		share.to,
+																)
+																.join(", ")}
+														</Tag>
+													)
+												}
+												about={skill.description}
+												onOpen={() =>
+													go(`/skills/${skill.name}`)
+												}
+											>
+												<More
+													label={titled(skill.name)}
+												>
+													{!skill.linked && (
+														<>
+															<DropdownMenuItem
+																onClick={() =>
+																	go(
+																		`/skills/${skill.name}`,
+																	)
+																}
+															>
+																<PencilIcon />{" "}
+																Edit…
+															</DropdownMenuItem>
+															<DropdownMenuItem
+																onClick={() =>
+																	setOpen({
+																		is: "share",
+																		name: skill.name,
+																	})
+																}
+															>
+																<UserPlusIcon />{" "}
+																Share…
+															</DropdownMenuItem>
+														</>
+													)}
+													{sharing.map(share => (
+														<DropdownMenuItem
+															key={share.id}
+															onClick={() =>
+																setOpen({
+																	is: "stop",
+																	share,
+																})
+															}
+														>
+															<UserMinusIcon />
+															<span className="truncate">
+																Stop sharing
+																with {share.to}…
+															</span>
+														</DropdownMenuItem>
+													))}
+													<DropdownMenuSeparator />
+													<DropdownMenuItem
+														variant="destructive"
+														onClick={() =>
+															setOpen({
+																is: "remove",
+																name: skill.name,
+															})
+														}
+													>
+														<Trash2Icon /> Remove…
+													</DropdownMenuItem>
+												</More>
+											</Row>
+										)
+									})
+								: (list as Shared[]).map(skill => {
+										const has = skill.have !== null
+										const update =
+											has && skill.version > skill.have!
+										return (
+											<Row
+												key={skill.id}
+												mark={
+													<Initials
+														name={skill.from}
+														large
+													/>
+												}
+												name={skill.name}
+												tags={
+													<>
+														{skill.stopped && (
+															<Tag>
+																No more updates
+															</Tag>
+														)}
+														{skill.shadowed && (
+															<Tag>
+																Yours is used
+																instead
+															</Tag>
+														)}
+														{!has && (
+															<Tag>Not added</Tag>
+														)}
+													</>
+												}
+												about={`${from(skill)} · ${skill.description}`}
+												onOpen={() =>
+													setOpen({
+														is: "look",
+														skill,
+													})
+												}
+											>
+												{update && (
+													<Button
+														size="sm"
+														onClick={() =>
+															setOpen({
+																is: "look",
+																skill,
+															})
+														}
+													>
+														<CircleArrowUpIcon />{" "}
+														Update
+													</Button>
+												)}
+												{has && (
+													<More
+														label={titled(
+															skill.name,
+														)}
+													>
+														<DropdownMenuItem
+															variant="destructive"
+															onClick={() =>
+																setOpen({
+																	is: "drop",
+																	skill,
+																})
+															}
+														>
+															<Trash2Icon />{" "}
+															Remove…
+														</DropdownMenuItem>
+													</More>
+												)}
+											</Row>
+										)
+									})}
+						</ul>
+					) : query ? (
+						<NoMatch
+							what="skills"
+							query={query}
+							clear={() => setQuery("")}
+						/>
+					) : (
+						<p className="text-muted-foreground py-10 text-center">
+							None of your own yet.
+						</p>
+					)}
+				</div>
+			)}
+			{dialogs}
+		</Page>
 	)
 }

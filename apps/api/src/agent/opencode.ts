@@ -1,12 +1,18 @@
 /**
- * OpenCode (https://opencode.ai) as laddu's agent, on its free models: no sign-in, no plan. It runs
- * as an ACP agent inside the person's container (scripts/opencode-docker.sh, acp.ts), with the
- * same persona, commands, skills and computer as Codex.
+ * OpenCode (https://opencode.ai) as laddu's agent: its free models with no sign-in, or everything
+ * the person's own OpenCode account covers. It runs as an ACP agent inside the person's container
+ * (scripts/opencode-docker.sh, acp.ts), with the same persona, commands, skills and computer as
+ * Codex.
+ *
+ * An account is one key (`OPENCODE_API_KEY` in `connections`, which the wrapper puts in OpenCode's
+ * environment): it works for their Go plan (`opencode-go/…` models) and for paying per use
+ * (`opencode/…`). OpenCode offers no sign-in that works from another computer's browser.
  *
  * Free models may log what they're sent; laddu is experimental, so that's accepted for now.
  */
 import type { ContentBlock, McpServer } from "@agentclientprotocol/sdk"
 import type { Attribution } from "../attribution"
+import type { BotConfig } from "../config"
 import { runAcpTurn } from "./acp"
 import {
 	CONTAINER_TOOLS_DIR,
@@ -16,6 +22,7 @@ import {
 	runtimeImage,
 	stopRun,
 } from "./containers"
+import { NotSignedInError, OpenCodeLimitError } from "./errors"
 import { stepTracker } from "./steps"
 import { runTool } from "./tools"
 import {
@@ -32,6 +39,7 @@ import {
 	type TurnFile,
 	type TurnOptions,
 	type TurnResult,
+	type TurnUser,
 } from "./turn"
 
 /** OpenCode's own config for laddu's runs; the container is the boundary, so everything is allowed. */
@@ -44,50 +52,148 @@ const CONFIG = JSON.stringify({
 	snapshot: false,
 })
 
-let catalog: { models: Promise<ModelOption[]>; at: number } | null = null
+/** The key of the person's OpenCode account, as `connections` keeps it. */
+export const OPENCODE_KEY = "OPENCODE_API_KEY"
+/** Where people make that key. */
+export const OPENCODE_KEYS_PAGE = "https://opencode.ai/auth"
+/** Says whether a key is real, and whether a Go plan covers it. */
+const USAGE = "https://opencode.ai/inference/go/v1/usage"
+
+/** "plan": their Go plan covers it. "key": they pay per use. */
+export type OpenCodeAccount = { method: "plan" | "key" }
+
+/** Checks a key with OpenCode; null when it's refused. Throws when that can't be told now. */
+export async function checkOpenCodeKey(
+	value: string,
+): Promise<OpenCodeAccount | null> {
+	const response = await fetch(USAGE, {
+		headers: { authorization: `Bearer ${value}` },
+		redirect: "error",
+		signal: AbortSignal.timeout(15_000),
+	})
+	await response.body?.cancel()
+	if (response.ok) return { method: "plan" }
+	if (response.status === 401) return null
+	if (response.status === 403) return { method: "key" }
+	throw new Error(`OpenCode answered ${response.status}`)
+}
+
+const ACCOUNT_MS = 10 * 60_000
+const accounts = new Map<
+	string,
+	{ account: Promise<OpenCodeAccount | null>; at: number }
+>()
+const personKey = (user: TurnUser) => `${user.teamId}-${user.userId}`
+
+/** Forgets what's cached about their OpenCode account (after its key changes). */
+export const forgetOpenCode = (user: TurnUser) =>
+	void accounts.delete(personKey(user))
+
+/** How their OpenCode account is paid for, or null without one; cached for a few minutes. */
+export function openCodeAccount(
+	config: BotConfig,
+	user: TurnUser,
+): Promise<OpenCodeAccount | null> {
+	const id = personKey(user)
+	const cached = accounts.get(id)
+	if (cached && Date.now() - cached.at < ACCOUNT_MS) return cached.account
+	const account = (async () => {
+		const { keys } = JSON.parse(
+			await runTool(config, user, ["connections", "json"]),
+		) as { keys: { name: string }[] }
+		if (!keys.some(key => key.name === OPENCODE_KEY)) return null
+		return checkOpenCodeKey(
+			await runTool(config, user, [
+				"connections",
+				"key",
+				"export",
+				OPENCODE_KEY,
+			]),
+		)
+	})()
+	const entry = { account, at: Date.now() }
+	accounts.set(id, entry)
+	account.catch(() => {
+		if (accounts.get(id) === entry) accounts.delete(id)
+	})
+	return account
+}
+
+export async function signOutOpenCode(
+	config: BotConfig,
+	user: TurnUser,
+): Promise<void> {
+	await runTool(config, user, ["connections", "key", "remove", OPENCODE_KEY])
+	forgetOpenCode(user)
+}
+
+type Offer = "free" | "plan" | "paid"
+type Listed = ModelOption & { offer: Offer }
+let catalog: { models: Promise<Listed[]>; at: number } | null = null
 const CATALOG_MS = 6 * 3600_000
 
-/**
- * OpenCode's free models (what it offers without signing in), from the OpenCode in the runtime
- * image, cached for a few hours. Empty if they can't be read.
- */
-export function listOpenCodeModels(): Promise<ModelOption[]> {
-	if (catalog && Date.now() - catalog.at < CATALOG_MS) return catalog.models
-	const models = (async () => {
-		const image = await runtimeImage()
-		const listing =
-			await Bun.$`docker run --rm --env OPENCODE_DISABLE_AUTOUPDATE=1 --entrypoint opencode ${image} models opencode --verbose`
-				.quiet()
-				.text()
-		// Each model is its "provider/id" line, then its details as JSON.
-		return listing
-			.split(/^opencode\/\S+$/m)
-			.slice(1)
-			.map(block => JSON.parse(block) as OpenCodeModel)
-			.filter(
-				model =>
-					model.status !== "deprecated" &&
-					model.cost?.input === 0 &&
-					model.cost?.output === 0,
-			)
-			.map(model => ({
-				id: `opencode/${model.id}`,
+const contextSize = (tokens: number) =>
+	tokens >= 1_000_000
+		? `${Number((tokens / 1_000_000).toFixed(1))}M`
+		: `${Math.round(tokens / 1000)}k`
+
+/** What `opencode models --verbose` prints: each model's "provider/id" line, then its JSON. */
+export function parseOpenCodeModels(listing: string): Listed[] {
+	return listing
+		.split(/^opencode(?:-go)?\/\S+$/m)
+		.slice(1)
+		.map(block => JSON.parse(block) as OpenCodeModel)
+		.filter(model => model.status !== "deprecated")
+		.map(model => {
+			const offer: Offer =
+				model.providerID === "opencode-go"
+					? "plan"
+					: model.cost?.input === 0 && model.cost?.output === 0
+						? "free"
+						: "paid"
+			const variants = Object.keys(model.variants ?? {})
+			return {
+				offer,
+				id: `${model.providerID}/${model.id}`,
 				name: model.name,
-				description: `Free${model.limit?.context ? ` · ${Math.round(model.limit.context / 1000)}k context` : ""}${model.capabilities?.input?.image ? " · sees images" : ""}`,
+				description: [
+					{
+						free: "Free",
+						plan: "On your Go plan",
+						paid: "Pay per use",
+					}[offer],
+					model.limit?.context &&
+						`${contextSize(model.limit.context)} context`,
+					model.capabilities?.input?.image && "sees images",
+				]
+					.filter(Boolean)
+					.join(" · "),
 				// Its reasoning variants (low … max); OpenCode offers them once the model is picked.
-				efforts: Object.keys(model.variants ?? {}).map(id => ({
-					id,
-					description: "",
-				})),
+				efforts: variants.map(id => ({ id, description: "" })),
 				defaultEffort:
-					["medium", "high"].find(
-						id => id in (model.variants ?? {}),
-					) ??
-					Object.keys(model.variants ?? {})[0] ??
+					["medium", "high"].find(id => variants.includes(id)) ??
+					variants[0] ??
 					"",
 				fast: false,
 				images: model.capabilities?.input?.image === true,
-			}))
+			}
+		})
+}
+
+/**
+ * Every model OpenCode has, from the OpenCode in the runtime image, cached for a few hours. Empty
+ * if they can't be read. It lists the ones that need an account once there is a key, whatever the
+ * key is, so nobody's own is used.
+ */
+function allModels(): Promise<Listed[]> {
+	if (catalog && Date.now() - catalog.at < CATALOG_MS) return catalog.models
+	const models = (async () => {
+		const image = await runtimeImage()
+		return parseOpenCodeModels(
+			await Bun.$`docker run --rm --env OPENCODE_DISABLE_AUTOUPDATE=1 --env ${OPENCODE_KEY}=listing --entrypoint opencode ${image} models --verbose`
+				.quiet()
+				.text(),
+		)
 	})().catch(error => {
 		console.warn("[opencode] couldn't list models:", error)
 		catalog = null
@@ -97,8 +203,48 @@ export function listOpenCodeModels(): Promise<ModelOption[]> {
 	return models
 }
 
+/** Slack's menus take 100 choices. */
+const MAX_MODELS = 100
+
+/** What this account can use: a plan's models, or all the paid ones, and the free ones after them. */
+export function modelsFor(
+	models: Listed[],
+	account: OpenCodeAccount | null,
+): ModelOption[] {
+	const mine =
+		account &&
+		models.filter(
+			model =>
+				model.offer === (account.method === "plan" ? "plan" : "paid"),
+		)
+	// Some are on both; one entry each.
+	const names = new Set(mine?.map(model => model.name))
+	const free = models.filter(
+		model => model.offer === "free" && !names.has(model.name),
+	)
+	return [
+		...(mine ?? []).slice(0, Math.max(0, MAX_MODELS - free.length)),
+		...free,
+	]
+		.slice(0, MAX_MODELS)
+		.map(({ offer: _, ...model }) => model)
+}
+
+/** The models this person can pick. */
+export async function listOpenCodeModels(
+	config: BotConfig,
+	user: TurnUser,
+): Promise<ModelOption[]> {
+	const [models, account] = await Promise.all([
+		allModels(),
+		openCodeAccount(config, user).catch(() => null),
+	])
+	return modelsFor(models, account)
+}
+
 type OpenCodeModel = {
 	id: string
+	providerID: string
 	name: string
 	status?: string
 	cost?: { input?: number; output?: number }
@@ -127,7 +273,7 @@ export async function runOpenCodeTurn(
 	const turnId = newTurnId()
 	const [container, models] = await Promise.all([
 		ensureContainer(config, user.teamId, user.userId),
-		listOpenCodeModels(),
+		allModels(),
 	])
 	const { outbox, saveFile, listOutbox } = await containerWorkspace(
 		container,
@@ -203,7 +349,7 @@ export async function runOpenCodeTurn(
 		for await (const chunk of lines)
 			for (const line of chunk.split("\n")) {
 				const found = line.match(
-					/level=ERROR .*error\.error="([^"]*usage limit[^"]*)"/i,
+					/level=ERROR .*error\.error="([^"]*(?:usage limit|insufficient)[^"]*)"/i,
 				)
 				if (found && !limit) {
 					limit = found[1]!.replace(/^AI_APICallError:\s*/, "")
@@ -277,7 +423,13 @@ export async function runOpenCodeTurn(
 		},
 	)
 		.catch(error => {
-			throw limit ? new Error(limit) : error
+			if (limit)
+				throw /free usage limit/i.test(limit)
+					? new Error(limit)
+					: new OpenCodeLimitError(limit)
+			if (/invalid credential|missing api key/i.test(String(error)))
+				throw new NotSignedInError("opencode")
+			throw error
 		})
 		.finally(() => watch.kill())
 	const { files, skipped } = await collectOutbox(await listOutbox())

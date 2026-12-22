@@ -51,7 +51,10 @@ export function failed(request: Request, path: string, error: unknown) {
 /** People's names by ID. */
 export async function namesOf({ client }: Deps, person: Person) {
 	const known = new Map(
-		(await people(client, person.teamId)).map(({ id, name }) => [id, name]),
+		(await people(client, person.teamId)).map(({ id, name, realName }) => [
+			id,
+			realName || name,
+		]),
 	)
 	return (id: string) => known.get(id) ?? "Someone who left"
 }
@@ -89,14 +92,14 @@ export const answering =
 			return null
 		const what = path.slice(`/api/${page}/`.length)
 		try {
-			if (request.method === "GET" && Object.hasOwn(handlers.get, what))
-				return json(
-					await handlers.get[what]!(
-						deps,
-						person,
-						new URL(request.url).searchParams,
-					),
+			if (request.method === "GET" && Object.hasOwn(handlers.get, what)) {
+				const found = await handlers.get[what]!(
+					deps,
+					person,
+					new URL(request.url).searchParams,
 				)
+				return found instanceof Response ? found : json(found)
+			}
 			if (
 				request.method !== "POST" ||
 				!Object.hasOwn(handlers.post, what)

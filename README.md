@@ -10,7 +10,7 @@ your connected accounts. It lives at [laddu.wtf](https://laddu.wtf).
 
 - **Open source.** The code is MIT licensed. Read it, change it, run it.
 - **Free forever.** laddu never charges anyone. There are no plans, credits or paid tiers.
-- **Your own AI subscription.** Each person signs in with their own ChatGPT or Claude plan, or
+- **Your own AI subscription.** Each person uses their own ChatGPT, Claude or OpenCode plan, or
   their own API key, and pays that provider directly. OpenCode's free models need no sign-in.
 - **Your own computer.** Everyone gets a private computer (a container) on the server laddu runs
   on. Their files, memory and sign-ins live there. Nobody else in the team can see it.
@@ -54,7 +54,7 @@ starts laddu as a service. laddu DMs you when it's ready. Setup asks who can use
 
 **Pick your AI.** Open laddu's **Home** tab in Slack and go to **Settings**. Pick Codex (sign in
 with ChatGPT or use an OpenAI key), Claude Code (sign in with Claude or use an Anthropic key) or
-OpenCode's free models. You can also pick the model, give laddu your own name and picture, and
+OpenCode (connect your OpenCode plan or key in the web app, or use its free models). You can also pick the model, give laddu your own name and picture, and
 connect your accounts there. If you ask before signing in, laddu sends you a private link.
 
 **Ask it.** Any of these work:

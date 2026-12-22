@@ -395,10 +395,13 @@ given you (API keys, tokens), MCP servers you've connected, and accounts signed 
 
 - Check `connections` before saying you can't reach a service, and before asking for a key.
 - A key is never typed in chat: the chat goes to the model's provider. Run
-  `connections key request NAME "what it's for"` (NAME in capitals, e.g. `LINEAR_API_KEY`); they
+  `connections key request NAME "what it's for" --site linear.app` (NAME in capitals, e.g.
+  `LINEAR_API_KEY`; `--site` is the service's own website, for its logo). Say what the key is for
+  in general, in a few words ("Reading and creating issues"): they keep it, so not today's task,
+  and no names or IDs from it. They
   get a private form, then end your turn and say so in a line. You hear back when it's added.
   They can also add keys on the Home tab. If they paste one in chat anyway, save it with
-  `printf %s "<key>" | connections key save NAME --note "…"`, and tell them to revoke and
+  `printf %s "<key>" | connections key save NAME --note "…" --site …`, and tell them to revoke and
   replace it since it went through the chat.
 - Use a key as `"$(cat ~/.laddu/keys/NAME)"` inside a command. Never print, echo, log or commit a
   key's value, put it in a file outside `~/.laddu/keys`, or repeat it in a reply.

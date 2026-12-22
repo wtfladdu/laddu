@@ -11,13 +11,17 @@ import { LostSessionError } from "./acp"
  * Claude plan for Claude Code (claude.ts), or Google / Gemini API key for Antigravity (agy.ts).
  */
 export class NotSignedInError extends Error {
-	constructor(readonly agent: "codex" | "claude" | "agy" = "codex") {
+	constructor(
+		readonly agent: "codex" | "claude" | "agy" | "opencode" = "codex",
+	) {
 		super(
 			agent === "claude"
 				? "Not signed in to Claude"
 				: agent === "agy"
 					? "Not signed in to Antigravity"
-					: "Not signed in to ChatGPT",
+					: agent === "opencode"
+						? "Not signed in to OpenCode"
+						: "Not signed in to ChatGPT",
 		)
 	}
 }
@@ -31,11 +35,15 @@ export class ClaudeLimitError extends Error {}
 /** Their Antigravity account or Gemini key hit a usage limit. */
 export class AgyLimitError extends Error {}
 
+/** Their OpenCode plan or credits ran out (its free models' limit is `free_limit`). */
+export class OpenCodeLimitError extends Error {}
+
 export type Failure = {
 	kind:
 		| "auth"
 		| "claude_auth"
 		| "agy_auth"
+		| "opencode_auth"
 		| "usage_limit"
 		| "free_limit"
 		| "rate_limit"
@@ -84,6 +92,18 @@ export function classify(error: unknown): Failure {
 		return fail(
 			"agy_auth",
 			`Antigravity isn't connected. Connect it under Settings on ${systemName()}'s Home tab, then send your message again.`,
+		)
+	if (error instanceof NotSignedInError && error.agent === "opencode")
+		return fail(
+			"opencode_auth",
+			`OpenCode didn't accept your key. Connect it again in ${systemName()}'s Settings, or pick a free model there.`,
+		)
+	if (error instanceof OpenCodeLimitError)
+		return fail(
+			"usage_limit",
+			/insufficient/i.test(error.message)
+				? `Your OpenCode credits ran out. Add more on opencode.ai, or pick a free model in ${systemName()}'s Settings.`
+				: `Your OpenCode plan hit its usage limit. ${firstLine(error.message)}`,
 		)
 	if (error instanceof CodexLimitError) {
 		const when = error.message.match(

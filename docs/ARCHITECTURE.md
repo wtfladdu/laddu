@@ -3,7 +3,7 @@
 A personal Slack assistant. You tag it in a channel (or DM it); it reads the conversation around the
 tag, hands the job to an agent, and replies in the thread. The agent is the brain for every request:
 Codex on the person's own ChatGPT plan, Claude Code on their own Claude plan, Antigravity on their
-own Google account (each can use the person's own API key instead), or OpenCode's free models, each
+own Google account (each can use the person's own API key instead), or OpenCode on their own plan or its free models, each
 person's pick on laddu's Home tab.
 The bot itself only moves messages between Slack and the agent.
 
@@ -56,7 +56,7 @@ apps/
       agent/app-server.ts one Codex app-server per turn: JSON-RPC over stdio (steer, interrupt)
       agent/account.ts each person's ChatGPT sign-in (device code via Codex's app-server), or their key
       agent/acp.ts     runs a turn on any Agent Client Protocol agent (steps, steering, Stop)
-      agent/opencode.ts OpenCode's free models over ACP (in the user's container)
+      agent/opencode.ts OpenCode over ACP (in the user's container): free models, or the person's own plan or key
       agent/claude.ts  Claude Code on the person's own Claude plan: sign-in, models, headless turns
       agent/agy.ts     Antigravity CLI on the person's Google account or Gemini key, over ACP
       agent/containers.ts runtime image + one Docker container per Slack user
@@ -845,8 +845,11 @@ attempt leaves the saved engine and original agent session alone. Interrupted re
 replay at startup.
 
 Another agent is
-[OpenCode](https://opencode.ai) on its free models: no sign-in, no plan. Free models may keep what
-they're sent; laddu is experimental, so that's accepted.
+[OpenCode](https://opencode.ai). Its free models need no sign-in; they may keep what they're sent,
+and laddu is experimental, so that's accepted. With an OpenCode account, people paste its key in the
+web app's Settings. One key (`OPENCODE_API_KEY` among their keys) covers both a Go plan
+(`opencode-go/…` models) and paying per use (`opencode/…`); OpenCode's own usage check says whether
+the key is real and which of the two it is.
 
 laddu talks to it over the [Agent Client Protocol](https://agentclientprotocol.com) (ACP), the open
 protocol most coding agents speak (Claude, Antigravity, Gemini, Codex and about 40 more in the
@@ -863,8 +866,8 @@ OpenCode runs only in the Docker runtime: the image carries its binary (`ARG OPE
 commands, skills and desktop as Codex, config in `OPENCODE_CONFIG_CONTENT` (everything allowed,
 no sharing or snapshots) and web search through Exa (`OPENCODE_ENABLE_EXA`). Its conversations
 live in the container's home volume; a thread remembers which agent it used, and switching agents
-starts it over. The model list on the Home tab is `opencode models opencode` in the image, free
-ones only; images are sent only to models that take them.
+starts it over. The model list is `opencode models` in the image, cut down to what the
+person's account covers plus the free ones; images are sent only to models that take them.
 
 ### Claude Code
 
