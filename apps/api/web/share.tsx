@@ -3,7 +3,7 @@ import { GlobeIcon, HashIcon, Loader2Icon, UsersIcon } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 import type { Targets } from "./groups"
 import { ask, count, useData, useTask } from "./lib"
-import { Busy, Initials, Problem } from "./parts"
+import { Busy, Faces, Initials, Problem } from "./parts"
 import { badge, Choose } from "./picker"
 import { Button } from "./ui/button"
 import {
@@ -152,13 +152,13 @@ export function Share({
 						}
 						options={[
 							{
-								label: "Everyone",
 								options: data?.everyone
 									? [
 											{
 												id: "everyone",
 												name: "Everyone",
 												icon: badge(<GlobeIcon />),
+												mark: <GlobeIcon />,
 											},
 										]
 									: [],
@@ -169,6 +169,7 @@ export function Share({
 									id: `group:${group.id}`,
 									name: group.name,
 									icon: badge(<UsersIcon />),
+									mark: <UsersIcon />,
 								})),
 							},
 							{
@@ -176,8 +177,10 @@ export function Share({
 								options: (data?.channels ?? []).map(
 									channel => ({
 										id: channel.id,
-										name: `#${channel.name}`,
+										name: channel.name,
+										search: `#${channel.name}`,
 										icon: badge(<HashIcon />),
+										mark: <HashIcon />,
 									}),
 								),
 							},
@@ -185,6 +188,7 @@ export function Share({
 						]}
 						value={to}
 						onChange={setTo}
+						alone="everyone"
 						open={list === "to"}
 						onOpenChange={next => setList(next ? "to" : null)}
 					/>
@@ -192,7 +196,14 @@ export function Share({
 						<Choose
 							label="Except"
 							placeholder="Nobody"
-							options={[{ label: "People", options: people }]}
+							options={[
+								{
+									label: "People",
+									options: people.filter(
+										person => !to.includes(person.id),
+									),
+								},
+							]}
 							value={except}
 							onChange={setExcept}
 							open={list === "except"}
@@ -238,11 +249,13 @@ export function Share({
 											? `Reaches ${count(reach.people.length, "person", "people")}`
 											: "Nobody yet"}
 									</p>
-									<p className="text-muted-foreground line-clamp-2 text-[13px]">
-										{reach.people.length
-											? reach.people.join(", ")
-											: "People who join later will be asked."}
-									</p>
+									{reach.people.length ? (
+										<Faces names={reach.people} />
+									) : (
+										<p className="text-muted-foreground text-[13px]">
+											People who join later will be asked.
+										</p>
+									)}
 									{kind === "skill" && (
 										<p className="text-muted-foreground mt-1 truncate text-[13px]">
 											{count(reach.files.length, "file")}:{" "}

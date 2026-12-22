@@ -5,6 +5,7 @@ import { ask, count, useData } from "./lib"
 import {
 	Confirm,
 	Empty,
+	Face,
 	Initials,
 	LoadFailed,
 	Modal,
@@ -145,12 +146,11 @@ export function Groups() {
 							>
 								<span className="flex shrink-0 -space-x-2">
 									{names.slice(0, 3).map((name, index) => (
-										<span
+										<Face
 											key={`${name}${index}`}
-											className="ring-card rounded-md ring-2"
-										>
-											<Initials name={name} large />
-										</span>
+											name={name}
+											large
+										/>
 									))}
 								</span>
 								<div className="min-w-0 flex-1">

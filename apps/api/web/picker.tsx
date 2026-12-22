@@ -10,18 +10,31 @@ import {
 	ComboboxGroupLabel,
 	ComboboxInput,
 	ComboboxItem,
-	ComboboxItemIndicator,
 	ComboboxLabel,
 	ComboboxList,
 	ComboboxValue,
 } from "@ui-sdk/react/combobox"
-import { CheckIcon, XIcon } from "lucide-react"
-import { type KeyboardEvent, type ReactNode, useState } from "react"
+import { XIcon } from "lucide-react"
+import { type KeyboardEvent, type ReactNode, useRef, useState } from "react"
 
-export type Option = { id: string; name: string; icon: ReactNode }
-export type Options = { label: string; options: Option[] }[]
+export type Option = {
+	id: string
+	name: string
+	icon: ReactNode
+	/** Instead of the icon in a chip, where a boxed one is a box in a box. */
+	mark?: ReactNode
+	/** Also found by this. */
+	search?: string
+}
+export type Options = { label?: string; options: Option[] }[]
+/** The selected chips: from the one it started at to the one the arrows are on. */
+type Selection = { from: number; to: number } | null
 
-/** Search and choose several; the choices stay in the field as chips. */
+/**
+ * Search and choose several; the choices stay in the field as chips, like Slack's "Add people".
+ * Choosing one ends that search: the list closes until they type, click or press Down again.
+ * `alone` is a choice that covers all the others (Everyone), so it replaces them.
+ */
 export function Choose({
 	label,
 	placeholder,
@@ -30,6 +43,7 @@ export function Choose({
 	onChange,
 	open,
 	onOpenChange,
+	alone,
 }: {
 	label: string
 	placeholder: string
@@ -38,34 +52,44 @@ export function Choose({
 	onChange: (value: string[]) => void
 	open: boolean
 	onOpenChange: (open: boolean) => void
+	alone?: string
 }) {
 	const all = options.flatMap(group => group.options)
-	/** How many chips, from the last one back, are selected (Shift+Left, or Select all). */
-	const [picked, setPicked] = useState(0)
+	const covered = !!alone && value.includes(alone)
+	const field = useRef<HTMLInputElement>(null)
+	const [selection, setSelection] = useState<Selection>(null)
+	const first = selection ? Math.min(selection.from, selection.to) : -1
+	const last = selection ? Math.max(selection.from, selection.to) : -1
+	const selected = (index: number) => index >= first && index <= last
+	const change = (next: string[]) => {
+		setSelection(null)
+		const added = next.filter(id => !value.includes(id))
+		if (added.length) onOpenChange(false)
+		onChange(alone && added.includes(alone) ? [alone] : next)
+	}
+	// One selection for every way of making it: arrows, Shift with them, Select all, a click.
 	const keys = (event: KeyboardEvent<HTMLInputElement>) => {
+		const { key, shiftKey } = event
+		if (["Shift", "Meta", "Control", "Alt"].includes(key)) return
 		// While there's text, these keys are about the text.
-		if (event.currentTarget.value || !value.length) return setPicked(0)
-		const all = (event.metaKey || event.ctrlKey) && event.key === "a"
-		if (all) setPicked(value.length)
-		else if (event.shiftKey && event.key === "ArrowLeft")
-			setPicked(Math.min(value.length, picked + 1))
-		else if (event.shiftKey && event.key === "ArrowRight")
-			setPicked(Math.max(0, picked - 1))
-		else if (
-			picked &&
-			(event.key === "Backspace" || event.key === "Delete")
-		) {
-			onChange(value.slice(0, value.length - picked))
-			setPicked(0)
-		} else {
-			if (
-				event.key !== "Shift" &&
-				event.key !== "Meta" &&
-				event.key !== "Control"
-			)
-				setPicked(0)
-			return
-		}
+		if (event.currentTarget.value || !value.length)
+			return setSelection(null)
+		const end = value.length - 1
+		if ((event.metaKey || event.ctrlKey) && key.toLowerCase() === "a")
+			setSelection({ from: 0, to: end })
+		else if (key === "ArrowLeft") {
+			const to = selection ? Math.max(0, selection.to - 1) : end
+			setSelection({
+				from: shiftKey && selection ? selection.from : to,
+				to,
+			})
+		} else if (key === "ArrowRight" && selection) {
+			const to = selection.to + 1
+			if (to > end) setSelection(shiftKey ? selection : null)
+			else setSelection({ from: shiftKey ? selection.from : to, to })
+		} else if (selection && (key === "Backspace" || key === "Delete"))
+			change(value.filter((_, index) => !selected(index)))
+		else return setSelection(null)
 		event.preventDefault()
 		event.stopPropagation()
 	}
@@ -74,7 +98,8 @@ export function Choose({
 		<Combobox
 			multiple
 			value={value}
-			onValueChange={next => onChange((next ?? []) as string[])}
+			onValueChange={next => change((next ?? []) as string[])}
+			autoHighlight
 			itemToLabel={named}
 			open={open}
 			onOpenChange={onOpenChange}
@@ -83,72 +108,121 @@ export function Choose({
 				<ComboboxLabel className="text-sm leading-none font-medium">
 					{label}
 				</ComboboxLabel>
-				<ComboboxChips className="border-input bg-input/30 focus-within:border-ring focus-within:ring-ring/50 flex min-h-9 flex-wrap items-center gap-1.5 rounded-lg border px-1.5 py-1.5 transition-colors focus-within:ring-3">
+				<ComboboxChips
+					onPointerDown={() => setSelection(null)}
+					className="border-input bg-input/30 focus-within:border-ring focus-within:ring-ring/50 flex min-h-9 cursor-text flex-wrap items-center gap-1 rounded-lg border p-[5px] transition-colors focus-within:ring-3"
+				>
 					<ComboboxValue>
 						{state =>
 							((state.value as string[] | null) ?? []).map(
-								(id, index) => (
-									<ComboboxChip
-										key={id}
-										value={id}
-										data-picked={
-											index >= value.length - picked ||
-											undefined
-										}
-										className="bg-secondary flex h-7 max-w-full items-center gap-1.5 rounded-md pr-1 pl-1 text-[13px] data-picked:bg-blue-800"
-									>
-										{
-											all.find(entry => entry.id === id)
-												?.icon
-										}
-										<span className="truncate">
-											{named(id)}
-										</span>
-										<ComboboxChipRemove
-											aria-label={`Remove ${named(id)}`}
-											className="text-muted-foreground hover:text-foreground grid size-5 place-items-center rounded [&_svg]:size-3.5"
+								(id, index) => {
+									const entry = all.find(one => one.id === id)
+									return (
+										<ComboboxChip
+											key={id}
+											value={id}
+											data-picked={
+												selected(index) || undefined
+											}
+											// It selects the chip; it isn't a search, so the list stays as it is.
+											onPointerDown={event => {
+												if (
+													(
+														event.target as Element
+													).closest("button")
+												)
+													return
+												event.preventDefault()
+												event.stopPropagation()
+												field.current?.focus()
+												setSelection({
+													from: event.shiftKey
+														? (selection?.from ??
+															index)
+														: index,
+													to: index,
+												})
+											}}
+											onClick={event =>
+												event.stopPropagation()
+											}
+											className="flex h-6 max-w-full cursor-default items-center gap-1.5 overflow-hidden rounded-md bg-blue-500/20 text-[13px] text-blue-100 outline-none select-none data-picked:bg-blue-600 data-picked:text-white"
 										>
-											<XIcon aria-hidden />
-										</ComboboxChipRemove>
-									</ComboboxChip>
-								),
+											{entry?.mark ? (
+												<span className="-mr-0.5 ml-1.5 shrink-0 opacity-70 [&_svg]:size-3.5">
+													{entry.mark}
+												</span>
+											) : (
+												entry?.icon
+											)}
+											<span className="truncate">
+												{named(id)}
+											</span>
+											<ComboboxChipRemove
+												aria-label={`Remove ${named(id)}`}
+												className="-ml-0.5 grid size-6 shrink-0 cursor-pointer place-items-center opacity-70 hover:opacity-100 [&_svg]:size-3.5"
+											>
+												<XIcon aria-hidden />
+											</ComboboxChipRemove>
+										</ComboboxChip>
+									)
+								},
 							)
 						}
 					</ComboboxValue>
 					<ComboboxInput
 						onKeyDownCapture={keys}
-						onBlur={() => setPicked(0)}
+						onBlur={() => setSelection(null)}
+						ref={field}
 						placeholder={value.length ? "" : placeholder}
-						className="placeholder:text-muted-foreground h-6 min-w-24 flex-1 bg-transparent px-1.5 text-base outline-none focus-visible:shadow-none md:text-sm"
+						className={`placeholder:text-muted-foreground h-6 min-w-24 flex-1 bg-transparent px-1.5 text-base outline-none focus-visible:shadow-none md:text-sm ${selection ? "caret-transparent" : ""}`}
 					/>
 				</ComboboxChips>
+				<span role="status" className="sr-only">
+					{selection &&
+						`${value
+							.slice(first, last + 1)
+							.map(named)
+							.join(", ")} selected`}
+				</span>
 			</div>
 			<ComboboxContent>
-				<ComboboxEmpty>No one by that name.</ComboboxEmpty>
+				<ComboboxEmpty>
+					{covered
+						? `${named(alone!)} is already included.`
+						: "No one else by that name."}
+				</ComboboxEmpty>
 				<ComboboxList>
-					{options
+					{(covered ? [] : options)
+						.map(group => ({
+							...group,
+							options: group.options.filter(
+								entry => !value.includes(entry.id),
+							),
+						}))
 						.filter(group => group.options.length)
 						.map(group => (
-							<ComboboxGroup key={group.label}>
-								<ComboboxGroupLabel>
-									{group.label}
-								</ComboboxGroupLabel>
+							<ComboboxGroup
+								key={group.label ?? group.options[0]!.id}
+							>
+								{group.label && (
+									<ComboboxGroupLabel>
+										{group.label}
+									</ComboboxGroupLabel>
+								)}
 								{group.options.map(entry => (
 									<ComboboxItem
 										key={entry.id}
 										value={entry.id}
 										label={entry.name}
+										keywords={
+											entry.search ? [entry.search] : []
+										}
 									>
 										{entry.icon}
 										<span className="truncate">
 											{entry.name}
 										</span>
-										<ComboboxItemIndicator>
-											<CheckIcon
-												className="size-4"
-												aria-hidden
-											/>
-										</ComboboxItemIndicator>
 									</ComboboxItem>
 								))}
 							</ComboboxGroup>
