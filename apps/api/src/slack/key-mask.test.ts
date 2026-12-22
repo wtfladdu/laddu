@@ -36,3 +36,22 @@ test("nothing is shown before the keys are known, and order is kept", async () =
 	await done
 	expect(shown).toEqual(["echo [KEY hidden]", "It is [KEY hidden]"])
 })
+
+test("the container's own command gives the bot every key's value", async () => {
+	const home = (await Bun.$`mktemp -d`.text()).trim()
+	try {
+		await Bun.write(`${home}/.laddu/keys/ONE`, "first-value\n")
+		await Bun.write(`${home}/.laddu/keys/TWO`, "second-value")
+		const command = Bun.fileURLToPath(
+			new URL("../../runtime/connections", import.meta.url),
+		)
+		const values = await Bun.$`python3 ${command} key values`
+			.env({ ...Bun.env, HOME: home })
+			.json()
+		expect(maskOf(values)("first-value, second-value")).toBe(
+			"[ONE hidden], [TWO hidden]",
+		)
+	} finally {
+		await Bun.$`rm -rf ${home}`.quiet()
+	}
+})

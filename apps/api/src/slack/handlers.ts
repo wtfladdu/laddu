@@ -1353,11 +1353,11 @@ export function registerHandlers(
 			: undefined
 	onCodeChannel((client, person, channel, ts, request) => {
 		void handle(client, config, botUserId, {
+			...person,
 			channel,
 			ts,
 			threadTs: WHOLE_CHANNEL,
 			isDm: false,
-			...person,
 			via: "command",
 			request,
 		})

@@ -42,9 +42,11 @@ beforeEach(async () => {
 	calls.length = started.length = 0
 	refuse = undefined
 	await loadCodeChannels()
-	onCodeChannel((_client, person, channel, ts, task) =>
-		started.push([person.userId, channel, ts, task].join("|")),
-	)
+	onCodeChannel((_client, person, channel, ts, task) => {
+		// Nothing of the conversation it was asked in may come along.
+		expect(Object.keys(person).sort()).toEqual(["teamId", "userId"])
+		started.push([person.userId, channel, ts, task].join("|"))
+	})
 })
 afterEach(async () => {
 	paths.dataDir = originalDir

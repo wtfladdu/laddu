@@ -394,6 +394,9 @@ def main():
         sys.exit(agy_run(state, args.key, args.args))
     if args.command == "key" and args.action == "list":
         return print("\n".join(show_keys(listing(state))))
+    if args.command == "key" and args.action == "values":
+        # Only for the bot, to keep these out of what it posts; never print it otherwise.
+        return print(json.dumps([{"name": name, "value": key_value(name) or ""} for name in state["keys"]]))
     if args.command == "key":
         check_key_name(args.name)
         if args.action == "export":
@@ -402,9 +405,6 @@ def main():
             if value is None:
                 sys.exit(f"error: no key called {args.name}.")
             return sys.stdout.write(value)
-        if args.action == "values":
-            # Only for the bot, to keep these out of what it posts; never print it otherwise.
-            return print(json.dumps([{"name": name, "value": key_value(name) or ""} for name in state["keys"]]))
         if args.action == "request":
             return bot("POST", "/keys/request", {"name": args.name, "note": args.note})
         if args.action == "save":
