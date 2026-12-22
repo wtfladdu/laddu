@@ -26,3 +26,13 @@ test("the computer is only in the desktop image", async () => {
 	expect(commands(stage("desktop-base"))).toMatch(/chromium/)
 	expect(stage("desktop")).toStartWith("FROM desktop-base ")
 })
+
+test("OpenCode's plugin package is OpenCode's version, so it never installs its own", async () => {
+	const dockerfile = await Bun.file(
+		new URL("../../docker/Dockerfile", import.meta.url),
+	).text()
+	// One version, set once, for the program and the package.
+	expect(dockerfile.match(/^ARG OPENCODE=.+$/gm)).toHaveLength(1)
+	expect(dockerfile).toContain("@opencode-ai/plugin@${OPENCODE}")
+	expect(dockerfile).toContain("opencode-linux-${platform}-${OPENCODE}.tgz")
+})
