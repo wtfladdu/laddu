@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 660 300" preserveAspectRatio="none">
+  <filter id="edge" color-interpolation-filters="sRGB">
+    <feTurbulence baseFrequency=".12 .19" numOctaves="3" seed="18" result="powder"/>
+    <feDisplacementMap in="SourceGraphic" in2="powder" scale="4" xChannelSelector="R" yChannelSelector="G"/>
+  </filter>
+  <!-- Separate crests for the right and left banks, stacked in the CSS mask. -->
+  <g fill="white" filter="url(#edge)">
+    <path d="M8 147
+      Q31 137 57 137C75 137 79 124 99 125
+      C118 125 140 92 175 97Q203 104 224 94
+      C239 86 246 89 258 80C280 54 307 47 332 50
+      Q354 53 369 44C380 39 392 43 400 36
+      C431 11 469 4 498 15Q519 25 539 23
+      C554 22 563 34 587 32Q620 14 668 25V147Z"/>
+    <path d="M62 306
+      Q87 296 107 296C132 291 138 272 166 274
+      Q181 277 196 270C218 257 244 271 268 255
+      C291 239 293 220 332 217Q350 207 380 216
+      C413 222 424 201 443 201Q473 203 491 188
+      C512 166 548 155 584 169Q609 182 630 176
+      Q649 169 668 170V308H62Z"/>
+  </g>
+</svg>

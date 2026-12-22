@@ -1,0 +1,55 @@
+---
+import "@fontsource-variable/inter/index.css"
+import "@fontsource-variable/quicksand/index.css"
+import inter from "@fontsource-variable/inter/files/inter-latin-wght-normal.woff2?url"
+import quicksand from "@fontsource-variable/quicksand/files/quicksand-latin-wght-normal.woff2?url"
+import "../styles/global.css"
+import "../styles/nav.css"
+
+interface Props {
+	title: string
+	description: string
+}
+const { title, description } = Astro.props
+---
+
+<meta charset="utf-8" />
+<meta
+	name="viewport"
+	content="width=device-width, initial-scale=1, viewport-fit=cover"
+/>
+<title>{title}</title>
+<meta name="description" content={description} />
+<meta name="theme-color" content="#ffffff" />
+<link rel="icon" href="/favicon.png" type="image/png" />
+<link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+<link rel="preload" as="font" type="font/woff2" href={quicksand} crossorigin />
+<link rel="preload" as="font" type="font/woff2" href={inter} crossorigin />
+<script is:inline>
+	// Before the first paint, so the page never flashes in the other theme.
+	;(function () {
+		var root = document.documentElement
+		var dark = matchMedia("(prefers-color-scheme: dark)")
+		function paint() {
+			document.querySelector('meta[name="theme-color"]').content =
+				root.dataset.theme === "dark" ? "#000000" : "#ffffff"
+		}
+		function apply() {
+			var saved = null
+			try {
+				saved = localStorage.getItem("theme")
+			} catch (e) {}
+			root.dataset.theme =
+				saved === "dark" || saved === "light"
+					? saved
+					: dark.matches
+						? "dark"
+						: "light"
+			paint()
+		}
+		apply()
+		dark.addEventListener("change", apply)
+		window.addEventListener("storage", apply)
+		window.addEventListener("themechange", paint)
+	})()
+</script>

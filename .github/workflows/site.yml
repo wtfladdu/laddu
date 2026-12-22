@@ -1,0 +1,50 @@
+# laddu.wtf on GitHub Pages: built on every PR that touches it, published when it lands on main.
+# install.sh is part of the site (apps/web/build.ts), so a change to it publishes too.
+name: Site
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - apps/web/**
+      - apps/cli/install.sh
+      - packages/typescript-config/**
+      - bun.lock
+      - .github/workflows/site.yml
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+        working-directory: apps/web
+      - uses: actions/upload-pages-artifact@v5
+        if: github.ref == 'refs/heads/main'
+        with:
+          path: apps/web/dist
+
+  deploy:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    # One at a time, and never cut a running one short.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v5
