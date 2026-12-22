@@ -408,10 +408,6 @@ export function Automations({ bot }: { bot: string }) {
 					<ul className="bg-card divide-y overflow-hidden rounded-xl border">
 						{shown!.map(row)}
 					</ul>
-					<div className="text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-2 text-[13px]">
-						To add one, ask {bot} in Slack:
-						{ask1}
-					</div>
 				</div>
 			)}
 			{open?.is === "edit" && <Edit item={open.item} {...done} />}

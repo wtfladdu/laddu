@@ -1,3 +1,4 @@
+import { insertNewlineContinueMarkupCommand } from "@codemirror/lang-markdown"
 import {
 	syntaxTree,
 	HighlightStyle,
@@ -5,14 +6,16 @@ import {
 } from "@codemirror/language"
 import {
 	Compartment,
-	type EditorState,
+	EditorState,
 	type Extension,
+	Prec,
 	type Range,
 } from "@codemirror/state"
 import {
 	Decoration,
 	type DecorationSet,
 	EditorView,
+	keymap,
 	ViewPlugin,
 	type ViewUpdate,
 	WidgetType,
@@ -201,6 +204,88 @@ function findDirectChildren(node: SyntaxNode, name: string): SyntaxNode[] {
 	return out
 }
 
+/**
+ * Where a list line's own text starts, after its marker ("  2. ", "- [ ] "), or null when it has no
+ * finished marker yet ("-" and "1." may still turn into something else).
+ */
+function listTextStart(state: EditorState, item: SyntaxNode): number | null {
+	const mark = findDirectChild(item, "ListMark")
+	const task = findDirectChild(item, "Task")
+	const last = (task && findDirectChild(task, "TaskMarker")) ?? mark
+	if (!last || state.doc.sliceString(last.to, last.to + 1) !== " ")
+		return null
+	return last.to + 1
+}
+
+/** The marker the cursor is in or before, on a list line: it's drawn as one piece, so no typing in it. */
+function markerAt(
+	state: EditorState,
+	pos: number,
+): { from: number; to: number } | null {
+	const line = state.doc.lineAt(pos)
+	const at = /^[\s>]*(?=(?:[-*+]|\d{1,9}[.)]) )/.exec(line.text)
+	if (!at) return null
+	const mark = syntaxTree(state).resolveInner(line.from + at[0].length, 1)
+	if (mark.name !== "ListMark" || !mark.parent) return null
+	const to = listTextStart(state, mark.parent)
+	return to === null || pos > to ? null : { from: line.from, to }
+}
+
+/**
+ * A list line looks the same with the cursor on it, so nothing jumps: its marker stays drawn, the
+ * cursor steps over it, and Backspace right after it makes the line plain text.
+ */
+const listMarkers: Extension = [
+	EditorState.transactionFilter.of(tr => {
+		const next = tr.newSelection.main
+		if (tr.docChanged || !tr.selection || !next.empty) return tr
+		const marker = markerAt(tr.startState, next.head)
+		if (!marker || next.head === marker.to) return tr
+		const leaving =
+			tr.startState.selection.main.head === marker.to &&
+			!tr.isUserEvent("select.pointer") &&
+			marker.from > 0
+		return [
+			tr,
+			{
+				selection: { anchor: leaving ? marker.from - 1 : marker.to },
+				sequential: true,
+			},
+		]
+	}),
+	// A marker just added in front of the cursor (the list buttons, undo).
+	EditorView.updateListener.of(({ docChanged, state, view }) => {
+		const { head, empty } = state.selection.main
+		const marker = docChanged && empty && markerAt(state, head)
+		if (marker && head < marker.to)
+			view.dispatch({ selection: { anchor: marker.to } })
+	}),
+	Prec.highest(
+		keymap.of([
+			{
+				// Enter on an empty item ends the list.
+				key: "Enter",
+				run: insertNewlineContinueMarkupCommand({
+					nonTightLists: false,
+				}),
+			},
+			{
+				key: "Backspace",
+				run(view) {
+					const { head, empty } = view.state.selection.main
+					const marker = empty && markerAt(view.state, head)
+					if (!marker || head !== marker.to) return false
+					view.dispatch({
+						changes: marker,
+						userEvent: "delete.backward",
+					})
+					return true
+				},
+			},
+		]),
+	),
+]
+
 function safeUrl(raw: string): string | null {
 	const trimmed = raw.trim()
 	if (/^https?:\/\//i.test(trimmed)) return trimmed
@@ -321,7 +406,11 @@ function buildLiveDecorations(view: EditorView): DecorationSet {
 							? node.to + 1
 							: node.to
 					if (active) {
-						addMark(node.from, afterMark, "cm-md-syntax")
+						addMark(
+							node.from,
+							afterMark,
+							"cm-md-syntax cm-md-quote-mark",
+						)
 					} else {
 						addReplace(node.from, afterMark, hideDeco)
 					}
@@ -340,12 +429,9 @@ function buildLiveDecorations(view: EditorView): DecorationSet {
 					const taskMarker = task
 						? findDirectChild(task, "TaskMarker")
 						: null
-					const active = selectionOnLine(
-						state,
-						line.from,
-						line.to,
-						focused,
-					)
+					const active =
+						listTextStart(state, node) === null &&
+						selectionOnLine(state, line.from, line.to, focused)
 
 					if (mark && taskMarker) {
 						const isChecked = /\[[xX]\]/.test(
@@ -722,6 +808,19 @@ const livePreviewPlugin = ViewPlugin.fromClass(
 	},
 	{
 		decorations: v => v.decorations,
+		// The cursor passes a drawn marker or hidden syntax in one step.
+		provide: plugin =>
+			EditorView.atomicRanges.of(view => {
+				const drawn: Range<Decoration>[] = []
+				view.plugin(plugin)?.decorations.between(
+					0,
+					view.state.doc.length,
+					(from, to, deco) => {
+						if (deco.spec.widget) drawn.push(deco.range(from, to))
+					},
+				)
+				return Decoration.set(drawn)
+			}),
 		eventHandlers: {
 			mousedown(event) {
 				if (!(event.metaKey || event.ctrlKey)) return false
@@ -790,6 +889,7 @@ const liveTheme = EditorView.theme(
 			},
 		},
 		".cm-line": {
+			position: "relative",
 			padding: "1px 0",
 		},
 		".cm-line.cm-md-h": {
@@ -850,6 +950,8 @@ const liveTheme = EditorView.theme(
 			paddingBottom: "2px",
 		},
 		".cm-md-bullet-wrap": {
+			// Not the line's own hanging indent, which would push it out of the box.
+			textIndent: "0",
 			display: "inline-flex",
 			alignItems: "center",
 			justifyContent: "flex-end",
@@ -878,6 +980,8 @@ const liveTheme = EditorView.theme(
 			height: "4px",
 		},
 		".cm-md-ordered-wrap": {
+			// Not the line's own hanging indent, which would push it out of the box.
+			textIndent: "0",
 			display: "inline-flex",
 			alignItems: "baseline",
 			justifyContent: "flex-end",
@@ -894,6 +998,8 @@ const liveTheme = EditorView.theme(
 			fontWeight: "500",
 		},
 		".cm-md-checkbox-wrap": {
+			// Not the line's own hanging indent, which would push it out of the box.
+			textIndent: "0",
 			display: "inline-flex",
 			alignItems: "center",
 			justifyContent: "flex-end",
@@ -1007,6 +1113,21 @@ const liveTheme = EditorView.theme(
 		".cm-md-header-mark": {
 			letterSpacing: "0",
 		},
+		// Beside the text, not in front of it, so the text stays where it was.
+		"@media (min-width: 641px)": {
+			".cm-md-header-mark": {
+				position: "absolute",
+				right: "100%",
+				width: "max-content",
+				whiteSpace: "pre",
+				fontSize: "11px",
+				lineHeight: "inherit",
+			},
+		},
+		".cm-md-quote-mark": {
+			position: "absolute",
+			left: "4px",
+		},
 		".cm-md-list-mark": {
 			color: "#8a8a8a",
 		},
@@ -1066,7 +1187,7 @@ export function modeExtensions(mode: EditorMode): Extension {
 	if (mode === "source") {
 		return [sourceTheme, syntaxHighlighting(sourceHighlight)]
 	}
-	return [liveTheme, livePreviewPlugin]
+	return [liveTheme, livePreviewPlugin, listMarkers]
 }
 
 // ---------------------------------------------------------------------------
