@@ -195,7 +195,7 @@ labels and renamed in place when the name changes):
 - **Each container holds only its owner's ChatGPT login.** The bot holds none; a person's login
   is readable only from their own container, by them and by their laddu.
 - There are two images from one Dockerfile: `desktop`, and `light` without the computer (`DESKTOP="false"`),
-  which is less than half the size. CI publishes both for x64 and arm64
+  which is about 1.2 GB smaller. CI publishes both for x64 and arm64
   (`.github/workflows/runtime.yml`), named by Codex's version and a hash of the Dockerfile
   (`agent/runtime-image.ts`). The bot downloads the one it needs, and builds it when that exact one
   isn't published (a changed Dockerfile, say).
