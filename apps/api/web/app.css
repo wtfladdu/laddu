@@ -132,6 +132,19 @@
 	--radius: 10px;
 }
 
+/* laddu waiting: a small hop, squashing a little as it lands. */
+@keyframes hop {
+	0%,
+	100% {
+		transform: scale(1.05, 0.95);
+		transform-origin: 50% 100%;
+	}
+	50% {
+		transform: translateY(-9px) scale(0.98, 1.02);
+		transform-origin: 50% 100%;
+	}
+}
+
 @layer base {
 	* {
 		@apply border-border outline-ring/50;

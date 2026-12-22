@@ -253,7 +253,7 @@ def accounts():
     if git:
         found.append({"name": "Git", "detail": ", ".join(sorted(set(git)))})
     if tailnet := tailscale_profile(read(".local/share/tailscale/tailscaled.state")):
-        found.append({"name": "Tailscale", "detail": f"joined {tailnet} (`tailnet status`)"})
+        found.append({"name": "Tailscale", "detail": f"joined {tailnet}", "hint": "`tailnet status`"})
     ssh = [host for line in (read(".ssh/config") or "").splitlines()
            if (match := re.match(r"\s*Host\s+(.+)", line, re.I))
            for host in match.group(1).split() if not any(char in host for char in "*?!")]
@@ -326,7 +326,8 @@ def show(state):
     lines += [f"  {server['name']}: {server['target']}" + (f" (keys: {', '.join(server['keys'])})" if server["keys"] else "")
               + (f" — {server['note']}" if server["note"] else "") for server in found["mcp"]] or ["  none"]
     lines.append("Accounts signed in on this computer:")
-    lines += [f"  {account['name']}: {account['detail']}" for account in found["accounts"]] or ["  none found"]
+    lines += [f"  {account['name']}: {account['detail']}" + (f" ({account['hint']})" if account.get("hint") else "")
+              for account in found["accounts"]] or ["  none found"]
     print("\n".join(lines))
 
 

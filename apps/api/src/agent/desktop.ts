@@ -74,29 +74,28 @@ const SCREEN = "/screen"
  */
 /**
  * The page shown instead of the desktop when it can't be (these pages, and the viewer's own when
- * the connection ends): laddu, then what happened and what to do, like laddu's Home tab banner, on
- * the banner's flat #282828.
+ * the connection ends): laddu, then what happened and what to do, in the web app's colours
+ * (web/app.css).
  */
 const NOTE_STYLE = [
-	".laddu_screen{position:fixed;inset:0;display:grid;place-items:center;padding:32px;background:#282828;color:#a3a3a0;font:16px/1.5 Inter,system-ui,sans-serif;letter-spacing:normal;-webkit-font-smoothing:antialiased}",
-	".laddu_note{display:flex;align-items:center;gap:36px;max-width:720px}",
-	".laddu_note img{flex:none;width:128px;height:128px;border-radius:28px;object-fit:cover}",
-	".laddu_note h1{margin:0 0 8px;color:#f2f2f0;font-size:30px;font-weight:600;line-height:1.15;letter-spacing:-.02em}",
-	".laddu_note p{margin:0;max-width:30em}",
-	".laddu_button{display:inline-block;margin-top:24px;padding:10px 18px;border:0;border-radius:8px;background:#f2f2f0;color:#1f1f1f;font:600 15px/1.2 Inter,system-ui,sans-serif;text-decoration:none;cursor:pointer}",
-	".laddu_button:hover{background:#fff}",
-	".laddu_button:focus-visible{outline:2px solid #f2f2f0;outline-offset:3px}",
-	".laddu_note details{margin-top:20px;color:#76766f;font-size:14px}",
-	".laddu_note summary{width:max-content;cursor:pointer}",
-	".laddu_note summary:hover{color:#a3a3a0}",
-	".laddu_note details p{margin-top:6px;color:#a3a3a0;overflow-wrap:anywhere;white-space:pre-line}",
-	"@media (max-width:560px){.laddu_note{flex-direction:column;align-items:flex-start;gap:20px}.laddu_note img{width:88px;height:88px;border-radius:20px}.laddu_note h1{font-size:25px}}",
+	".laddu_screen{position:fixed;inset:0;display:grid;place-items:center;padding:24px;background:#0a0a0a;color:#a1a1a1;font:14px/20px Geist,system-ui,sans-serif;letter-spacing:normal;-webkit-font-smoothing:antialiased}",
+	".laddu_note{display:grid;justify-items:center;max-width:380px;text-align:center}",
+	".laddu_note img{width:62px;height:72px;margin-bottom:20px}",
+	".laddu_note h1{margin:0 0 6px;color:#fafafa;font-size:18px;font-weight:600;line-height:24px;text-wrap:balance}",
+	".laddu_note p{margin:0;text-wrap:pretty}",
+	".laddu_button{display:inline-block;margin-top:20px;padding:8px 14px;border:0;border-radius:10px;background:#e5e5e5;color:#171717;font:500 14px/20px Geist,system-ui,sans-serif;text-decoration:none;cursor:pointer;transition:background-color .15s ease}",
+	".laddu_button:hover{background:#cfcfcf}",
+	".laddu_button:focus-visible{outline:none;box-shadow:0 0 0 3px rgb(115 115 115/50%)}",
+	".laddu_note details{margin-top:20px;font-size:13px}",
+	".laddu_note summary{width:max-content;margin-inline:auto;cursor:pointer}",
+	".laddu_note summary:hover{color:#fafafa}",
+	".laddu_note details p{margin-top:6px;overflow-wrap:anywhere;white-space:pre-line}",
 ].join("")
 const VIEWER_STYLE = [
 	NOTE_STYLE,
-	// The desktop: the whole window, on laddu's charcoal where its shape doesn't fill it.
-	"html,body{background:#282828!important;font-family:Inter,system-ui,sans-serif}",
-	"#noVNC_container{position:fixed;inset:0;width:auto;height:auto;margin:0;padding:0;background:#282828!important;overflow:hidden!important}",
+	// The desktop: the whole window, on the page's black where its shape doesn't fill it.
+	"html,body{background:#0a0a0a!important;font-family:Geist,system-ui,sans-serif}",
+	"#noVNC_container{position:fixed;inset:0;width:auto;height:auto;margin:0;padding:0;background:#0a0a0a!important;overflow:hidden!important}",
 	"#noVNC_container>div:not([id^=laddu_]){background:transparent!important}",
 	// The person's own cursor, always: the desktop has none of its own (runtime/desktop), and the
 	// viewer would otherwise hide theirs over the screen or draw a stand-in that follows it. laddu's
@@ -104,7 +103,7 @@ const VIEWER_STYLE = [
 	// until they take control.
 	"#noVNC_container canvas{cursor:default!important}",
 	"canvas[style*='65535']{display:none!important}",
-	// laddu's cursor: Codex's arrow, moved by VIEWER_CONTROL (springs, not transitions), with a ripple
+	// laddu's cursor: a black arrow with a white edge and a blue glow, as in Control My Mac, moved by VIEWER_CONTROL (springs, not transitions), with a ripple
 	// on each click. Hidden while the person has control, and whenever there's no desktop to draw it on.
 	"#laddu_cursor{position:absolute;left:0;top:0;z-index:3;pointer-events:none;opacity:0;transition:opacity .25s ease;will-change:transform}",
 	// Turned and squashed about the tip, which is #laddu_cursor's corner: the tip stays on laddu's point.
@@ -113,7 +112,7 @@ const VIEWER_STYLE = [
 	"@keyframes laddu_appear{from{scale:.4;filter:blur(5px)}}",
 	"#laddu_cursor.seen{opacity:1}",
 	":root.laddu_in_control #laddu_cursor,:root:not(.noVNC_connected) #laddu_cursor{opacity:0!important}",
-	"#laddu_cursor svg{display:block;margin:-4.15px 0 0 -4.15px;filter:drop-shadow(0 2px 6px rgba(15,40,90,.35));transition:transform .12s ease}",
+	"#laddu_cursor svg{display:block;overflow:visible;margin:-3.23px 0 0 -3.83px;filter:drop-shadow(0 0 5px rgb(51 156 255/.9)) drop-shadow(0 0 12px rgb(51 156 255/.5));transition:transform .12s ease}",
 	"#laddu_cursor.press svg{transform:scale(.8)}",
 	// When it first shows, a wiggle about its middle (VIEWER_CONTROL), so it's easy to find.
 	"#laddu_cursor svg{transform-origin:50% 50%}",
@@ -125,26 +124,25 @@ const VIEWER_STYLE = [
 	// Disconnected: what happened, over everything.
 	"#laddu_lost{display:none;z-index:20}",
 	":root.noVNC_disconnected #laddu_lost,:root.laddu_failed #laddu_lost{display:grid}",
-	// The loading screen (KasmVNC's logo on white): laddu bobbing on its charcoal instead, and our words.
-	"#noVNC_transition{z-index:10;background:#282828!important;color:#a3a3a0!important;flex-direction:column;align-items:center;justify-content:center;gap:20px;font-family:Inter,system-ui,sans-serif}",
-	"#noVNC_transition::before{content:'';width:128px;height:128px;border-radius:28px;background:url(/_laddu/bot-picture) center/cover no-repeat;animation:laddu_bob 1.6s ease-in-out infinite}",
-	"@media (prefers-reduced-motion:reduce){#noVNC_transition::before{animation:none}}",
-	"@keyframes laddu_bob{0%,100%{transform:translateY(0)}50%{transform:translateY(-10px)}}",
+	// The loading screen (KasmVNC's logo on white): laddu instead, and our words. The Computer page
+	// covers it with its own until there's a picture (web/computer.tsx); this is for /screen/ by itself.
+	"#noVNC_transition{z-index:10;background:#0a0a0a!important;color:#a1a1a1!important;flex-direction:column;align-items:center;justify-content:center;gap:16px;font-family:Geist,system-ui,sans-serif}",
+	"#noVNC_transition::before{content:'';width:62px;height:72px;background:url(/_laddu/mascot.svg) center/contain no-repeat}",
 	"#noVNC_transition .noVNC_spinner{display:none}",
-	"#noVNC_transition_text{margin:0!important;font-size:16px!important;letter-spacing:normal!important}",
+	"#noVNC_transition_text{margin:0!important;font-size:14px!important;letter-spacing:normal!important}",
 	".noVNC_loading #noVNC_transition_text,:root.noVNC_connecting #noVNC_transition_text{font-size:0!important;display:block!important;text-align:center}",
-	".noVNC_loading #noVNC_transition_text::after,:root.noVNC_connecting #noVNC_transition_text::after{content:'Starting laddu’s computer…';font-size:16px}",
+	".noVNC_loading #noVNC_transition_text::after,:root.noVNC_connecting #noVNC_transition_text::after{content:'Opening laddu’s computer…';font-size:14px}",
 	// The side toolbar (keys, clipboard, settings, disconnect…) and its logo, the connect dialog,
 	// the toast naming the stream mode on connect ("JPEG/WEBP (Images)") and the status banner
 	// ("Connected (encrypted) to x11", errors): nobody needs them here. Errors go on the card.
 	"#noVNC_control_bar_anchor,#noVNC_control_bar_hint,.noVNC_logo,#noVNC_notification_overlay,#noVNC_connect_dlg,#noVNC_status{display:none!important}",
 ].join("")
 const VIEWER_FONT =
-	'<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400..700&display=swap">'
+	'<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..700&display=swap">'
 
 /** Pictures served to anyone: nothing private. The bot's own is `/_laddu/bot-picture` (web/bot-picture.ts). */
 const ASSETS = Bun.fileURLToPath(new URL("../../assets/", import.meta.url))
-const ASSET_NAMES = new Set(["home-banner.png"])
+const ASSET_NAMES = new Set(["home-banner.png", "mascot.svg"])
 
 /** The viewer retitles the tab once connected ("x11 - KasmVNC"); this puts it back. */
 const VIEWER_TITLE = `<script>new MutationObserver(() => { if (document.title !== "laddu's computer") document.title = "laddu's computer" }).observe(document.querySelector("title"), { childList: true, characterData: true, subtree: true })</script>`
@@ -207,7 +205,24 @@ const VIEWER_CONTROL = `<script>addEventListener("DOMContentLoaded", () => {
 		viewOnly.checked = on
 		viewOnly.dispatchEvent(new Event("change"))
 	}
-	const report = () => parent.postMessage({ laddu: "screen", connected: root.classList.contains("noVNC_connected"), control: mine }, location.origin)
+	// \`connected\`: there's a picture to look at. \`stopped\`: something else to read instead (#laddu_lost).
+	let drawn = false
+	const stopped = () => root.classList.contains("noVNC_disconnected") || root.classList.contains("laddu_failed")
+	const report = () => parent.postMessage({ laddu: "screen", connected: drawn && !stopped(), stopped: stopped(), control: mine }, location.origin)
+	// The viewer says it's connected while its canvas is still black. Look for a pixel that isn't,
+	// for up to 5 s: the desktop could really be black.
+	const sample = Object.assign(document.createElement("canvas"), { width: 16, height: 16 }).getContext("2d", { willReadFrequently: true })
+	const waitForPicture = (until = performance.now() + 5000) => {
+		if (stopped()) return
+		const canvas = screen()
+		if (canvas) {
+			sample.drawImage(canvas, 0, 0, 16, 16)
+			drawn = sample.getImageData(0, 0, 16, 16).data.some((value, i) => i % 4 < 3 && value > 8)
+		}
+		drawn ||= performance.now() > until
+		if (drawn) report()
+		else setTimeout(waitForPicture, 50, until)
+	}
 	const set = on => {
 		if (on === mine) return
 		mine = on
@@ -246,13 +261,17 @@ const VIEWER_CONTROL = `<script>addEventListener("DOMContentLoaded", () => {
 				if (event.cancelable && type !== "pointermove" && type !== "mousemove") event.preventDefault()
 			}
 		}, { capture: true, passive: false })
-	addEventListener("pagehide", () => set(false))
+	addEventListener("pagehide", () => {
+		set(false)
+		// Starting over (Reconnect): the page around it shows it's loading.
+		parent.postMessage({ laddu: "screen", connected: false, stopped: false, control: false }, location.origin)
+	})
 	document.addEventListener("visibilitychange", () => { if (document.hidden) set(false) })
 
 	// Disconnected: what happened, and Reconnect (a fresh page: if the link has run out meanwhile,
 	// that's the page saying so). The viewer's own error, if any, is its status banner's text.
 	// Never connected, with errors (VIEWER_ERRORS): the viewer broke, and the same, to reload.
-	const lost = make("laddu_lost", '<div class="laddu_note" role="alert"><img src="/_laddu/bot-picture" alt=""><div><h1></h1><p></p><button class="laddu_button" type="button">Reconnect</button><details hidden><summary>Error details</summary><p></p></details></div></div>')
+	const lost = make("laddu_lost", '<div class="laddu_note" role="alert"><img src="/_laddu/mascot.svg" alt=""><div><h1></h1><p></p><button class="laddu_button" type="button">Reconnect</button><details hidden><summary>Error details</summary><p></p></details></div></div>')
 	lost.className = "laddu_screen"
 	document.body.append(lost)
 	lost.querySelector("button").addEventListener("click", () => location.reload())
@@ -268,10 +287,14 @@ const VIEWER_CONTROL = `<script>addEventListener("DOMContentLoaded", () => {
 		if (connected || root.classList.contains("noVNC_disconnected") || !ladduErrors.length) return
 		tellLost("Couldn’t open laddu’s computer", "Something went wrong while loading it. Reload to try again.", ladduErrors.join("\\n"), "Reload")
 		root.classList.add("laddu_failed")
+		report()
 	}, 20000)
 	new MutationObserver(() => {
 		// Once connected, the desktop takes the window's size (once the viewer knows it can ask).
-		if (root.classList.contains("noVNC_connected") && !connected) setTimeout(fit, 1000)
+		if (root.classList.contains("noVNC_connected") && !connected) {
+			setTimeout(fit, 1000)
+			waitForPicture()
+		}
 		if (root.classList.contains("noVNC_connected")) connected = true
 		report()
 		if (!root.classList.contains("noVNC_disconnected")) return
@@ -287,9 +310,9 @@ const VIEWER_CONTROL = `<script>addEventListener("DOMContentLoaded", () => {
 	}).observe(root, { attributes: true, attributeFilter: ["class"] })
 
 	// laddu's cursor, from the desktop's events (/_laddu/events): where its pointer is, and its clicks.
-	// Codex's computer-use cursor: its arrow (the ChatGPT app's cursor icon), glassy pale blue in a white rim.
+	// The arrow is Control My Mac's: black, in a thick white edge.
 	// #laddu_cursor sits on the tip; .laddu_body turns and squashes about the tip; the svg presses and wiggles.
-	const cursor = make("laddu_cursor", '<div class="laddu_body"><svg width="27" height="27" viewBox="0 0 24 24"><path d="M3.10042 6.29005C2.40168 4.30935 4.30916 2.40186 6.28987 3.1006L18.8719 7.54103C20.9168 8.263 21.1141 11.0361 19.2801 12.0693L19.0965 12.1641L14.535 14.293C14.4552 14.3302 14.3867 14.3878 14.3367 14.459L14.2928 14.5352L12.1639 19.0967C11.2172 21.1253 8.2861 20.9829 7.54084 18.8721L3.10042 6.29005Z" fill="#c4d8fb" fill-opacity=".72"/><path d="M3.10042 6.29005C2.40168 4.30935 4.30916 2.40186 6.28987 3.1006L18.8719 7.54103C20.9168 8.263 21.1141 11.0361 19.2801 12.0693L19.0965 12.1641L14.535 14.293C14.4552 14.3302 14.3867 14.3878 14.3367 14.459L14.2928 14.5352L12.1639 19.0967C11.2172 21.1253 8.2861 20.9829 7.54084 18.8721L3.10042 6.29005ZM5.62483 4.98732C5.22864 4.84749 4.8473 5.22882 4.98713 5.62501L9.42756 18.2061C9.57668 18.6281 10.162 18.6566 10.3514 18.251L12.4803 13.6895L12.5819 13.4942C12.8374 13.0525 13.2237 12.6977 13.6893 12.4805L18.2508 10.3516C18.6564 10.1622 18.6279 9.57686 18.2059 9.42775L5.62483 4.98732Z" fill="#fff" fill-rule="evenodd"/></svg></div>')
+	const cursor = make("laddu_cursor", '<div class="laddu_body"><svg width="19.55" height="20.4" viewBox="0 0 23 24"><g stroke-linejoin="round"><path d="M5.9 5.7 18.4 10.1 13.7 11.5Q12.4 11.9 12 13.2L10.1 18.5Z" fill="none" stroke="#fff" stroke-width="4.6"/><path d="M5.9 5.7 18.4 10.1 13.7 11.5Q12.4 11.9 12 13.2L10.1 18.5Z" stroke="#000" stroke-width="1.7"/></g></svg></div>')
 	box.append(cursor)
 	const body = cursor.querySelector(".laddu_body")
 	let at = null
@@ -817,7 +840,7 @@ const page = (
 ) =>
 	new Response(
 		named(
-			`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${Bun.escapeHTML(systemName())}</title>${faviconLinks}${VIEWER_FONT}<style>body{margin:0}${NOTE_STYLE}</style><main class="laddu_screen"><div class="laddu_note"><img src="/_laddu/bot-picture" alt=""><div><h1>${title}</h1><p>${text}</p>${!action ? "" : action.post ? `<form method="post" action="${action.href}" target="_top"><button class="laddu_button">${action.label}</button></form>` : `<a class="laddu_button" href="${action.href}" target="${action.href ? "_top" : "_self"}">${action.label}</a>`}</div></div></main></html>`,
+			`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${Bun.escapeHTML(systemName())}</title>${faviconLinks}${VIEWER_FONT}<style>body{margin:0}${NOTE_STYLE}</style><main class="laddu_screen"><div class="laddu_note"><img src="/_laddu/mascot.svg" alt=""><div><h1>${title}</h1><p>${text}</p>${!action ? "" : action.post ? `<form method="post" action="${action.href}" target="_top"><button class="laddu_button">${action.label}</button></form>` : `<a class="laddu_button" href="${action.href}" target="${action.href ? "_top" : "_self"}">${action.label}</a>`}</div></div></main></html>`,
 		),
 		{
 			status,

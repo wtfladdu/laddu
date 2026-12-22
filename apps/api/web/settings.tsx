@@ -13,12 +13,12 @@ import {
 	ExternalLinkIcon,
 	ImageUpIcon,
 	MailIcon,
-	MonitorIcon,
 	PlugIcon,
 	PlusIcon,
 	RotateCcwIcon,
 	Trash2Icon,
 	UnplugIcon,
+	SquareTerminalIcon,
 } from "lucide-react"
 import {
 	type ReactNode,
@@ -48,6 +48,7 @@ import {
 	Problem,
 	Tag,
 } from "./parts"
+import { ServiceLogo } from "./services"
 import { Button } from "./ui/button"
 import {
 	Dialog,
@@ -180,7 +181,7 @@ function Setting({
 	about?: ReactNode
 	icon?: ReactNode
 	htmlFor?: string
-	children: ReactNode
+	children?: ReactNode
 }) {
 	return (
 		<div className="flex min-h-14 flex-wrap items-center gap-x-4 gap-y-3 p-4">
@@ -552,6 +553,8 @@ function LookEdit({
 }) {
 	const [name, setName] = useState(look.name)
 	const [file, setFile] = useState<File | null>(null)
+	const [problem, setProblem] = useState<string | null>(null)
+	const [over, setOver] = useState(false)
 	const [preview, setPreview] = useState<string | null>(null)
 	const picker = useRef<HTMLInputElement>(null)
 	useEffect(() => {
@@ -560,6 +563,54 @@ function LookEdit({
 		setPreview(url)
 		return () => URL.revokeObjectURL(url)
 	}, [file])
+	// Dropped anywhere on the page or pasted. One that misses must not make the browser open it.
+	useEffect(() => {
+		if (!look.canUpload) return
+		const take = (files: FileList | undefined) => {
+			const picture = [...(files ?? [])].find(one =>
+				one.type.startsWith("image/"),
+			)
+			if (picture) setFile(picture)
+			setProblem(picture ? null : "That isn’t a picture.")
+		}
+		const hasFiles = (event: DragEvent) =>
+			!!event.dataTransfer?.types.includes("Files")
+		const drag = (event: DragEvent) => {
+			if (!hasFiles(event)) return
+			event.preventDefault()
+			setOver(true)
+		}
+		// Leaving the page has nowhere it's going to; moving between elements does.
+		const leave = (event: DragEvent) =>
+			!event.relatedTarget && setOver(false)
+		const drop = (event: DragEvent) => {
+			setOver(false)
+			if (!hasFiles(event)) return
+			event.preventDefault()
+			take(event.dataTransfer?.files)
+		}
+		const paste = (event: ClipboardEvent) => {
+			if (event.clipboardData?.files.length)
+				take(event.clipboardData.files)
+		}
+		addEventListener("dragover", drag)
+		addEventListener("dragleave", leave)
+		addEventListener("drop", drop)
+		addEventListener("paste", paste)
+		return () => {
+			removeEventListener("dragover", drag)
+			removeEventListener("dragleave", leave)
+			removeEventListener("drop", drop)
+			removeEventListener("paste", paste)
+		}
+	}, [look.canUpload])
+	const picture = (
+		<img
+			src={preview ?? look.picture ?? "/_laddu/bot-picture"}
+			alt=""
+			className="size-14 shrink-0 rounded-xl object-cover"
+		/>
+	)
 	return (
 		<Modal
 			title="Name and picture"
@@ -575,57 +626,58 @@ function LookEdit({
 			}}
 			onClose={onClose}
 		>
-			<div className="flex items-center gap-4">
-				<button
-					type="button"
-					aria-label="Choose a picture"
-					disabled={!look.canUpload}
-					onClick={() => picker.current?.click()}
-					className="group relative size-16 shrink-0 cursor-pointer overflow-hidden rounded-xl border disabled:cursor-default"
-				>
-					<img
-						src={preview ?? look.picture ?? "/_laddu/bot-picture"}
-						alt=""
-						className="size-full object-cover"
-					/>
-					{look.canUpload && (
-						<span className="absolute inset-0 grid place-items-center bg-black/55 opacity-0 transition-opacity group-hover:opacity-100 [&_svg]:size-5">
-							<ImageUpIcon />
+			{look.canUpload ? (
+				<div className="grid gap-2">
+					<button
+						type="button"
+						onClick={() => picker.current?.click()}
+						className={`focus-visible:border-ring focus-visible:ring-ring/50 flex cursor-pointer items-center gap-4 rounded-xl border border-dashed p-3 text-left transition-colors outline-none focus-visible:ring-3 ${over ? "border-foreground/60 bg-accent" : "border-input hover:bg-accent/50"}`}
+					>
+						{picture}
+						<span className="grid gap-0.5">
+							<span className="flex items-center gap-1.5 font-medium [&_svg]:size-4">
+								<ImageUpIcon />
+								{over
+									? "Drop it to use it"
+									: file
+										? "Choose another picture"
+										: "Choose a picture"}
+							</span>
+							<span className="text-muted-foreground text-[13px] pointer-coarse:hidden">
+								{over
+									? "Anywhere on the page works"
+									: "or drop or paste one here"}
+							</span>
 						</span>
-					)}
-				</button>
-				{!look.canUpload && (
+					</button>
+					<input
+						ref={picker}
+						type="file"
+						accept="image/*"
+						className="hidden"
+						onChange={event => {
+							const chosen = event.target.files?.[0]
+							if (!chosen) return
+							setFile(chosen)
+							setProblem(null)
+						}}
+					/>
+					<Problem>{problem}</Problem>
+				</div>
+			) : (
+				<div className="flex items-center gap-4">
+					{picture}
 					<p className="text-muted-foreground text-[13px]">
 						The picture can’t be changed here: this bot has no
 						public address for Slack to load it from.
 					</p>
-				)}
-				{look.canUpload && (
-					<>
-						<input
-							ref={picker}
-							type="file"
-							accept="image/*"
-							className="hidden"
-							onChange={event =>
-								setFile(event.target.files?.[0] ?? null)
-							}
-						/>
-						<Button
-							type="button"
-							variant="outline"
-							size="sm"
-							onClick={() => picker.current?.click()}
-						>
-							<ImageUpIcon /> Choose a picture
-						</Button>
-					</>
-				)}
-			</div>
+				</div>
+			)}
 			<div className="grid gap-2">
 				<Label htmlFor="look-name">Name</Label>
 				<Input
 					id="look-name"
+					autoFocus
 					maxLength={40}
 					placeholder={look.bot}
 					autoComplete="off"
@@ -1201,6 +1253,26 @@ function toolDetail(detail: string) {
 	)
 }
 
+/** Whose logo a sign-in found on its computer gets, and what it's for when the details don't say. */
+const SIGN_INS: Record<
+	string,
+	{ logo?: [name: string, site: string]; about?: string; title?: string }
+> = {
+	AWS: { logo: ["AWS", "aws.amazon.com"] },
+	"GitHub CLI": { logo: ["GITHUB", "github.com"] },
+	"Azure CLI": { logo: ["AZURE", "azure.microsoft.com"] },
+	"Google Cloud": { logo: ["GOOGLE_CLOUD", "cloud.google.com"] },
+	Kubernetes: { logo: ["KUBERNETES", "kubernetes.io"] },
+	"Docker registries": { logo: ["DOCKER", "docker.com"] },
+	npm: { logo: ["NPM", "npmjs.com"] },
+	Git: { logo: ["GIT", "git-scm.com"] },
+	Tailscale: {
+		logo: ["TAILSCALE", "tailscale.com"],
+		about: "Puts its computer on your private network:",
+	},
+	"Computers over SSH": { title: "SSH", about: "It can sign in to" },
+}
+
 function ToolList() {
 	const { data, error, load } = useData<Tools>("/api/settings/tools")
 	const [removing, setRemoving] = useState<string | null>(null)
@@ -1231,22 +1303,32 @@ function ToolList() {
 							</More>
 						</Setting>
 					))}
-					{data.accounts.map(account => (
-						<Setting
-							key={account.name}
-							title={account.name}
-							icon={
-								<Mark tone="plain">
-									<MonitorIcon />
-								</Mark>
-							}
-							about={toolDetail(account.detail)}
-						>
-							<span className="text-muted-foreground text-[13px]">
-								Signed in on its computer
-							</span>
-						</Setting>
-					))}
+					{data.accounts.map(({ name, detail }) => {
+						const { logo, about, title } = SIGN_INS[name] ?? {}
+						return (
+							<Setting
+								key={name}
+								title={title ?? name}
+								icon={
+									logo ? (
+										<ServiceLogo
+											name={logo[0]}
+											site={logo[1]}
+										/>
+									) : (
+										<Mark tone="plain">
+											<SquareTerminalIcon />
+										</Mark>
+									)
+								}
+								about={toolDetail(
+									about
+										? `${about} ${detail.replace(/^joined /, "")}`
+										: detail,
+								)}
+							/>
+						)
+					})}
 				</Rows>
 			)}
 			{removing && (

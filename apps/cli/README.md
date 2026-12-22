@@ -1,7 +1,7 @@
 # laddu
 
 Set up and run **laddu**, an AI teammate in Slack, on a Linux server. Each person uses their own
-AI subscription (ChatGPT, Claude) or OpenCode's free models. laddu is open source (MIT) and free
+AI plan (ChatGPT, Claude, Google or OpenCode). laddu is open source (MIT) and free
 forever. More at [github.com/wtfladdu/laddu](https://github.com/wtfladdu/laddu).
 
 ```sh
