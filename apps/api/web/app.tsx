@@ -12,6 +12,7 @@ import {
 import { createRoot } from "react-dom/client"
 import "./app.css"
 import { Computer } from "./computer"
+import { Keys } from "./keys"
 import { Skills } from "./skills"
 import { Groups } from "./groups"
 import { signIn } from "./ui"
@@ -37,6 +38,15 @@ const PAGES = {
 		label: "Skills",
 		icon: (
 			<path d="M8 2l1.7 4.3L14 8l-4.3 1.7L8 14l-1.7-4.3L2 8l4.3-1.7z" />
+		),
+	},
+	"/keys": {
+		label: "Keys",
+		icon: (
+			<>
+				<circle cx="5.5" cy="10.5" r="3" />
+				<path d="M7.7 8.3L13.5 2.5M11 5l2 2" />
+			</>
 		),
 	},
 	"/groups": {
@@ -207,6 +217,8 @@ function App() {
 			</header>
 			{path === "/computer" ? (
 				<Computer bot={me.bot} />
+			) : path === "/keys" ? (
+				<Keys />
 			) : path === "/groups" ? (
 				<Groups />
 			) : (

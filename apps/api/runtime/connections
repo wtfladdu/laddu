@@ -28,7 +28,7 @@ shared one only in the channel it was shared into, theirs everywhere else; with 
 ones and no clear winner, use `share choose-key NAME` to ask privately and remember the choice here.
 
 For the bot (not for you to use): connections json, connections key save NAME [--note "…"] (the
-value on stdin), connections key export NAME, connections sync, connections agy-run.
+value on stdin), connections key export NAME, connections key values, connections sync, connections agy-run.
 """
 import argparse
 import json
@@ -369,6 +369,7 @@ def main():
     key.add_parser("remove").add_argument("name")
     key.add_parser("export").add_argument("name")
     key.add_parser("list")
+    key.add_parser("values")
     mcp = commands.add_parser("mcp").add_subparsers(dest="action", required=True)
     add = mcp.add_parser("add")
     add.add_argument("name")
@@ -401,6 +402,9 @@ def main():
             if value is None:
                 sys.exit(f"error: no key called {args.name}.")
             return sys.stdout.write(value)
+        if args.action == "values":
+            # Only for the bot, to keep these out of what it posts; never print it otherwise.
+            return print(json.dumps([{"name": name, "value": key_value(name) or ""} for name in state["keys"]]))
         if args.action == "request":
             return bot("POST", "/keys/request", {"name": args.name, "note": args.note})
         if args.action == "save":

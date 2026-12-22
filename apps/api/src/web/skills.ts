@@ -3,7 +3,6 @@
  * share. Everything runs as the signed-in person the gateway passes in; which share a request is
  * about is checked against them again here, live, like a click in Slack.
  */
-import type { App } from "@slack/bolt"
 import {
 	dropStaged,
 	type ExportedFile,
@@ -11,7 +10,6 @@ import {
 	validSkillName,
 } from "../agent/shared"
 import { runTool } from "../agent/tools"
-import type { BotConfig } from "../config"
 import {
 	activeFor,
 	choose,
@@ -42,21 +40,9 @@ import {
 	syncPerson,
 	unpublish,
 } from "../slack/shares"
+import { type Deps, failed, json, namesOf, Problem } from "./api"
 import { diffLines, type Line } from "./diff"
 import type { Person } from "./sessions"
-
-type WebClient = App["client"]
-type Deps = { config: BotConfig; client: WebClient }
-
-/** Something the person can fix or should know; anything else is logged and kept vague. */
-class Problem extends Error {
-	constructor(
-		message: string,
-		readonly status = 400,
-	) {
-		super(message)
-	}
-}
 
 const strings = (value: unknown): string[] =>
 	Array.isArray(value)
@@ -69,9 +55,6 @@ const MAX_TEXT = 200_000
 const DRAFT_MS = 10 * 60_000
 /** Shares being confirmed on the page. In memory: a restart just means pressing Share again. */
 const drafts = new Map<string, PendingShare>()
-
-const json = (value: unknown, status = 200) =>
-	Response.json(value, { status, headers: { "cache-control": "no-store" } })
 
 /** The description in a SKILL.md, on one line. */
 function describe(text: string): string {
@@ -177,19 +160,12 @@ const versionOf = (
 		: null
 }
 
-async function names({ client }: Deps, person: Person) {
-	const known = new Map(
-		(await people(client, person.teamId)).map(({ id, name }) => [id, name]),
-	)
-	return (id: string) => known.get(id) ?? "Someone who left"
-}
-
 async function overview(deps: Deps, person: Person) {
 	const store = await shares()
 	const [own, isMember, nameOf] = await Promise.all([
 		ownSkills(deps, person),
 		membership(deps.client, store, person),
-		names(deps, person),
+		namesOf(deps, person),
 	])
 	const state = store.people[personKey(person)]
 	const active = activeFor(store, person, isMember, "skill")
@@ -258,7 +234,11 @@ async function overview(deps: Deps, person: Person) {
 }
 
 /** The share a request is about, if it's theirs to see right now. */
-async function sharedWith({ client }: Deps, person: Person, id: string) {
+async function sharedWith(
+	{ client, config }: Deps,
+	person: Person,
+	id: string,
+) {
 	const store = await shares()
 	const item = store.items.find(
 		entry => entry.id === id && entry.kind === "skill",
@@ -266,7 +246,7 @@ async function sharedWith({ client }: Deps, person: Person, id: string) {
 	if (
 		!item ||
 		(item.stopped && versionOf(store, person, item) === null) ||
-		!(await mayUse(client, item, person))
+		!(await mayUse(client, item, person, config))
 	)
 		throw new Problem("This skill isn’t shared with you any more.", 404)
 	return { store, item }
@@ -456,6 +436,7 @@ async function draft(
 		deps.config,
 		{ ...person, channel: "", threadTs: "" },
 		{
+			kind: input.kind === "key" ? "key" : "skill",
 			name: String(input.name ?? ""),
 			scope,
 			note: String(input.note ?? ""),
@@ -467,7 +448,7 @@ async function draft(
 }
 
 async function preview(deps: Deps, pending: PendingShare, current?: number) {
-	const nameOf = await names(deps, pending)
+	const nameOf = await namesOf(deps, pending)
 	return {
 		id: pending.id,
 		to: scopeLabel(pending.scope, nameOf),
@@ -602,12 +583,15 @@ export async function skillsApi(
 				const item = (await shares()).items.find(
 					entry =>
 						entry.id === id &&
-						entry.kind === "skill" &&
 						entry.teamId === person.teamId &&
 						entry.publisher === person.userId,
 				)
 				if (item)
-					await unpublish(deps.client, item, input.recall === true)
+					await unpublish(
+						deps.client,
+						item,
+						item.kind === "key" || input.recall === true,
+					)
 				break
 			}
 			default:
@@ -615,11 +599,6 @@ export async function skillsApi(
 		}
 		return json({ done: true })
 	} catch (error) {
-		if (error instanceof Problem)
-			return json({ error: error.message }, error.status)
-		if (error instanceof ShareError)
-			return json({ error: error.message }, 400)
-		console.warn(`[web] ${request.method} ${path} failed`, error)
-		return json({ error: "That didn’t work. Try again." }, 502)
+		return failed(request, path, error)
 	}
 }

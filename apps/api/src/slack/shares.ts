@@ -6,8 +6,7 @@
  *   person exactly what was understood: the skill, its files, who it reaches. Approve publishes it;
  *   Something else… opens a box to correct the request, which goes back to laddu; Deny drops it.
  * - **Recipient**: each skill asks once, Add or Decline, and a new version asks again, Update or Not
- *   now. Keys also offer auto-sync: once they auto-sync a source, later keys from it arrive with a
- *   quiet one-line note (Pin / Unsubscribe).
+ *   now. A key is just there, with a one-line note and Remove, and follows the owner's value.
  * - **Home tab**: where each shared skill came from and its version, with controls; what they've
  *   shared, with Revoke; and a switch for admins' shares to Everyone.
  *
@@ -89,6 +88,7 @@ import {
 } from "../shares"
 import { object, requireMember, resolveChannel } from "./api"
 import { refreshHome } from "./home"
+import { onKeySaved } from "./keys"
 import { people, recipient } from "./messaging"
 import { systemName } from "./system"
 
@@ -247,10 +247,11 @@ export async function mayUse(
 	client: WebClient,
 	item: SharedItem,
 	person: Person,
+	cfg = config,
 ): Promise<boolean> {
 	if (item.teamId === person.teamId && item.publisher === person.userId)
 		return true
-	if (!isAllowed(config, person.userId)) return false
+	if (!isAllowed(cfg, person.userId)) return false
 	const inside = new Set(
 		(await shares()).groups.flatMap(group =>
 			group.members.includes(person.userId) ? [`group:${group.id}`] : [],
@@ -534,7 +535,7 @@ function senderBlocks(pending: PendingShare, current?: SharedItem): Block[] {
 			],
 		},
 		context(
-			`${pending.kind === "key" ? `:warning:  Their ${systemName()}s can read and use this key until you stop sharing it. ` : ""}${pending.kind === "skill" ? "Each person chooses whether to add it, and whether to update when you share a new version. They get a read-only copy. Their own skills take priority by default." : "Each person is asked once; if they accept auto-sync, updates you share later reach them on their own. They get a read-only copy."} ${pending.ephemeral ? "Only you can see this." : `For <@${pending.userId}> only.`}`,
+			`${pending.kind === "key" ? `:warning:  Their ${systemName()}s can read and use this key until you stop sharing it. ` : ""}${pending.kind === "skill" ? "Each person chooses whether to add it, and whether to update when you share a new version. They get a read-only copy. Their own skills take priority by default." : "If you replace the key, they get the new one."} ${pending.ephemeral ? "Only you can see this." : `For <@${pending.userId}> only.`}`,
 		),
 	]
 }
@@ -809,6 +810,59 @@ export async function prepareShare(
 	return `Not shared yet: they have a private card with exactly what will be shared and with whom (Approve / Something else… / Deny). Don't retry it or share it another way. End your turn now, replying with just [REACT:hourglass_flowing_sand]: the card is your message. Their decision comes back to you as their next message.`
 }
 
+/**
+ * They replaced the value of a key they share: everyone it's shared with gets the new one, under the
+ * same share, with no card. They agreed to share this key, and the old value may no longer work.
+ */
+export async function republishKey(
+	client: WebClient,
+	cfg: BotConfig,
+	person: Person,
+	name: string,
+): Promise<void> {
+	const store = await shares()
+	const mine = store.items.filter(
+		item =>
+			item.kind === "key" &&
+			item.name === name &&
+			item.teamId === person.teamId &&
+			item.publisher === person.userId,
+	)
+	if (!mine.length) return
+	const files = await exportKey(cfg, person, name)
+	const hash = await secretHashAsync(files[0]!.data)
+	for (const item of mine) {
+		if (item.hash === hash) continue
+		const id = crypto.randomUUID()
+		await stage(id, files)
+		// Unshared while its value was being read: it stays unshared.
+		if (!store.items.includes(item)) {
+			await dropStaged(id)
+			continue
+		}
+		await promote(id, item.id, item.version + 1)
+		const { id: _id, version: _version, ...draft } = item
+		publish(store, { ...draft, hash })
+		await saveShares()
+		const reached = (
+			await recipientsFor(
+				client,
+				cfg,
+				item.teamId,
+				item.publisher,
+				item.scope,
+			)
+		).map(userId => ({ teamId: item.teamId, userId }))
+		for (const them of reached)
+			await deliver(client, store, them, item, false).catch(error =>
+				console.warn(`[shares] couldn't tell ${them.userId}`, error),
+			)
+		await saveShares()
+		await syncAll(client, reached)
+	}
+	await pruneContent(versionsInUse(store))
+}
+
 // ---- recipients ---------------------------------------------------------------------------
 
 const where = (item: SharedItem) =>
@@ -836,56 +890,28 @@ function offerBlocks(item: SharedItem, offer: Offer, update: boolean): Block[] {
 					? `:inbox_tray:  <@${item.publisher}> updated ${what} they shared ${where(item)} (v${item.version}).`
 					: `:inbox_tray:  <@${item.publisher}> shared ${what} ${where(item)}.`,
 				...(item.note ? [`> ${escape(clip(item.note, 280))}`] : []),
-				...(item.kind === "key"
-					? [
-							`Your ${systemName()} can use it for you; nobody sees its value in Slack.`,
-						]
-					: [
-							changes ||
-								`Files: ${files}${item.files.length > 10 ? ` and ${item.files.length - 10} more` : ""}`,
-						]),
+				changes ||
+					`Files: ${files}${item.files.length > 10 ? ` and ${item.files.length - 10} more` : ""}`,
 			].join("\n"),
 		),
 		{
 			type: "actions",
-			elements:
-				item.kind === "skill"
-					? [
-							button(
-								update ? `Update to v${item.version}` : "Add",
-								"laddu_share_pinned",
-								offer.id,
-								"primary",
-							),
-							update
-								? button(
-										"Not now",
-										"laddu_share_later",
-										offer.id,
-									)
-								: button(
-										"Decline",
-										"laddu_share_decline",
-										offer.id,
-									),
-						]
-					: [
-							button(
-								"Accept & auto-sync updates",
-								"laddu_share_auto",
-								offer.id,
-								"primary",
-							),
-							button(
-								"Accept this version only",
-								"laddu_share_pinned",
-								offer.id,
-							),
-							button("Decline", "laddu_share_decline", offer.id),
-						],
+			elements: [
+				button(
+					update ? `Update to v${item.version}` : "Add",
+					"laddu_share_pinned",
+					offer.id,
+					"primary",
+				),
+				update
+					? button("Not now", "laddu_share_later", offer.id)
+					: button("Decline", "laddu_share_decline", offer.id),
+			],
 		},
 		context(
-			`${item.kind === "skill" ? (update ? "You keep the version you have until you update." : `Your ${systemName()} gets a read-only copy and uses it with your access. It only changes when you update it.`) : `Your ${systemName()} gets a read-only copy as *${escape(qualifiedName(item))}*. Change your mind any time on the Home tab.`}`,
+			update
+				? "You keep the version you have until you update."
+				: `Your ${systemName()} gets a read-only copy and uses it with your access. It only changes when you update it.`,
 		),
 	]
 }
@@ -894,10 +920,7 @@ const noticeBlocks = (text: string, item: SharedItem): Block[] => [
 	section(text),
 	{
 		type: "actions",
-		elements: [
-			button("Pin this version", "laddu_share_pin", item.id),
-			button("Unsubscribe", "laddu_share_unsub", item.id),
-		],
+		elements: [button("Remove", "laddu_share_unsub", item.id)],
 	},
 ]
 
@@ -940,11 +963,7 @@ async function deliver(
 		const has = subscriptionFor(store.people[personKey(person)], item)
 		const posted = await dm(client, person, {
 			text: `${item.publisher} shared the ${noun(item.kind)} ${item.name}`,
-			blocks: offerBlocks(
-				item,
-				offer,
-				item.kind === "skill" ? !!has : !isNew,
-			),
+			blocks: offerBlocks(item, offer, !!has),
 		})
 		Object.assign(offer, posted)
 		store.offers.push(offer)
@@ -954,7 +973,7 @@ async function deliver(
 		await dm(client, person, {
 			text: `Added ${qualifiedName(item)}`,
 			blocks: noticeBlocks(
-				`:inbox_tray:  Your ${systemName()} now has *${escape(qualifiedName(item))}* from <@${item.publisher}> (v${item.version}, auto-sync).${item.note ? ` ${escape(clip(item.note, 200))}` : ""}`,
+				`:key:  <@${item.publisher}> shared the key *${escape(item.name)}* ${where(item)}.${item.note ? ` ${escape(clip(item.note, 200))}` : ""} Your ${systemName()} can use it now; its value is never shown in Slack.`,
 				item,
 			),
 		})
@@ -962,12 +981,7 @@ async function deliver(
 		await dm(client, person, {
 			text: `Updated ${qualifiedName(item)}`,
 			blocks: noticeBlocks(
-				[
-					`:arrows_counterclockwise:  *${escape(qualifiedName(item))}* updated to v${item.version}${item.note ? `: ${escape(clip(item.note, 200))}` : "."}`,
-					changelog(item),
-				]
-					.filter(Boolean)
-					.join("\n"),
+				`:arrows_counterclockwise:  <@${item.publisher}> replaced the key *${escape(item.name)}*. Your ${systemName()} uses the new one from your next message.`,
 				item,
 			),
 		})
@@ -1250,7 +1264,7 @@ export async function approve(
 	await saveShares()
 	await syncAll(
 		client,
-		pending.scope.type === "everyone"
+		pending.scope.type === "everyone" || pending.kind === "key"
 			? reached.map(userId => ({ teamId: pending.teamId, userId }))
 			: holders(store, item.id),
 	)
@@ -1852,28 +1866,13 @@ async function sharedSection(
 							},
 						]
 					: []),
-				...(kind === "key" && sub?.mode !== "auto"
-					? [
-							{
-								text: plain("Accept & auto-sync"),
-								value: `auto|${item.id}`,
-							},
-						]
-					: []),
-				...(kind === "key" && sub?.mode !== "pinned"
-					? [
-							{
-								text: plain("Pin this version"),
-								value: `pinned|${item.id}`,
-							},
-						]
+				...(kind === "key" && sub?.mode === "off"
+					? [{ text: plain("Add"), value: `auto|${item.id}` }]
 					: []),
 				...(sub && sub.mode !== "off"
 					? [
 							{
-								text: plain(
-									kind === "skill" ? "Remove" : "Unsubscribe",
-								),
+								text: plain("Remove"),
 								value: `off|${item.id}`,
 							},
 						]
@@ -2278,6 +2277,11 @@ export function registerShares(
 	answered = onAnswer
 	registerKeyPicker(app, deps.isAllowed, onAnswer)
 	const slack = (app as { client?: WebClient }).client
+	onKeySaved((person, name) =>
+		slack
+			? republishKey(slack, deps.config, person, name)
+			: Promise.resolve(),
+	)
 	// Before each turn their shared folder follows live membership and the store.
 	onTurn(
 		slack ? (user, choice) => syncPerson(slack, user, true, choice) : null,
@@ -2546,13 +2550,9 @@ export function registerShares(
 			await saveShares()
 			await syncPerson(client, person)
 			await update(
-				choice === "auto" && item.kind === "key"
-					? `:white_check_mark:  Added *${escape(qualifiedName(item))}*; updates from <@${item.publisher}> ${item.scope.type === "channel" ? `in ${scopeLabel(item.scope)}` : ""} arrive on their own.`
-					: choice === "pinned"
-						? item.kind === "skill"
-							? `:white_check_mark:  You have *${escape(item.name)}* v${offer.version} from <@${item.publisher}>.`
-							: `:pushpin:  Added *${escape(qualifiedName(item))}* v${offer.version}; you'll be asked about updates.`
-						: `Declined *${escape(qualifiedName(item))}*.`,
+				choice !== "off"
+					? `:white_check_mark:  You have *${escape(item.name)}*${item.kind === "skill" ? ` v${offer.version}` : ""} from <@${item.publisher}>.`
+					: `Declined *${escape(qualifiedName(item))}*.`,
 			)
 			void refreshHome(client, person).catch(() => {})
 		})
@@ -2618,7 +2618,7 @@ export function registerShares(
 								? `*${escape(qualifiedName(item))}* isn't shared with you any more.`
 								: choice === "pinned"
 									? `:pushpin:  Pinned *${escape(qualifiedName(item))}* at v${item.version}.`
-									: `Unsubscribed from *${escape(qualifiedName(item))}*.`,
+									: `Removed *${escape(qualifiedName(item))}*.`,
 						),
 					],
 				})

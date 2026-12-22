@@ -11,6 +11,9 @@ import {
 export const signIn = () =>
 	location.assign(`/login?next=${encodeURIComponent(location.pathname)}`)
 
+export const count = (n: number, one: string, many = `${one}s`) =>
+	`${n} ${n === 1 ? one : many}`
+
 /** Asks the bot; a failure's message is written for the person. */
 export async function ask<T>(path: string, body?: object): Promise<T> {
 	const response = await fetch(

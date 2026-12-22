@@ -51,6 +51,7 @@ import {
 } from "./context"
 import { downloadAttachments, uploadFiles } from "./attachments"
 import { userToken } from "./user-tokens"
+import { keyMask, maskReply } from "./key-mask"
 import {
 	closeInterrupted,
 	keepList,
@@ -470,15 +471,18 @@ async function handle(
 				await agent.start(as)
 				started = true
 			}
-			reply = await openReply(
-				client,
-				{
-					channel: trigger.channel,
-					threadTs,
-					...user,
-					as,
-				},
-				message => markReply(inflightKey, message).catch(() => {}),
+			reply = maskReply(
+				await openReply(
+					client,
+					{
+						channel: trigger.channel,
+						threadTs,
+						...user,
+						as,
+					},
+					message => markReply(inflightKey, message).catch(() => {}),
+				),
+				keyMask(config, user),
 			)
 			// The first time this turn uses laddu's computer: a fresh link in their Home tab (and, the very
 			// first time ever, a note saying where it is).

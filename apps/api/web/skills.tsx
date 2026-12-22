@@ -3,8 +3,8 @@
  * their own access, so its files are shown before it's added, and changes before it's updated.
  */
 import { type FormEvent, type ReactNode, useState } from "react"
-import type { Targets } from "./groups"
-import { ask, Dialog, Failed, Pick, useData, useTask } from "./ui"
+import { Share } from "./share"
+import { ask, count, Dialog, Failed, useData, useTask } from "./ui"
 
 type Shared = {
 	id: string
@@ -40,9 +40,6 @@ type Open =
 	| { is: "remove"; name: string }
 	| { is: "drop"; skill: Shared }
 	| { is: "stop"; share: Sharing }
-
-const count = (n: number, one: string, many = `${one}s`) =>
-	`${n} ${n === 1 ? one : many}`
 
 function Item({
 	name,
@@ -257,170 +254,6 @@ function Edit({ name, onClose, onDone }: { name: string | null } & Done) {
 				>
 					Save
 				</button>
-			</div>
-		</Dialog>
-	)
-}
-
-type Preview = {
-	id: string
-	to: string
-	files: string[]
-	people: string[]
-	version: number
-}
-
-/** Who, then exactly who that reaches, then Share. */
-function Share({ name, onClose, onDone }: { name: string } & Done) {
-	const { data, error } = useData<Targets>("/api/skills/targets")
-	const [to, setTo] = useState<string[]>([])
-	const [except, setExcept] = useState<string[]>([])
-	const [note, setNote] = useState("")
-	const [preview, setPreview] = useState<Preview | null>(null)
-	const [changed, setChanged] = useState(false)
-	const task = useTask()
-	const people = data?.people ?? []
-	const check = () =>
-		task.run(async () =>
-			setPreview(
-				await ask<Preview>("/api/skills/share", {
-					name,
-					to,
-					except,
-					note,
-				}),
-			),
-		)
-	const share = () =>
-		task.run(async () => {
-			const answer = await ask<{ changed?: Preview }>(
-				"/api/skills/confirm",
-				{ id: preview!.id },
-			)
-			if (answer.changed) {
-				setPreview(answer.changed)
-				setChanged(true)
-				return
-			}
-			await onDone()
-			onClose()
-		})
-	return (
-		<Dialog title={`Share ${name}`} onClose={onClose}>
-			{preview ? (
-				<div className="summary">
-					<strong>{preview.to}</strong>
-					<p>
-						{preview.people.length
-							? `${count(preview.people.length, "person", "people")}: ${preview.people.join(", ")}`
-							: "Nobody yet. People who join later will be asked."}
-					</p>
-					<strong>{count(preview.files.length, "file")}</strong>
-					<p>{preview.files.join(", ")}</p>
-				</div>
-			) : (
-				<form
-					id="share"
-					onSubmit={event => {
-						event.preventDefault()
-						void check()
-					}}
-				>
-					<Pick
-						label="With"
-						placeholder={data ? "Add…" : "Loading…"}
-						options={[
-							{
-								label: "Everyone",
-								options: data?.everyone
-									? [{ id: "everyone", name: "Everyone" }]
-									: [],
-							},
-							{
-								label: "Groups",
-								options: (data?.groups ?? []).map(group => ({
-									id: `group:${group.id}`,
-									name: group.name,
-								})),
-							},
-							{
-								label: "Channels",
-								options: (data?.channels ?? []).map(
-									channel => ({
-										id: channel.id,
-										name: `#${channel.name}`,
-									}),
-								),
-							},
-							{ label: "People", options: people },
-						]}
-						chosen={to}
-						onChange={setTo}
-					/>
-					{to.some(id => !people.some(p => p.id === id)) && (
-						<Pick
-							label="Except"
-							options={[{ label: "People", options: people }]}
-							chosen={except}
-							onChange={setExcept}
-						/>
-					)}
-					<label>
-						Note (optional)
-						<input
-							maxLength={300}
-							placeholder="What it’s for, or what changed"
-							autoComplete="off"
-							value={note}
-							onChange={event => setNote(event.target.value)}
-						/>
-					</label>
-				</form>
-			)}
-			{changed && !task.error && (
-				<p role="status">
-					Who this reaches just changed. Check it again.
-				</p>
-			)}
-			<Failed>{task.error || error}</Failed>
-			<div className="actions">
-				<button
-					type="button"
-					className="button"
-					onClick={
-						preview
-							? () => {
-									setPreview(null)
-									setChanged(false)
-								}
-							: onClose
-					}
-				>
-					{preview ? "Back" : "Cancel"}
-				</button>
-				{preview ? (
-					<button
-						key="share"
-						type="button"
-						className="button primary"
-						disabled={task.busy}
-						onClick={share}
-					>
-						{preview.version > 1
-							? `Share version ${preview.version}`
-							: "Share"}
-					</button>
-				) : (
-					<button
-						key="next"
-						type="submit"
-						form="share"
-						className="button primary"
-						disabled={task.busy || !to.length}
-					>
-						Next
-					</button>
-				)}
 			</div>
 		</Dialog>
 	)
@@ -764,7 +597,9 @@ export function Skills() {
 			</div>
 			{open?.is === "look" && <Look skill={open.skill} {...done} />}
 			{open?.is === "edit" && <Edit name={open.name} {...done} />}
-			{open?.is === "share" && <Share name={open.name} {...done} />}
+			{open?.is === "share" && (
+				<Share kind="skill" name={open.name} {...done} />
+			)}
 			{open?.is === "remove" && (
 				<Confirm
 					title={`Remove ${open.name}?`}

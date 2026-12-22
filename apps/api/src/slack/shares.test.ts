@@ -1101,9 +1101,6 @@ test("a key: note required, value never on a card or in the store; recipients ge
 	const offer = posted.find(message => message.channel === ASHIMA)!
 	expect(JSON.stringify(offer.blocks)).toContain("the key *TREG_API_KEY*")
 	expect(JSON.stringify(offer.blocks)).not.toContain(SECRET)
-	await actions.laddu_share_auto!(
-		click(client, ASHIMA, (await shares()).offers[0]!.id),
-	)
 	const SALES_KEY =
 		"keys/" + sharedFiles.keyPath((await shares()).items[0]!, 1)
 	expect(await sharedFile(ASHIMA, SALES_KEY).text()).toBe(SECRET)
@@ -1228,9 +1225,6 @@ test("a #team key and an Everyone key of the same name stay separate, and each t
 	await actions.laddu_share_approve!(
 		click(client, KAMAL, (await shares()).pending[0]!.id),
 	)
-	await actions.laddu_share_auto!(
-		click(client, ASHIMA, (await shares()).offers[0]!.id),
-	)
 	keyValue = "everyone-value-0987654321"
 	await api(client, caller(ADMIN, "D1"), "key", {
 		name: "TREG_API_KEY",
@@ -1341,9 +1335,6 @@ test("revoking a key stops every running turn that could read it: in a thread, s
 	})
 	await actions.laddu_share_approve!(
 		click(client, KAMAL, (await shares()).pending[0]!.id),
-	)
-	await actions.laddu_share_auto!(
-		click(client, ASHIMA, (await shares()).offers[0]!.id),
 	)
 	let started = 0
 	const agent = spyOn(AGENTS.codex, "runTurn").mockImplementation(
@@ -1938,13 +1929,6 @@ async function directKeyPicker() {
 		).toBe(200)
 		await actions.laddu_share_approve!(
 			click(client, publisher, (await shares()).pending[0]!.id),
-		)
-		await actions.laddu_share_auto!(
-			click(
-				client,
-				ASHIMA,
-				(await shares()).offers.find(o => o.userId === ASHIMA)!.id,
-			),
 		)
 	}
 	const ask = async (threadTs = "1.1") => {

@@ -275,6 +275,10 @@ memory when it's first opened (`src/web/app.ts`), so there's no build step.
   rules as the cards in Slack (`draftShare`, `approve`). **Make my own copy** adds the files as a
   skill of theirs (`skills import`). Saving is refused if the skill changed since they opened it:
   their agent edits skills too.
+- **Keys** (`src/web/keys.ts`, `web/keys.tsx`): a shared vault. A value is sent only when someone
+  presses Reveal or Copy, hides itself after 30 s, and is never logged. Replies in Slack hide exact
+  key values too (`slack/key-mask.ts`): the answer and the steps' commands, once the person's keys
+  have been read. That catches accidents; it isn't a boundary, as their agent can read their keys.
 - **Other sites** can't act through someone's session: anything but a read, and every websocket,
   must come from this address, and no other site may frame it.
 
@@ -656,9 +660,10 @@ Adapted from [Hermes Agent](https://github.com/nousresearch/hermes-agent) (MIT, 
   on. A skill someone chose to auto-sync before then counts as added at the version they had.
   When the owner stops sharing a skill, people who added it keep their copy without updates
   (`stopped` in the store) until they remove it; `--recall` takes it back from them too.
-  **Keys** can auto-sync: **Accept & auto-sync updates** covers later keys from that source too, with
-  a quiet one-line note (**Pin** / **Unsubscribe**); **Accept this version only** asks about updates;
-  admins' keys for Everyone are on without a card. A switch on the Home tab turns off everything
+  **Keys** have nothing to accept, since they do nothing on their own: a shared key is there at
+  once, with a one-line note and **Remove**, and always has its owner's current value. Replacing a
+  key (`saveKey`, wherever it's done from) republishes it under the same share (`republishKey`),
+  because an old value would just stop working. A switch on the Home tab turns off everything
   shared with Everyone. Channel scope follows live membership: `member_joined_channel` offers what
   was shared there, `member_left_channel` removes it. Each person's
   accepted items are laid out in `.data/shares/people/<team>-<user>/` (`agent/shared.ts`), built

@@ -5,9 +5,10 @@
  *
  * Skills run with the recipient's own access, so nothing about one changes until they say so: each
  * is added on its own, stays at that version, and moves to a newer one only when they update it.
- * Keys can auto-sync: opt-in is per source (a publisher's 1:1 shares, a channel, Everyone), and
- * once accepted, later keys from it arrive without asking again. Admins' keys to Everyone are on by
- * default, with a per-person switch. Also keeps the open sender confirmations and recipient offers, so cards survive
+ *
+ * Keys do nothing on their own, so there's nothing to accept: they're there once shared, with a
+ * note, and always the owner's current value (an old one would just stop working). Recipients can
+ * remove one; admins' shares to Everyone also have a per-person switch. Also keeps the open sender confirmations and recipient offers, so cards survive
  * restarts. Only pure rules and the file live here; Slack is in slack/shares.ts and the files each
  * container sees in agent/shared.ts.
  */
@@ -97,7 +98,7 @@ export type KeyRequest = {
 }
 export type PersonShares = {
 	keyRequests?: Record<string, KeyRequest>
-	/** Sources they accepted auto-sync from: `everyone`, `channel:<id>`, `person:<publisher>`. */
+	/** Not used any more: sources they once accepted auto-sync from. Kept so older files stay valid. */
 	consent: Record<string, "auto">
 	/** Admin shares to Everyone switched off. */
 	everyoneOff?: boolean
@@ -207,15 +208,6 @@ export const channelsOf = (scope: Scope): string[] =>
 	placesOf(scope).flatMap(place =>
 		place.type === "channel" ? [place.channelId] : [],
 	)
-
-export const sourceOf = (item: Pick<SharedItem, "scope" | "publisher">) =>
-	item.scope.type === "everyone"
-		? "everyone"
-		: item.scope.type === "channel"
-			? `channel:${item.scope.channelId}`
-			: item.scope.type === "audience"
-				? `${scopeKey(item.scope)}:${item.publisher}`
-				: `person:${item.publisher}`
 
 export const sameScope = (a: Scope, b: Scope) => scopeKey(a) === scopeKey(b)
 const and = (parts: string[]) =>
@@ -345,9 +337,9 @@ export function eligible(
 	)
 }
 
-/** On without being asked: admins' keys to Everyone, and skills shared that way before `offered`. */
+/** On without being asked: keys, and skills shared with Everyone before those had `offered`. */
 const onByDefault = (item: SharedItem) =>
-	item.scope.type === "everyone" && !(item.kind === "skill" && item.offered)
+	item.kind === "key" || (item.scope.type === "everyone" && !item.offered)
 
 /**
  * Their subscription to an item: explicit, or on by default. A skill someone once chose to
@@ -360,9 +352,12 @@ export function subscriptionFor(
 	if (item.scope.type === "everyone" && state?.everyoneOff) return undefined
 	const sub = state?.subs[item.id]
 	if (sub)
-		return item.kind === "skill" && sub.mode === "auto"
-			? { mode: "pinned", version: sub.version }
-			: sub
+		return sub.mode === "off"
+			? sub
+			: {
+					mode: item.kind === "key" ? "auto" : "pinned",
+					version: sub.version,
+				}
 	if (onByDefault(item) && !item.stopped)
 		return { mode: "auto", version: item.version }
 	return undefined
@@ -481,15 +476,15 @@ export function resolveNames<
 
 /** What a recipient gets when an item is shared or updated. */
 export type Reaction =
-	/** A card. Skills: Add / Decline, or for a new version Update / Not now. Keys: also auto-sync. */
+	/** A skill's card: Add / Decline, or for a new version Update / Not now. */
 	| "offer"
-	/** Arrived on its own (they auto-sync this source): a quiet one-line note. */
+	/** A key that's there now: a one-line note. */
 	| "added"
-	/** A new version they auto-sync: a quiet one-line changelog. */
+	/** A key whose value the owner replaced: a one-line note. */
 	| "updated"
 	| "none"
 
-/** Decides (and records, for an auto-synced source) what a recipient gets for this version. */
+/** Decides (and for a key records) what a recipient is told about this version. */
 export function react(
 	store: Store,
 	person: Person,
@@ -505,29 +500,13 @@ export function react(
 			? "offer"
 			: "none"
 	}
-	if (item.scope.type === "everyone") {
-		if (state.everyoneOff) return "none"
-		const sub = state.subs[item.id]
-		if (sub?.mode === "off") return "none"
-		if (sub?.mode === "pinned")
-			return item.version > sub.version ? "offer" : "none"
-		// On by default: no card, no note to the whole workspace; the Home tab shows it.
-		return "none"
-	}
+	// The whole workspace isn't messaged about a key; it's on their Keys page.
+	if (item.scope.type === "everyone") return "none"
 	const sub = state.subs[item.id]
-	if (sub?.mode === "off") return "none"
-	if (sub?.mode === "pinned")
-		return item.version > sub.version ? "offer" : "none"
-	if (sub?.mode === "auto") {
-		if (item.version <= sub.version) return "none"
-		sub.version = item.version
-		return "updated"
-	}
-	if (state.consent[sourceOf(item)] === "auto") {
-		state.subs[item.id] = { mode: "auto", version: item.version }
-		return "added"
-	}
-	return "offer"
+	if (sub?.mode === "off" || (sub && item.version <= sub.version))
+		return "none"
+	state.subs[item.id] = { mode: "auto", version: item.version }
+	return sub ? "updated" : "added"
 }
 
 export type Choice = "auto" | "pinned" | "off"
@@ -548,13 +527,12 @@ export function choose(
 		(state.subs[item.id]?.mode ?? "off") === "off"
 	)
 		return
-	// Skills never auto-sync, whatever an older card's button says.
-	if (choice === "auto" && item.kind === "skill") choice = "pinned"
-	if (choice === "auto") {
-		state.consent[sourceOf(item)] = "auto"
-		state.subs[item.id] = { mode: "auto", version: item.version }
-	} else if (choice === "pinned") {
-		state.subs[item.id] = { mode: "pinned", version }
+	// Whatever an older card's button says: skills stay at a version, keys follow their owner.
+	if (choice !== "off") {
+		state.subs[item.id] =
+			item.kind === "key"
+				? { mode: "auto", version: item.version }
+				: { mode: "pinned", version }
 	} else {
 		forgetPreference(state, item)
 		state.subs[item.id] = {
