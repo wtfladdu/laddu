@@ -24,7 +24,7 @@
 			]
 		},
 		{
-			"source": "/(mascots|icons)/(.*)",
+			"source": "/(logo|icons)/(.*)",
 			"headers": [
 				{
 					"key": "Cache-Control",

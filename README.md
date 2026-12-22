@@ -1,4 +1,4 @@
-<p align="center"><img src="apps/web/public/mascots/laddu.webp" width="180" alt="laddu's logo: a round cream character with two dark eyes on orange"></p>
+<p align="center"><img src="apps/web/public/logo/laddu.webp" width="180" alt="laddu's logo: a round cream character with two dark eyes on orange"></p>
 
 # laddu
 

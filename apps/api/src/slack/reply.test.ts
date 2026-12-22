@@ -1078,7 +1078,7 @@ test("mid-turn appearance change closes the stream cleanly and posts the answer 
 	const { client, startStream, stopStream, postMessage } = streamingClient()
 	const initialAs = {
 		username: "OldBot",
-		icon_url: "https://laddu.example.com/_laddu/pictures/jalebi.png?v=2",
+		icon_url: "https://laddu.example.com/_laddu/pictures/a.png",
 	}
 	let currentAs = { ...initialAs }
 	const recorded = mock(
@@ -1096,10 +1096,10 @@ test("mid-turn appearance change closes the stream cleanly and posts the answer 
 		status: "in_progress",
 	})
 	currentAs = {
-		username: "Rasgulla",
-		icon_url: "https://laddu.example.com/_laddu/pictures/rasgulla.png?v=2",
+		username: "Max",
+		icon_url: "https://laddu.example.com/_laddu/pictures/b.png",
 	}
-	await reply.finish("I'm Rasgulla now.", "Codex 6.2 Astra high fast")
+	await reply.finish("I'm Max now.", "Codex 6.2 Astra high fast")
 
 	expect(startStream).toHaveBeenCalledWith(expect.objectContaining(initialAs))
 	expect(stopStream).toHaveBeenCalledTimes(1)
@@ -1125,9 +1125,9 @@ test("mid-turn appearance change closes the stream cleanly and posts the answer 
 	expect(postMessage).toHaveBeenCalledWith({
 		channel: target.channel,
 		thread_ts: target.threadTs,
-		text: "I'm Rasgulla now.",
+		text: "I'm Max now.",
 		blocks: [
-			{ type: "markdown", text: "I'm Rasgulla now." },
+			{ type: "markdown", text: "I'm Max now." },
 			{
 				type: "context",
 				elements: [
@@ -1135,8 +1135,8 @@ test("mid-turn appearance change closes the stream cleanly and posts the answer 
 				],
 			},
 		],
-		username: "Rasgulla",
-		icon_url: "https://laddu.example.com/_laddu/pictures/rasgulla.png?v=2",
+		username: "Max",
+		icon_url: "https://laddu.example.com/_laddu/pictures/b.png",
 	})
 	expect(recorded).toHaveBeenLastCalledWith({
 		ts: "3.001",
@@ -1181,8 +1181,8 @@ test("mid-turn appearance reset deletes a placeholder reply and posts fresh with
 test("unchanged appearance keeps the streamed answer inline in stopStream", async () => {
 	const { client, stopStream, postMessage } = streamingClient()
 	const initialAs = {
-		username: "Jalebi",
-		icon_url: "https://laddu.example.com/_laddu/pictures/jalebi.png?v=2",
+		username: "Max",
+		icon_url: "https://laddu.example.com/_laddu/pictures/a.png",
 	}
 	const reply = await openReply(
 		client,
@@ -1191,13 +1191,13 @@ test("unchanged appearance keeps the streamed answer inline in stopStream", asyn
 		async () => ({ ...initialAs }),
 	)
 	reply.step({ id: "s1", title: "Reading", status: "complete" })
-	await reply.finish("Still Jalebi.", "Claude Sonnet 5.5 max")
+	await reply.finish("Still Max.", "Claude Sonnet 5.5 max")
 
 	expect(postMessage).not.toHaveBeenCalled()
 	expect(stopStream).toHaveBeenCalledTimes(1)
 	expect(stopStream.mock.calls[0]![0].chunks).toContainEqual({
 		type: "markdown_text",
-		text: "Still Jalebi.",
+		text: "Still Max.",
 	})
 	expect(stopStream.mock.calls[0]![0].blocks).toEqual([
 		{
@@ -1223,8 +1223,8 @@ test("mid-turn setAppearance updates the reply identity via default postAs looku
 			title: "Changing name",
 			status: "complete",
 		})
-		await setAppearance(person, { name: "Jalebi" })
-		await reply.finish("Call me Jalebi.")
+		await setAppearance(person, { name: "Max" })
+		await reply.finish("Call me Max.")
 
 		expect(
 			(stopStream.mock.calls[0]![0].chunks ?? []).some(
@@ -1234,8 +1234,8 @@ test("mid-turn setAppearance updates the reply identity via default postAs looku
 		expect(postMessage).toHaveBeenCalledWith({
 			channel: target.channel,
 			thread_ts: target.threadTs,
-			markdown_text: "Call me Jalebi.",
-			username: "Jalebi",
+			markdown_text: "Call me Max.",
+			username: "Max",
 		})
 	} finally {
 		await setAppearance(person, { name: undefined, picture: undefined })

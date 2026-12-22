@@ -1,13 +1,10 @@
-import { Button } from "@ui-sdk/react/button"
 import { TextMorph } from "torph/react"
 import { CATALOG_MAP, type CatalogCardSpec } from "../data/extraCards"
-import { MASCOTS, type Mascot } from "../data/showcase"
+import { LADDU } from "../data/showcase"
 import { CopyButton } from "./CopyButton"
 
 export interface CatalogCardProps {
 	id: string
-	mascot: Mascot
-	onSelectMascot: (id: string) => void
 	onCopySuccess: (text: string) => void
 }
 
@@ -387,16 +384,11 @@ function MiniChartSvg({
 	}
 }
 
-export function CatalogShowcaseCard({
-	id,
-	mascot,
-	onSelectMascot,
-	onCopySuccess,
-}: CatalogCardProps) {
+export function CatalogShowcaseCard({ id, onCopySuccess }: CatalogCardProps) {
 	const spec = CATALOG_MAP.get(id)
 	if (!spec) return null
 
-	const bot = mascot.name
+	const bot = LADDU.name
 
 	switch (spec.kind) {
 		case "slack-mini":
@@ -435,7 +427,7 @@ export function CatalogShowcaseCard({
 
 					<div className="cat-sm-reply">
 						<img
-							src={mascot.thumb}
+							src={LADDU.thumb}
 							alt=""
 							width={20}
 							height={20}
@@ -773,53 +765,6 @@ export function CatalogShowcaseCard({
 					<p className="x-foot">{spec.foot}</p>
 				</div>
 			)
-
-		case "mascot-card": {
-			const m = MASCOTS.find(x => x.id === spec.mascotId) ?? MASCOTS[0]!
-			const active = mascot.id === m.id
-			return (
-				<div
-					className={`tile-inner cat-card cat-mascot tone-${spec.tone}`}
-					data-active={active ? "true" : "false"}
-				>
-					<div className="x-head">
-						<span className="cat-kicker">Custom identity</span>
-						<Button
-							className="tile-pill"
-							onClick={e => {
-								e.stopPropagation()
-								onSelectMascot(m.id)
-							}}
-						>
-							<TextMorph as="span" duration={280}>
-								{active ? "Active" : `Use ${spec.label}`}
-							</TextMorph>
-						</Button>
-					</div>
-
-					<div className="cat-mascot-body">
-						<img
-							src={m.thumb}
-							alt={`${m.name} mascot`}
-							width={84}
-							height={84}
-							loading="lazy"
-							decoding="async"
-							className="cat-mascot-img"
-						/>
-						<div className="cat-mascot-txt">
-							<div
-								className="cat-mascot-handle"
-								style={{ color: spec.accentHex }}
-							>
-								{spec.label}
-							</div>
-							<p className="x-foot">{spec.tagline}</p>
-						</div>
-					</div>
-				</div>
-			)
-		}
 
 		case "checklist":
 			return (

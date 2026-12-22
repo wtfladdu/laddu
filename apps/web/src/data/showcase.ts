@@ -1,10 +1,3 @@
-export interface Mascot {
-	id: string
-	name: string
-	thumb: string
-	hero: string
-}
-
 export interface SlackScenario {
 	channel: string
 	caption: string
@@ -23,38 +16,12 @@ export interface SlackScenario {
 
 export const INSTALL_COMMAND = "curl -fsSL https://laddu.wtf/install.sh | sh"
 
-export const MASCOTS: readonly Mascot[] = [
-	{
-		id: "laddu",
-		name: "laddu",
-		thumb: "/mascots/laddu-160.webp",
-		hero: "/mascots/laddu-512.webp",
-	},
-	{
-		id: "jalebi",
-		name: "jalebi",
-		thumb: "/mascots/jalebi-160.webp",
-		hero: "/mascots/jalebi-512.webp",
-	},
-	{
-		id: "kaju",
-		name: "kaju",
-		thumb: "/mascots/kaju-katli-160.webp",
-		hero: "/mascots/kaju-katli-512.webp",
-	},
-	{
-		id: "jamun",
-		name: "jamun",
-		thumb: "/mascots/gulab-jamun-160.webp",
-		hero: "/mascots/gulab-jamun-512.webp",
-	},
-	{
-		id: "rasgulla",
-		name: "rasgulla",
-		thumb: "/mascots/rasgulla-160.webp",
-		hero: "/mascots/rasgulla-512.webp",
-	},
-]
+/** laddu as the site shows it. */
+export const LADDU = {
+	name: "laddu",
+	thumb: "/logo/laddu-160.webp",
+	hero: "/logo/laddu-512.webp",
+} as const
 
 export const SCENARIOS: readonly SlackScenario[] = [
 	{
@@ -221,14 +188,13 @@ const COLUMNS: readonly ColumnDef[] = [
 		w: 384,
 		phase: -115,
 		cards: [
-			["isolation", 476],
-			["oss", 256],
-			["dm", 268],
-			["m-jalebi", 256],
-			["ck-security", 296],
-			["fa-pdf", 288],
-			["t-volumes", 260],
-			["wf-recall", 300],
+			["isolation", 516],
+			["oss", 296],
+			["dm", 308],
+			["ck-security", 336],
+			["fa-pdf", 328],
+			["t-volumes", 300],
+			["wf-recall", 340],
 		],
 	},
 	{
@@ -263,14 +229,13 @@ const COLUMNS: readonly ColumnDef[] = [
 		w: 496,
 		phase: 165,
 		cards: [
-			["reminders", 336],
-			["persist", 300],
-			["home", 316],
-			["private", 284],
-			["mc-firewall", 308],
-			["sm-design", 304],
-			["t-restart", 288],
-			["m-laddu", 264],
+			["reminders", 378],
+			["persist", 341],
+			["home", 357],
+			["private", 325],
+			["mc-firewall", 349],
+			["sm-design", 345],
+			["t-restart", 329],
 		],
 	},
 	{
@@ -305,14 +270,13 @@ const COLUMNS: readonly ColumnDef[] = [
 		w: 392,
 		phase: -40,
 		cards: [
-			["sm-standup", 304],
-			["int-azure", 296],
-			["p-inslack", 264],
-			["ck-admin", 304],
-			["mc-split", 316],
-			["d-ts", 316],
-			["m-kaju", 276],
-			["wf-runbook", 324],
+			["sm-standup", 347],
+			["int-azure", 339],
+			["p-inslack", 307],
+			["ck-admin", 347],
+			["mc-split", 359],
+			["d-ts", 359],
+			["wf-runbook", 366],
 		],
 	},
 	{
@@ -333,28 +297,26 @@ const COLUMNS: readonly ColumnDef[] = [
 		w: 432,
 		phase: -125,
 		cards: [
-			["int-stack", 304],
-			["sm-pdf", 320],
-			["p-nolan", 280],
-			["ck-teammate", 312],
-			["t-git", 288],
-			["fa-svg", 308],
-			["m-jamun", 280],
-			["d-ci", 308],
+			["int-stack", 348],
+			["sm-pdf", 364],
+			["p-nolan", 324],
+			["ck-teammate", 355],
+			["t-git", 331],
+			["fa-svg", 351],
+			["d-ci", 351],
 		],
 	},
 	{
 		w: 488,
 		phase: 110,
 		cards: [
-			["sm-onboard", 320],
-			["t-docker", 300],
-			["p-reboot", 288],
-			["ck-linux", 320],
-			["t-firewall", 300],
-			["m-rasgulla", 292],
-			["t-cron", 292],
-			["p-source", 288],
+			["sm-onboard", 366],
+			["t-docker", 345],
+			["p-reboot", 333],
+			["ck-linux", 365],
+			["t-firewall", 345],
+			["t-cron", 337],
+			["p-source", 333],
 		],
 	},
 ]

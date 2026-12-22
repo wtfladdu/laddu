@@ -38,14 +38,13 @@ laddu is a personal AI assistant that lives in Slack. You tag it in a channel, t
 ## Brand Commitments
 
 - Name is **laddu** (lowercase), Punjabi ਲੱਡੂ. Formerly "dot"; "dot" must never appear on the site. Domain laddu.wtf.
-- Mascot world: laddu (the logo: a round cream character with three bumps, two feet and two dark eyes, on an orange tile) plus the mithai gang (Jalebi ਜਲੇਬੀ, Kaju Katli ਕਾਜੂ ਕਤਲੀ, Gulab Jamun ਗੁਲਾਬ ਜਾਮਣ, Rasgulla ਰਸਗੁੱਲਾ), who each wear a bow tie. The owner likes this theme and its warm pink / saffron / pistachio palette and wants it kept.
-- The mithai are not separate helpers and have no roles: they are names and looks the same bot can be given (laddu is the default; the name and picture are customizable, per the owner). The site must never imply a mithai does a particular job; capabilities are always shown as laddu's.
+- Logo: a round cream character with three bumps, two feet and two dark eyes, on an orange tile. There are no other mascots: the owner dropped the mithai (sweets) theme on 2026-12-22. People can still give the bot their own name and picture.
 - Voice: warm, playful, plain words; never at the cost of being clear about what it is and what it can reach.
 - Source link: https://github.com/wtfladdu/laddu (confirmed by the owner).
 
 ## Evidence on Hand
 
-- Mascot cutouts: `public/mascots/` (sources in `brand-source/`; laddu's logo is `brand-source/laddu.svg`).
+- The logo: `public/logo/` (source: `brand-source/laddu.svg`).
 - A real screen recording (`/Screencast_20261102_144518.webm` at the repo root, not for publishing: it shows the old name and private workspace data). The real exchange it shows, approved for recreation on the site with the name changed to laddu and the reply kept verbatim:
   - You: "hii laddu, what can you do for me?"
   - Status: "laddu is working" with a spinner.
@@ -59,4 +58,3 @@ laddu is a personal AI assistant that lives in Slack. You tag it in a channel, t
 1. Say what it is before being cute: self-hosted AI teammate in Slack, with its own computer, on your server.
 2. Show real behaviour, never invented demos; recreations must match what laddu actually does.
 3. Earn the admin's trust in the open: what it can reach, where credentials live, what the install script does.
-4. The mithai are the brand's warmth, and each one should carry meaning, not decoration.
