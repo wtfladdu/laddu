@@ -184,15 +184,18 @@ const themed = (icons: string[]) =>
 									all the tests pass.
 								</p>
 								<p class="pull">
-									<img
-										src="/icons/azure.svg"
-										alt=""
-										width="18"
-										height="18"
-									/>
+									{themed(["github-light.svg", "github.svg"]).map(icon => (
+										<img
+											class={icon.show}
+											src={`/icons/${icon.file}`}
+											alt="GitHub"
+											width="18"
+											height="18"
+										/>
+									))}
 									<span>
 										<b>Use a fixed date in the calendar test</b>
-										Draft pull request, opened as Kamal
+										#128 opened 1 minute ago by kamal · Draft
 									</span>
 								</p>
 							</div>
