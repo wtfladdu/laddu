@@ -7,6 +7,7 @@
  */
 import type { App } from "@slack/bolt"
 import type { BotConfig } from "../config"
+import { faviconLinks } from "../web/favicon"
 import { paths } from "../config"
 import { readJson, writeJsonPrivate } from "../files"
 import { type Sent, sendNotice, systemName, type Where } from "./system"
@@ -160,7 +161,7 @@ export async function disconnect(
 
 const page = (status: number, text: string) =>
 	new Response(
-		`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${systemName()}</title><body style="font:16px system-ui;margin:3em auto;max-width:32em;padding:0 1em">${text}</body>`,
+		`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${systemName()}</title>${faviconLinks}<body style="font:16px system-ui;margin:3em auto;max-width:32em;padding:0 1em">${text}</body>`,
 		{ status, headers: { "content-type": "text/html; charset=utf-8" } },
 	)
 

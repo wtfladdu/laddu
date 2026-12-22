@@ -17,6 +17,7 @@ import { readJson, writeJsonPrivate } from "../files"
 import { refreshHome } from "../slack/home"
 import { noticeMessage, systemName } from "../slack/system"
 import { appFile, appPage } from "../web/app"
+import { favicon, faviconLinks } from "../web/favicon"
 import { botPicture } from "../web/bot-picture"
 import {
 	createLink,
@@ -138,7 +139,6 @@ const VIEWER_STYLE = [
 	// ("Connected (encrypted) to x11", errors): nobody needs them here. Errors go on the card.
 	"#noVNC_control_bar_anchor,#noVNC_control_bar_hint,.noVNC_logo,#noVNC_notification_overlay,#noVNC_connect_dlg,#noVNC_status{display:none!important}",
 ].join("")
-const VIEWER_ICON = "/_laddu/bot-picture"
 const VIEWER_FONT =
 	'<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400..700&display=swap">'
 
@@ -519,7 +519,7 @@ function viewerPage(html: string): string {
 			.replace(/<link[^>]*kasm_logo[^>]*>/g, "")
 			.replace(
 				"</head>",
-				`<link rel="icon" href="${VIEWER_ICON}">${VIEWER_FONT}<style>${VIEWER_STYLE}</style>${VIEWER_ERRORS}${VIEWER_SETTINGS}${VIEWER_TITLE}${VIEWER_CONTROL}</head>`,
+				`${faviconLinks}${VIEWER_FONT}<style>${VIEWER_STYLE}</style>${VIEWER_ERRORS}${VIEWER_SETTINGS}${VIEWER_TITLE}${VIEWER_CONTROL}</head>`,
 			),
 	)
 }
@@ -817,7 +817,7 @@ const page = (
 ) =>
 	new Response(
 		named(
-			`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${Bun.escapeHTML(systemName())}</title><link rel="icon" href="${VIEWER_ICON}">${VIEWER_FONT}<style>body{margin:0}${NOTE_STYLE}</style><main class="laddu_screen"><div class="laddu_note"><img src="/_laddu/bot-picture" alt=""><div><h1>${title}</h1><p>${text}</p>${!action ? "" : action.post ? `<form method="post" action="${action.href}" target="_top"><button class="laddu_button">${action.label}</button></form>` : `<a class="laddu_button" href="${action.href}" target="${action.href ? "_top" : "_self"}">${action.label}</a>`}</div></div></main></html>`,
+			`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${Bun.escapeHTML(systemName())}</title>${faviconLinks}${VIEWER_FONT}<style>body{margin:0}${NOTE_STYLE}</style><main class="laddu_screen"><div class="laddu_note"><img src="/_laddu/bot-picture" alt=""><div><h1>${title}</h1><p>${text}</p>${!action ? "" : action.post ? `<form method="post" action="${action.href}" target="_top"><button class="laddu_button">${action.label}</button></form>` : `<a class="laddu_button" href="${action.href}" target="${action.href ? "_top" : "_self"}">${action.label}</a>`}</div></div></main></html>`,
 		),
 		{
 			status,
@@ -967,6 +967,8 @@ export function startDesktopGateway(
 							})
 						: new Response("not found", { status: 404 })
 				}
+				const icon = favicon(url.pathname)
+				if (icon) return icon
 				const asset = url.pathname.match(/^\/_laddu\/([^/]+)$/)?.[1]
 				if (asset && ASSET_NAMES.has(asset))
 					return new Response(Bun.file(`${ASSETS}${asset}`), {
