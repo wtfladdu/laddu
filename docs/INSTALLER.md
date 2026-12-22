@@ -71,8 +71,11 @@ The default name is `laddu`. Each instance directory holds `.env`, `.data/`, `AG
      configuration token, approve the install from a printed link, and paste the `xoxb` and `xapp` tokens.
 3. **No model provider step**: everyone signs in to ChatGPT themselves from Slack (laddu DMs them a
    device code), and picks a model on the Home tab.
-4. **Options**, all skippable with defaults: who can use it, desktop and
-   public URL, Microsoft, CodeCommit.
+4. **Options**, all skippable with defaults: who can use it, the computer, and the web app's address.
+   `laddu.wtf/setup` asks these in the browser and puts the answers in the command (`--bot-name`,
+   `--computer`, `--for`, `--url`), so setup doesn't ask again. Setup reads the machine's memory: under
+   7 GB it suggests no computer, and under 16 GB it sets `MAX_TURNS` (and on the smallest,
+   `CONTAINER_MEMORY`) to fit (`apps/cli/src/options.ts`).
 5. **Write** `.env` with every value quoted.
 6. **Service**: install the `laddu@.service` template unit and enable and start
    `laddu@<name>`, as a system or user unit (see above).

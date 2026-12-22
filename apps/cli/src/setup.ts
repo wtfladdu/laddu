@@ -3,6 +3,14 @@
  * again; every step keeps what already works.
  */
 import { Instance, type SlackApp } from "./instance"
+import {
+	COMPUTER_GB,
+	type Given,
+	limitsFor,
+	memoryGb,
+	nameProblem,
+	urlProblem,
+} from "./options"
 import { instanceNames, isRoot } from "./paths"
 import {
 	control,
@@ -43,7 +51,7 @@ import {
 
 const MEMBER_ID = /^[UW][A-Z0-9]{2,}$/
 
-export async function setup(name: string): Promise<boolean> {
+export async function setup(name: string, given: Given = {}): Promise<boolean> {
 	const instance = new Instance(name)
 	const rerun = await instance.exists()
 	say(
@@ -60,53 +68,69 @@ export async function setup(name: string): Promise<boolean> {
 	const saved = await instance.slackApp()
 
 	step("Basics")
-	const botName = await ask("The bot's name in Slack", {
-		default: saved?.name ?? "laddu",
-		check: value =>
-			value.length <= 35 && /\S/.test(value)
-				? undefined
-				: "Up to 35 characters.",
-	})
-	const desktop = await confirm(
-		"Give it a computer (a desktop it can drive and people can watch)?",
-		env.DESKTOP !== "false",
-	)
-	say(
-		dim(
-			"  A public HTTPS address for this machine lets people watch that desktop and lets the bot\n  DM as them. Point it (a reverse proxy or tunnel) at the port below. Leave it blank to skip.",
-		),
-	)
+	const botName =
+		given.botName ??
+		(await ask("The bot's name in Slack", {
+			default: saved?.name ?? "laddu",
+			check: nameProblem,
+		}))
+	const gb = await memoryGb()
+	const roomy = gb >= COMPUTER_GB
+	if (!roomy)
+		say(
+			dim(
+				`  This machine has ${gb.toFixed(1)} GB of memory. A computer for everyone needs about ${COMPUTER_GB + 1}; without it, laddu still does everything that doesn't need a screen.`,
+			),
+		)
+	const desktop =
+		given.computer ??
+		(await confirm(
+			"Give it a computer (a desktop it can drive and people can watch)?",
+			env.DESKTOP ? env.DESKTOP !== "false" : roomy,
+		))
+	if (desktop && !roomy)
+		warn(
+			"That's tight here: expect it to be slow when several people use it.",
+		)
+	const limits = limitsFor(gb, desktop)
+	if (given.url === undefined)
+		say(
+			dim(
+				"  laddu's web app (settings, skills, keys, and its computer) needs an HTTPS address people can reach,\n  public or on your own network. Point it (a reverse proxy or tunnel) at the port below. Without one,\n  the web app opens only on this machine.",
+			),
+		)
 	const port = env.DESKTOP_VIEWER_PORT ?? String(await freePort())
 	const publicUrl =
-		(
-			await ask(`Public address (proxied to 127.0.0.1:${port})`, {
+		given.url ??
+		((
+			await ask(`Web address (proxied to 127.0.0.1:${port})`, {
 				default: env.DESKTOP_PUBLIC_URL?.startsWith("https://")
 					? env.DESKTOP_PUBLIC_URL
 					: undefined,
-				check: value =>
-					!value || /^https?:\/\/[^\s/]+(\/[^\s]*)?$/.test(value)
-						? undefined
-						: "An address like https://laddu.example.com",
+				check: urlProblem,
 			})
-		).replace(/\/$/, "") || null
+		).replace(/\/$/, "") ||
+			null)
 
 	step("Slack")
 	const manifest = await buildManifest({ name: botName, publicUrl })
 	const slack = await connectSlack(instance, env, saved, manifest)
 	const owner = slack.owner
-	const access = await choose(
-		"Who can use it?",
-		[
-			{ label: "Just me", value: "me" as const },
-			{ label: "Everyone in the workspace", value: "all" as const },
-			{ label: "Specific people", value: "some" as const },
-		],
-		env.ALLOWED_SLACK_USERS === "*"
-			? 1
-			: env.ALLOWED_SLACK_USERS && env.ALLOWED_SLACK_USERS !== owner
-				? 2
-				: 0,
-	)
+	const access =
+		given.access ??
+		(await choose(
+			"Who can use it?",
+			[
+				{ label: "Just me", value: "me" as const },
+				{ label: "Everyone in the workspace", value: "all" as const },
+				{ label: "Specific people", value: "some" as const },
+			],
+			env.ALLOWED_SLACK_USERS === "*"
+				? 1
+				: env.ALLOWED_SLACK_USERS && env.ALLOWED_SLACK_USERS !== owner
+					? 2
+					: 0,
+		))
 	const allowed =
 		access === "all"
 			? "*"
@@ -145,12 +169,16 @@ export async function setup(name: string): Promise<boolean> {
 		ALLOWED_SLACK_USERS: allowed,
 		CODEX_RUNTIME: null,
 		DESKTOP: String(desktop),
+		// Theirs, once they've set them; otherwise what fits this machine.
+		MAX_TURNS: env.MAX_TURNS ?? limits.turns,
+		CONTAINER_MEMORY: env.CONTAINER_MEMORY ?? limits.memory,
 		DESKTOP_VIEWER_PORT: port,
 		DESKTOP_PUBLIC_URL: publicUrl,
 	})
 	done(`Settings saved to ${instance.envPath}`)
 
 	step("Service")
+	const appId = (await instance.slackApp())?.app_id
 	const started = await start(instance)
 	if (started)
 		await sendDm(
@@ -169,8 +197,11 @@ export async function setup(name: string): Promise<boolean> {
 		`  Change settings:         laddu configure${name === "laddu" ? "" : ` --name ${name}`}`,
 		`  See what it's doing:     laddu logs -f${name === "laddu" ? "" : ` --name ${name}`}`,
 		`  Private instructions:    ${instance.dir}/AGENTS.local.md`,
-		...(publicUrl
-			? [`  Web pages:               ${publicUrl} → 127.0.0.1:${port}`]
+		`  Web app:                 ${publicUrl ? `${publicUrl} → ` : ""}http://127.0.0.1:${port}`,
+		...(appId
+			? [
+					`  Give it a picture:       https://api.slack.com/apps/${appId}/general (Display Information)`,
+				]
 			: []),
 		"",
 	)

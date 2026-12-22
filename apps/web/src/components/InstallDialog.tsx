@@ -92,6 +92,9 @@ export function InstallDialog({
 							lives only inside their own internet-only
 							container—zero vendor lock-in.
 						</p>
+						<a className="btn-quiet btn-sm" href="/setup">
+							<span>Choose options</span>
+						</a>
 						<a
 							className="btn-quiet btn-sm"
 							href="https://github.com/wtfladdu/laddu"

@@ -10,6 +10,7 @@ import {
 	update,
 } from "./commands"
 import { checkName, pickInstance } from "./instance"
+import { readGiven, SETUP_FLAGS } from "./options"
 import { setup } from "./setup"
 import { bold, dim, fail } from "./terminal"
 
@@ -18,6 +19,8 @@ const HELP = `${bold("laddu")}: set up and run laddu, the Slack assistant backed
 ${bold("Usage")}  laddu <command> [--name <bot>]
 
   setup        Set up a bot (or fix one): Slack app, service
+               Answers up front: --bot-name NAME, --computer yes|no,
+               --for me|everyone, --url https://…
   configure    Change a bot's settings
   doctor       Check that everything a bot needs works
   update       Update laddu and restart every bot
@@ -37,6 +40,8 @@ function parse(argv: string[]) {
 		if (arg === "--name" || arg === "-n")
 			flags.set("name", argv[++index] ?? "")
 		else if (arg.startsWith("--name=")) flags.set("name", arg.slice(7))
+		else if (SETUP_FLAGS.some(flag => arg === `--${flag}`))
+			flags.set(arg.slice(2), argv[++index] ?? "")
 		else if (arg.startsWith("-")) flags.set(arg.replace(/^-+/, ""), true)
 		else rest.push(arg)
 	}
@@ -45,11 +50,12 @@ function parse(argv: string[]) {
 		command: rest[0] ?? "help",
 		name: typeof name === "string" ? name : undefined,
 		has: (...names: string[]) => names.some(flag => flags.has(flag)),
+		flags,
 	}
 }
 
 async function main(): Promise<boolean> {
-	const { command, name, has } = parse(Bun.argv.slice(2))
+	const { command, name, has, flags } = parse(Bun.argv.slice(2))
 	if (command === "help" || has("help", "h")) {
 		console.log(HELP)
 		return true
@@ -65,7 +71,7 @@ async function main(): Promise<boolean> {
 		const chosen = name ?? "laddu"
 		const problem = checkName(chosen)
 		if (problem) throw new Error(problem)
-		return setup(chosen)
+		return setup(chosen, readGiven(flags))
 	}
 	if (command === "list") {
 		await list()
