@@ -63,6 +63,11 @@ import {
 	type Known,
 	type Target,
 } from "./actions"
+import {
+	closeCodeChannel,
+	openCodeChannel,
+	showInCodeChannel,
+} from "../slack/code-channels"
 import { transfer } from "../slack/transfers"
 import * as questions from "../slack/questions"
 import * as keys from "../slack/keys"
@@ -577,11 +582,25 @@ async function handleSlack(
 		)
 			return await transfer(deps.client, person, request, action)
 		if (
-			["api", "automate", "form"].includes(action ?? "") &&
+			["api", "automate", "form", "code"].includes(action ?? "") &&
 			request.method === "POST"
 		) {
 			const input = await request.json().catch(() => null)
 			if (!object(input)) return reply(400, "Give a JSON object.")
+			if (action === "code") {
+				if (caller.scheduled)
+					return reply(
+						403,
+						"Background tasks can't use code channels.",
+					)
+				const run = {
+					open: openCodeChannel,
+					show: showInCodeChannel,
+					close: closeCodeChannel,
+				}[String(input.operation)]
+				if (!run) return reply(400, "Use open, show or close.")
+				return reply(200, await run(deps.client, caller, input))
+			}
 			if (action === "api") {
 				if (
 					typeof input.method !== "string" ||
