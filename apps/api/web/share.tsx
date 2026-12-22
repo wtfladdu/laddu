@@ -47,6 +47,9 @@ export function Share({
 	const [to, setTo] = useState<string[]>([])
 	const [except, setExcept] = useState<string[]>([])
 	const [note, setNote] = useState(said)
+	/** They pressed Share without saying what the key is for. */
+	const [missing, setMissing] = useState(false)
+	const reason = useRef<HTMLInputElement>(null)
 	const [reach, setReach] = useState<Preview | null>(null)
 	const [checking, setChecking] = useState(false)
 	const [problem, setProblem] = useState("")
@@ -59,8 +62,9 @@ export function Share({
 		icon: <Initials name={person.name} picture={person.picture} />,
 	}))
 	const wide = to.some(id => !people.some(person => person.id === id))
-	const draft = () =>
+	const draft = (look: boolean) =>
 		ask<Preview>("/api/skills/share", {
+			look,
 			kind,
 			name,
 			to,
@@ -81,7 +85,7 @@ export function Share({
 		setChecking(true)
 		const timer = setTimeout(async () => {
 			try {
-				const found = await draft()
+				const found = await draft(true)
 				if (mine === latest.current) setReach(found)
 			} catch (failed) {
 				if (mine !== latest.current) return
@@ -94,9 +98,13 @@ export function Share({
 		// The note doesn't change who it reaches; it goes along when they press Share.
 	}, [to, except, wide])
 
-	const share = () =>
-		task.run(async () => {
-			const now = await draft()
+	const share = () => {
+		if (kind === "key" && !note.trim()) {
+			setMissing(true)
+			return reason.current?.focus()
+		}
+		return task.run(async () => {
+			const now = await draft(false)
 			// They agreed to the people on screen, nobody else.
 			if (now.people.join("\n") !== reach!.people.join("\n")) {
 				setReach(now)
@@ -115,6 +123,7 @@ export function Share({
 			await onDone()
 			setOpen(false)
 		})
+	}
 
 	return (
 		<Dialog
@@ -137,6 +146,7 @@ export function Share({
 				</DialogHeader>
 				<form
 					id="share"
+					noValidate
 					className="grid gap-4"
 					onSubmit={event => {
 						event.preventDefault()
@@ -223,7 +233,12 @@ export function Share({
 						</Label>
 						<Input
 							id="share-note"
-							required={kind === "key"}
+							ref={reason}
+							aria-required={kind === "key"}
+							aria-invalid={missing || undefined}
+							aria-describedby={
+								missing ? "share-note-missing" : undefined
+							}
 							maxLength={300}
 							autoComplete="off"
 							placeholder={
@@ -232,8 +247,21 @@ export function Share({
 									: "What it does, or what changed"
 							}
 							value={note}
-							onChange={event => setNote(event.target.value)}
+							onChange={event => {
+								setNote(event.target.value)
+								setMissing(false)
+								task.clear()
+							}}
 						/>
+						{missing && (
+							<p
+								id="share-note-missing"
+								role="alert"
+								className="text-destructive text-[13px]"
+							>
+								Say what it’s for, so they know when to use it.
+							</p>
+						)}
 					</div>
 					{!!to.length && (
 						<div

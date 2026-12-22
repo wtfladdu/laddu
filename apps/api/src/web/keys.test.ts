@@ -206,3 +206,27 @@ test("names the computer itself uses are refused", async () => {
 			(await call(owner, "/api/keys/save", { name, value: "x" })).status,
 		).toBe(400)
 })
+
+test("who a key reaches shows before saying what it's for, but sharing it needs that", async () => {
+	const to = `<@${friend.userId}>`
+	const draft = (more: object) =>
+		call(owner, "/api/skills/share", {
+			kind: "key",
+			name: NAME,
+			to,
+			...more,
+		})
+	const look = await draft({ look: true, note: "" })
+	expect(look.status).toBe(200)
+	expect(look.body.people).toHaveLength(1)
+	// Looking leaves nothing that could be shared.
+	const confirmed = await call(owner, "/api/skills/confirm", {
+		id: look.body.id,
+	})
+	expect(confirmed.status).toBe(409)
+	expect((await shares()).items).toEqual([])
+
+	const without = await draft({ note: " " })
+	expect(without.status).toBeGreaterThanOrEqual(400)
+	expect(without.body.error).not.toContain("--")
+})

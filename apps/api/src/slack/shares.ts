@@ -682,7 +682,8 @@ async function exportKey(
 
 /**
  * Sets up a share without telling anyone: checked, its files set aside, and who it would reach
- * worked out. `approve()` publishes it; `dropStaged()` forgets it.
+ * worked out. `approve()` publishes it; `dropStaged()` forgets it. With `look` it's only to see who
+ * it would reach, so a key needs no reason yet: never approve one.
  */
 export async function draftShare(
 	client: WebClient,
@@ -690,6 +691,7 @@ export async function draftShare(
 	asker: Asker,
 	input: { kind?: ShareKind; name: string; scope: Scope; note?: string },
 	fromHome = false,
+	look = false,
 ): Promise<{ pending: PendingShare; current?: SharedItem }> {
 	const { name, scope } = input
 	const kind = input.kind ?? "skill"
@@ -706,9 +708,9 @@ export async function draftShare(
 		throw new ShareError(
 			`${name} is a reserved name (it would change how ${systemName()} itself runs, like PATH, HOME, LD_* or LADDU_*), so it can't be shared as a key. Save it under another name first.`,
 		)
-	if (kind === "key" && !note)
+	if (kind === "key" && !note && !look)
 		throw new ShareError(
-			"Say what the key is for (--note); everyone it's shared with sees that, not the value.",
+			"Say what the key is for. Everyone it's shared with sees that, not the value.",
 		)
 	if (note.length > MAX_NOTE)
 		throw new ShareError(`Keep the note under ${MAX_NOTE} characters.`)
