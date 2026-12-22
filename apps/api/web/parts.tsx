@@ -10,6 +10,7 @@ import {
 	XIcon,
 } from "lucide-react"
 import {
+	type ReactElement,
 	type ReactNode,
 	useEffect,
 	useId,
@@ -703,5 +704,44 @@ export function Initials({
 				.map(word => word.charAt(0).toUpperCase())
 				.join("")}
 		</span>
+	)
+}
+
+const named = (node: ReactElement, name: string) => (
+	<Tooltip>
+		<TooltipTrigger render={node} />
+		<TooltipContent>{name}</TooltipContent>
+	</Tooltip>
+)
+
+/** Someone's picture, with their name on hover. */
+export const Face = ({ name, large }: { name: string; large?: boolean }) =>
+	named(
+		<span className="ring-card relative rounded-md ring-2 hover:z-10">
+			<Initials name={name} large={large} />
+		</span>,
+		name,
+	)
+
+/** Everyone in a list as pictures. Past a dozen, the rest are one press away. */
+export function Faces({ names }: { names: string[] }) {
+	const [every, setEvery] = useState(false)
+	const shown = every || names.length <= 13 ? names : names.slice(0, 12)
+	return (
+		<div className="mt-2 flex max-h-32 flex-wrap items-center gap-1.5 overflow-y-auto p-0.5">
+			<span className="sr-only">{names.join(", ")}</span>
+			{shown.map((name, index) => (
+				<Face key={`${name}${index}`} name={name} />
+			))}
+			{shown.length < names.length && (
+				<button
+					type="button"
+					onClick={() => setEvery(true)}
+					className="bg-secondary text-muted-foreground hover:text-foreground h-6 cursor-pointer rounded-md px-1.5 text-[11px] font-medium"
+				>
+					+{names.length - shown.length}
+				</button>
+			)}
+		</div>
 	)
 }
