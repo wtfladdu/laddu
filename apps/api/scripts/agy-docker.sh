@@ -13,7 +13,7 @@
 exec docker exec -i -e LADDU_CALLER -e LADDU_KEY_CHOICE -e LADDU_API -e LADDU_TIMEZONE -e LADDU_TURN "$LADDU_CONTAINER" bash -c '
   config="$HOME/.gemini" &&
   mkdir -p "$config/config/skills" "$config/antigravity-cli" "$CODEX_HOME/skills" "$HOME/.laddu" &&
-  { cat /opt/laddu/persona/AGENTS.md
+  { cat /opt/laddu/runtime/persona.md
     notes=/opt/laddu/persona-local; [ -d "$notes" ] || notes=/opt/laddu/persona
     if [ -f "$notes/AGENTS.local.md" ]; then printf "\n\n"; cat "$notes/AGENTS.local.md"; fi
   } > "$config/AGENTS.md" &&

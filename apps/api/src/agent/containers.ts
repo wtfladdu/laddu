@@ -6,6 +6,7 @@
 import type { BotConfig } from "../config"
 import { instance, paths } from "../config"
 import { writePrivate } from "../files"
+import { extrasOf, hasTool, renderPersona } from "./persona"
 import { ensureRuntimeImage } from "./runtime-image"
 import { codexConfig } from "./codex-config"
 import { botApiUrl } from "./bot-api"
@@ -61,10 +62,20 @@ export async function prepareDocker(config: BotConfig): Promise<string> {
 	// Copied, not linked: the mount can't follow a symlink out of runtimeDir. Cleared first so
 	// renamed or removed commands don't linger.
 	await Bun.$`rm -rf ${runtimeDir}/bin`.quiet()
+	const extras = extrasOf(config)
+	await Bun.write(
+		`${runtimeDir}/persona.md`,
+		renderPersona(
+			await Bun.file(`${config.workdir}/AGENTS.md`).text(),
+			extras,
+		),
+		{ createPath: true },
+	)
 	for await (const name of new Bun.Glob("*").scan({
 		cwd: TOOLS_DIR,
 		onlyFiles: true,
 	})) {
+		if (!hasTool(name, extras)) continue
 		await Bun.write(
 			`${runtimeDir}/bin/${name}`,
 			Bun.file(`${TOOLS_DIR}/${name}`),
