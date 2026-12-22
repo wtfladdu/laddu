@@ -3,6 +3,7 @@ import { ComputerDemo } from "../components/ComputerDemo"
 import Head from "../components/Head.astro"
 import { Hero } from "../components/Hero"
 import { InstallCommand } from "../components/InstallCommand"
+import { ServerDemo } from "../components/ServerDemo"
 import { Laddu } from "../components/Laddu"
 import { Nav } from "../components/Nav"
 import { DOCS_URL, SOURCE_URL } from "../data/site"
@@ -12,12 +13,6 @@ import "../styles/home.css"
 const title = "laddu, an AI teammate in Slack that runs on your server"
 const description =
 	"Tag laddu in Slack and it does the work, on its own computer, on your own Linux server. Free and open source."
-
-const people = [
-	{ name: "Maya", face: "happy", skin: "orange", extra: undefined },
-	{ name: "Sam", face: "focused", skin: "sky", extra: undefined },
-	{ name: "Priya", face: "smiling", skin: "mint", extra: "glasses" },
-] as const
 
 const reach = [
 	{
@@ -115,29 +110,7 @@ const themed = (icons: string[]) =>
 							your team trusts.
 						</p>
 					</div>
-					<figure class="server">
-						<div class="server-rooms">
-							{
-								people.map(person => (
-									<div class="room">
-										<div class="room-screen">
-											<Laddu face={person.face} skin={person.skin} extra={person.extra} />
-										</div>
-										<span>{person.name}’s computer</span>
-									</div>
-								))
-							}
-						</div>
-						<figcaption>
-							<img
-								src="/icons/linux.svg"
-								alt=""
-								width="18"
-								height="21"
-							/>
-							Your Linux server
-						</figcaption>
-					</figure>
+					<ServerDemo client:visible />
 			</section>
 
 			<section class="wrap computer-section">
@@ -151,7 +124,7 @@ const themed = (icons: string[]) =>
 				</div>
 				<ComputerDemo client:visible />
 				<p class="note">
-					A recreation with made-up content. The buttons work.
+					A recreation with made-up content. Click the screen to try it.
 				</p>
 			</section>
 
