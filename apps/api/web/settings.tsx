@@ -1180,6 +1180,27 @@ function Connections({
 	)
 }
 
+function toolDetail(detail: string) {
+	const parts = detail.split(/(`[^`\n]+`)/)
+	if (parts.length === 1) return detail
+	return (
+		<span className="block leading-5 text-balance [overflow-wrap:anywhere] whitespace-normal">
+			{parts.map((part, index) =>
+				index % 2 ? (
+					<code
+						key={index}
+						className="bg-secondary text-foreground rounded box-decoration-clone px-1 py-0.5 font-mono text-xs"
+					>
+						{part.slice(1, -1)}
+					</code>
+				) : (
+					part
+				),
+			)}
+		</span>
+	)
+}
+
 function ToolList() {
 	const { data, error, load } = useData<Tools>("/api/settings/tools")
 	const [removing, setRemoving] = useState<string | null>(null)
@@ -1219,7 +1240,7 @@ function ToolList() {
 									<MonitorIcon />
 								</Mark>
 							}
-							about={account.detail}
+							about={toolDetail(account.detail)}
 						>
 							<span className="text-muted-foreground text-[13px]">
 								Signed in on its computer
