@@ -1,51 +1,55 @@
-@layer ui-sdk;
-
+/*
+ * The palette, type and motion curves are Winkfold's (https://github.com/AdityaKodez/winkfold),
+ * app/globals.css. Copyright (c) 2026 Aditya (adityakodez). MIT License, in
+ * apps/web/THIRD_PARTY_NOTICES.md.
+ */
 @import "tailwindcss";
 
-/* Shared by the homepage and /setup. Colours come in pairs, light then dark; `data-theme` on
-   <html> (Head.astro) picks the side. */
-:root {
-	color-scheme: light dark;
-
-	--bg: light-dark(#fffdf8, #1b110b);
-	--ground: light-dark(#ffefcd, #2a1a11);
-	--card: light-dark(#ffffff, #2a1a11);
-	--ink: light-dark(#2d1b12, #fff3d9);
-	--ink-2: light-dark(#75543f, #cdb29b);
-	--line-soft: light-dark(rgb(45 27 18 / 0.12), rgb(255 243 217 / 0.13));
-	--grid: light-dark(rgb(45 27 18 / 0.13), rgb(255 243 217 / 0.1));
-
-	--orange: #ff5a1c;
-	--on-orange: #2d1b12;
-	/* Orange that's legible as text, and for focus rings. */
-	--accent-bright: light-dark(#d63a00, #ff8a55);
-	--accent-soft: var(--accent-bright);
-	--accent-tint: light-dark(#fff0e2, #40230f);
-	--positive: light-dark(#1f7a4a, #6fd39c);
-
-	/* The install command stands out by being the other theme's colour. */
-	--pill: light-dark(#2d1b12, #fff3d9);
-	--on-pill: light-dark(#fff3d9, #2d1b12);
-
-	--shadow-border: 0 0 0 1px var(--line-soft);
-	--shadow-border-hover: 0 0 0 1px
-		light-dark(rgb(45 27 18 / 0.3), rgb(255 243 217 / 0.32));
-
-	--ease-out: cubic-bezier(0.23, 1, 0.32, 1);
-	--display: "Baloo Paaji 2 Variable", ui-rounded, system-ui, sans-serif;
-	--sans: "Mukta Mahee", system-ui, sans-serif;
-	--mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
-
-	-webkit-font-smoothing: antialiased;
-	-moz-osx-font-smoothing: grayscale;
+@font-face {
+	font-family: "Caveat Hint";
+	font-weight: 600;
+	font-display: swap;
+	src: url("../assets/fonts/caveat-hint.woff2") format("woff2");
 }
 
-:root[data-theme="light"] {
+/* Shared by the homepage and /setup. Head.astro sets `data-theme` before the first paint. */
+:root {
 	color-scheme: light;
+	--paper: #ffffff;
+	--ink: #252324;
+	--muted-ink: #6b6763;
+	--line: rgb(37 35 36 / 0.1);
+	--panel: #f7f6f4;
+	--panel-strong: #f0ede6;
+	--positive: #2f6b47;
+	--selection-bg: #fde68a;
+	--selection-fg: #252324;
+	--piece-shadow: drop-shadow(0 3px 2px rgb(48 35 24 / 0.09));
+	--piece-shadow-grabbed: drop-shadow(0 8px 10px rgb(48 35 24 / 0.16));
+	--font-display: "Quicksand Variable", Quicksand, sans-serif;
+	--font-sans:
+		"Inter Variable", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI",
+		sans-serif;
+	--font-hand: "Caveat Hint";
+	--font-mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+	--ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+	--ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+	--ease-spring-soft: cubic-bezier(0.22, 1.24, 0.36, 1);
 }
 
 :root[data-theme="dark"] {
 	color-scheme: dark;
+	--paper: #000000;
+	--ink: #f4f1ea;
+	--muted-ink: #a29c94;
+	--line: rgb(244 241 234 / 0.13);
+	--panel: #131214;
+	--panel-strong: #272528;
+	--positive: #6ee7a8;
+	--selection-bg: #f2b562;
+	--selection-fg: #181617;
+	--piece-shadow: drop-shadow(0 4px 4px rgb(0 0 0 / 0.38));
+	--piece-shadow-grabbed: drop-shadow(0 10px 14px rgb(0 0 0 / 0.52));
 }
 
 :root[data-switching] * {
@@ -53,35 +57,26 @@
 }
 
 :root[data-theme="dark"] .on-light,
-:root:not([data-theme="dark"]) .on-dark,
-:root[data-theme="dark"] .theme-moon,
-:root:not([data-theme="dark"]) .theme-sun {
+:root:not([data-theme="dark"]) .on-dark {
 	display: none;
 }
 
-html,
 body {
 	margin: 0;
-	background: var(--bg);
+	background: var(--paper);
 	color: var(--ink);
-	font-family: var(--sans);
-	font-size: 1.0625rem;
-	line-height: 1.55;
+	font-family: var(--font-display);
+	-webkit-font-smoothing: antialiased;
 }
 
-h1,
-h2 {
-	font-family: var(--display);
-	text-wrap: balance;
+:is(button, a, input):focus-visible {
+	outline: 2px solid var(--ink);
+	outline-offset: 4px;
 }
 
 ::selection {
-	background: color-mix(in srgb, var(--orange) 32%, transparent);
-}
-
-:focus-visible {
-	outline: 2.5px solid var(--accent-bright);
-	outline-offset: 3px;
+	background: var(--selection-bg);
+	color: var(--selection-fg);
 }
 
 .skip-link {
@@ -91,9 +86,9 @@ h2 {
 	z-index: 60;
 	padding: 8px 16px;
 	border-radius: 999px;
-	background: var(--pill);
-	color: var(--on-pill);
-	font-weight: 600;
+	background: var(--ink);
+	color: var(--paper);
+	font: 560 0.875rem/1.4 var(--font-sans);
 }
 
 .skip-link:focus {
@@ -111,116 +106,27 @@ h2 {
 	overflow: visible;
 }
 
-.logo {
-	display: inline-flex;
-	align-items: center;
-	gap: 10px;
-	color: var(--ink);
-	font: 700 1.5rem/1 var(--display);
-	cursor: pointer;
-}
-
-.logo-mark {
-	width: 38px;
-}
-
-.icon-button {
-	display: grid;
-	place-items: center;
-	width: 44px;
-	height: 44px;
-	border-radius: 50%;
-	color: var(--ink);
-	cursor: pointer;
-	transition: background-color 150ms ease-out;
-}
-
-.icon-button .ico {
-	width: 20px;
-	height: 20px;
-	stroke-width: 1.9;
-}
-
-.ico {
-	flex: none;
-	width: 16px;
-	height: 16px;
-	fill: none;
-	stroke: currentColor;
-	stroke-width: 2;
-	stroke-linecap: round;
-	stroke-linejoin: round;
-}
-
-.ico-xs {
-	width: 15px;
-	height: 15px;
-}
-
-/* A command to copy, on /setup */
-.cmd-pill {
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	gap: 12px;
-	padding: 8px 8px 8px 18px;
-	border-radius: 22px;
-	background: var(--pill);
-	color: var(--on-pill);
-}
-
-.cmd-str {
-	font-family: var(--mono);
-	font-size: 0.84rem;
-}
-
-.cmd-p,
-.install-prompt {
-	margin-inline-end: 9px;
-	color: light-dark(#ff9a63, #c43500);
-	user-select: none;
-}
-
-.copy-mini {
-	position: relative;
-	flex: none;
+.button {
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
-	min-width: 92px;
-	height: 42px;
-	padding-inline: 16px;
-	border-radius: 14px;
-	background: var(--orange);
-	color: var(--on-orange);
-	font: 600 0.9375rem/1 var(--sans);
+	height: 36px;
+	padding: 0 16px;
+	border-radius: 9999px;
+	background: var(--panel-strong);
+	color: var(--ink);
+	font: 560 0.875rem/1 var(--font-sans);
+	letter-spacing: -0.01em;
+	white-space: nowrap;
 	cursor: pointer;
-	-webkit-tap-highlight-color: transparent;
-	transition:
-		transform 150ms ease-out,
-		background-color 150ms ease-out;
+	transition: transform 160ms var(--ease-out);
 }
 
-.copy-mini:active {
-	transform: scale(0.96);
+.button[data-on] {
+	background: var(--ink);
+	color: var(--paper);
 }
 
-.copy-mini[data-copied="true"] {
-	background: #ffc24d;
-}
-
-.copy-label {
-	display: inline-flex;
-	align-items: center;
-	gap: 7px;
-}
-
-@media (hover: hover) {
-	.copy-mini:not([data-copied="true"]):hover {
-		background: #ff7237;
-	}
-
-	.icon-button:hover {
-		background: var(--accent-tint);
-	}
+.button:active {
+	transform: scale(0.97);
 }

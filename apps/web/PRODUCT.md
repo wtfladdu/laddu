@@ -8,7 +8,7 @@ web
 
 ## Users
 
-- **Primary: the admin who installs laddu.** A developer or IT person on a team that already lives in Slack. They decide whether to run `curl -fsSL https://laddu.wtf/install.sh | sh` on a Linux server, and they answer to their team for what it can reach. The page speaks to them first.
+- **Primary: the admin who installs laddu.** A developer or IT person on a team that already lives in Slack. They decide whether to run `curl -fsSL https://laddu.wtf/i | sh` (the same script as `/install.sh`) on a Linux server, and they answer to their team for what it can reach. The page speaks to them first.
 - **Secondary: the teammate who tags @laddu.** Often arrives from a colleague's link after laddu is already installed. Needs only to learn "tag @laddu in a channel, thread or DM".
 
 ## Product Purpose
@@ -39,9 +39,10 @@ laddu is a personal AI assistant that lives in Slack. You tag it in a channel, t
 
 - Name is **laddu** (lowercase), Punjabi ਲੱਡੂ. Formerly "dot"; "dot" must never appear on the site. Domain laddu.wtf.
 - Logo: a round cream character with three bumps, two feet and two dark eyes, on an orange tile. There are no other mascots: the owner dropped the mithai (sweets) theme on 2026-12-22. People can still give the bot their own name and picture.
-- The character on the site (`src/lib/art.ts`) is the logo's own body path. Expressions change only the eyes and small marks around them. Off its orange tile it's orange, marigold or cream with a thin edge, so it shows on a light page.
-- Look: warm white, cream, orange and dark brown, in a light and a dark theme that follow the system until someone picks one. Baloo Paaji 2 for headings, Mukta Mahee for text; both also draw Gurmukhi.
-- Homepage: a calm first screen with the install command, over a pile of laddus and the things laddu makes that people can throw around. It's decoration: it never takes a click from a control or rests on one, and with reduced motion it's a still picture.
+- The character on the site (`src/lib/art.ts`) is the logo's own body path, on its own: the orange tile is only for the app icon and laddu's picture in Slack. Skins colour the body, faces change the eyes and mouth, and extras (headphones, glasses, a crown) leave the three bumps and two feet showing. No sweets, no bow ties.
+- Look: the owner chose to follow [Winkfold](https://winkfold.akoder.xyz/) closely (2026-12-22). Plain white or plain black, neutral greys, Quicksand for headings and Inter for text, in a light and a dark theme that follow the system until someone picks one. No page patterns, no cream or brown grounds, no orange buttons. What's adapted from it is listed in `THIRD_PARTY_NOTICES.md`.
+- Homepage: a calm first screen with "Docs" and the install command, over a pile of laddus and real product logos resting on snow. The logos are svgl's files, never redrawn, and never get a face. The pile is decoration: it never takes a click from a control or rests on one, and with reduced motion it's a still picture.
+- The star count in the nav is read from GitHub. When it can't be read, only the icon shows.
 - Voice: warm, playful, plain words; never at the cost of being clear about what it is and what it can reach.
 - Source link: https://github.com/wtfladdu/laddu (confirmed by the owner).
 

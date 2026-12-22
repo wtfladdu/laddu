@@ -1,152 +1,239 @@
-import { type PointerEvent, useEffect, useRef, useState } from "react"
-import { SOURCE_URL } from "../data/site"
-import type { Look, Pile } from "../lib/pile"
+/*
+ * Adapted from Winkfold (https://github.com/AdityaKodez/winkfold), components/hero.tsx and
+ * components/blur-text.tsx.
+ * Copyright (c) 2026 Aditya (adityakodez). MIT License, in apps/web/THIRD_PARTY_NOTICES.md.
+ */
+import {
+	type CSSProperties,
+	type PointerEvent,
+	type ReactNode,
+	type RefObject,
+	useEffect,
+	useRef,
+	useState,
+} from "react"
+import snowLeft from "../assets/winkfold/snow-left.webp?url"
+import snowRight from "../assets/winkfold/snow-right.webp?url"
+import { DOCS_URL } from "../data/site"
+import { type Look, LOOKS } from "../lib/art"
+import type { Pile } from "../lib/pile"
+import { createSpringSystem } from "../lib/spring"
+import { reducedMotion } from "../lib/theme"
 import { InstallCommand } from "./InstallCommand"
 import { Laddu } from "./Laddu"
-import { ThemeSwitch } from "./ThemeSwitch"
+import { COPIED_EVENT, LOGO_EVENT } from "./Nav"
 import { Walker } from "./Walker"
 
-const HEADLINE: (Look & { name: string })[] = [
-	{ name: "Just laddu", face: "plain", tone: "tile" },
-	{ name: "Happy laddu", face: "happy", tone: "orange" },
-	{ name: "Curious laddu", face: "right", tone: "marigold" },
-	{ name: "Winking laddu", face: "wink", tone: "tile" },
-	{ name: "Sleepy laddu", face: "sleepy", tone: "orange" },
-	{ name: "Surprised laddu", face: "surprised", tone: "marigold" },
-	{ name: "Focused laddu", face: "focused", tone: "tile" },
-	{ name: "Delighted laddu", face: "delighted", tone: "orange" },
-]
-/** Never the pile's: these keep working as usual. */
-const CONTROLS = "a, button, .install, .headline-face"
+/** The ones whose extras stay clear of the line above. */
+const HEADLINE = LOOKS.filter(
+	({ extra }) =>
+		!extra ||
+		["glasses", "sunglasses", "moustache", "blush", "monocle"].includes(
+			extra,
+		),
+)
 
+type Springs = ReturnType<
+	typeof createSpringSystem<"rotate" | "x" | "y" | "scale">
+>
+
+/** Each word comes into focus in turn. The words stay plain text, so the headline reads as one. */
+function Words({ text, delay = 0 }: { text: string; delay?: number }) {
+	return text.split(" ").map((word, i, all) => (
+		<span key={i}>
+			<span
+				className="ld-reveal ld-reveal-inline"
+				style={{ animationDelay: `${delay + i * 0.045}s` }}
+			>
+				{word}
+			</span>
+			{i < all.length - 1 ? " " : ""}
+		</span>
+	))
+}
+
+function Reveal({ children, delay }: { children: ReactNode; delay: number }) {
+	return (
+		<div
+			className="ld-reveal ld-actions-wrap"
+			style={
+				{
+					animationDelay: `${delay}s`,
+					"--reveal-blur": "8px",
+				} as CSSProperties
+			}
+		>
+			{children}
+		</div>
+	)
+}
+
+/** Decorative and not focusable, so the headline stays a sentence. */
 function HeadlineFace({
 	onToss,
 }: {
 	onToss: (look: Look, from: DOMRect) => void
 }) {
-	const [index, setIndex] = useState(0)
+	const [{ index, entrance }, setFace] = useState({ index: 0, entrance: "" })
 	const [hovered, setHovered] = useState(false)
-	const now = HEADLINE[index % HEADLINE.length]!
+	const face = useRef<HTMLSpanElement>(null)
+	const springs = useRef<Springs | null>(null)
+	const look = HEADLINE[index % HEADLINE.length]!
 
 	useEffect(() => {
-		if (hovered || matchMedia("(prefers-reduced-motion: reduce)").matches)
-			return
-		const timer = window.setInterval(() => {
-			if (!document.hidden) setIndex(i => i + 1)
-		}, 4000)
-		return () => window.clearInterval(timer)
-	}, [hovered])
+		const spring = { stiffness: 360, damping: 24, mass: 0.6 }
+		springs.current = createSpringSystem(
+			{
+				rotate: { ...spring, initial: -6, precision: 0.01 },
+				x: { ...spring, precision: 0.01 },
+				y: { ...spring, precision: 0.01 },
+				scale: { ...spring, initial: 1, precision: 0.0005 },
+			},
+			({ x, y, rotate, scale }) => {
+				if (face.current)
+					face.current.style.transform = `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0) rotate(${rotate.toFixed(2)}deg) scale(${scale.toFixed(4)})`
+			},
+		)
+		return () => springs.current?.stop()
+	}, [])
+
+	useEffect(() => {
+		if (hovered || reducedMotion()) return
+		const timer = window.setTimeout(
+			() => setFace({ index: index + 1, entrance: "swap" }),
+			4000,
+		)
+		return () => window.clearTimeout(timer)
+	}, [index, hovered])
+
+	const lean = (values: Partial<Parameters<Springs["jump"]>[0]>) => {
+		if (reducedMotion()) return
+		for (const [key, value] of Object.entries(values))
+			springs.current?.set(key as "x", value)
+	}
 
 	return (
-		<span
-			className="headline-face"
-			aria-hidden="true"
-			onPointerEnter={e => e.pointerType === "mouse" && setHovered(true)}
-			onPointerLeave={() => setHovered(false)}
-			onClick={e => {
-				onToss(now, e.currentTarget.getBoundingClientRect())
-				setIndex(i => i + 1)
-			}}
-		>
-			<span className="face-label" data-open={hovered || undefined}>
-				<b>{now.name}</b> Click to toss
+		<span className="ld-inline-wrap" aria-hidden="true">
+			<span
+				className="ld-face-tag"
+				data-open={hovered ? "true" : undefined}
+			>
+				<span key={index} className="ld-face-tag-meta">
+					<span className="ld-face-tag-pack">laddu</span>
+					<span className="ld-face-tag-dot">·</span>
+					<span>{look.name}</span>
+				</span>
+				<span className="ld-face-tag-sep" />
+				<span className="ld-face-tag-cta">Click to toss</span>
 			</span>
-			<Laddu
-				key={index}
-				className="headline-laddu"
-				face={now.face}
-				tone={now.tone}
-			/>
+			<span
+				ref={face}
+				className="ld-inline-face"
+				onPointerEnter={e => {
+					if (e.pointerType !== "mouse") return
+					setHovered(true)
+					lean({ rotate: 0, scale: 1.05 })
+				}}
+				onPointerMove={e => {
+					if (e.pointerType !== "mouse") return
+					const box = e.currentTarget.getBoundingClientRect()
+					const nx = ((e.clientX - box.left) / box.width - 0.5) * 2
+					const ny = ((e.clientY - box.top) / box.height - 0.5) * 2
+					lean({ rotate: nx * 7.5, x: nx * 2.5, y: ny * 2 })
+				}}
+				onPointerLeave={() => {
+					setHovered(false)
+					lean({ rotate: -6, x: 0, y: 0, scale: 1 })
+				}}
+				onPointerDown={() => lean({ scale: 0.96 })}
+				onPointerUp={() => lean({ scale: hovered ? 1.05 : 1 })}
+				onClick={e => {
+					onToss(look, e.currentTarget.getBoundingClientRect())
+					setFace({ index: index + 1, entrance: "pop" })
+				}}
+			>
+				<Laddu key={index} {...look} entrance={entrance} />
+			</span>
 		</span>
 	)
 }
 
-function Logo({ onHop }: { onHop: (from: DOMRect) => void }) {
-	const [happy, setHappy] = useState(false)
-	const mark = useRef<HTMLSpanElement>(null)
+/** The neck between the two buttons: across on a wide screen, down on a phone. */
+function Bridge() {
 	return (
-		<button
-			type="button"
-			className="logo"
-			aria-label="laddu"
-			onPointerEnter={() => setHappy(true)}
-			onPointerLeave={() => setHappy(false)}
-			onClick={() => {
-				if (!mark.current) return
-				onHop(mark.current.getBoundingClientRect())
-				if (matchMedia("(prefers-reduced-motion: reduce)").matches)
-					return
-				mark.current.animate(
-					[
-						{ transform: "none", easing: "ease-out" },
-						{ transform: "scale(1.1, 0.86)", offset: 0.15 },
-						{
-							transform: "translateY(-15px) rotate(-9deg)",
-							offset: 0.5,
-							easing: "ease-in",
-						},
-						{ transform: "scale(1.08, 0.9)", offset: 0.82 },
-						{ transform: "none" },
-					],
-					{ duration: 480 },
-				)
-			}}
-		>
-			<span ref={mark} className="logo-mark">
-				<Laddu face={happy ? "happy" : "plain"} tone="tile" />
-			</span>
-			laddu
-		</button>
+		<span className="ld-goo-bridge" aria-hidden="true">
+			<svg className="ld-goo-svg ld-goo-svg-h" viewBox="0 0 32 44">
+				<defs>
+					<linearGradient id="goo-h">
+						<stop offset="28%" className="ld-goo-stop-left" />
+						<stop offset="72%" className="ld-goo-stop-right" />
+					</linearGradient>
+					<linearGradient id="goo-top">
+						<stop offset="28%" className="ld-goo-edge-top-left" />
+						<stop offset="72%" className="ld-goo-edge-top-right" />
+					</linearGradient>
+					<linearGradient id="goo-bottom">
+						<stop offset="28%" className="ld-goo-edge-bot-left" />
+						<stop offset="72%" className="ld-goo-edge-bot-right" />
+					</linearGradient>
+				</defs>
+				<path
+					d="M 2.98 5.88 A 19.14 19.14 0 0 0 29.02 5.88 L 29.02 38.12 A 19.14 19.14 0 0 0 2.98 38.12 Z"
+					fill="url(#goo-h)"
+				/>
+				<path
+					d="M 2.98 5.88 A 19.14 19.14 0 0 0 29.02 5.88"
+					fill="none"
+					stroke="url(#goo-top)"
+				/>
+				<path
+					d="M 29.02 38.12 A 19.14 19.14 0 0 0 2.98 38.12"
+					fill="none"
+					stroke="url(#goo-bottom)"
+				/>
+			</svg>
+			<svg className="ld-goo-svg ld-goo-svg-v" viewBox="0 0 44 28">
+				<defs>
+					<linearGradient id="goo-v" x1="0" y1="0" x2="0" y2="1">
+						<stop offset="28%" className="ld-goo-stop-left" />
+						<stop offset="72%" className="ld-goo-stop-right" />
+					</linearGradient>
+				</defs>
+				<path
+					d="M 6 1 A 15 15 0 0 1 6 27 L 38 27 A 15 15 0 0 1 38 1 Z"
+					fill="url(#goo-v)"
+				/>
+			</svg>
+		</span>
 	)
 }
 
-export function Hero() {
-	const hero = useRef<HTMLElement>(null)
-	const layer = useRef<HTMLDivElement>(null)
-	const actions = useRef<HTMLDivElement>(null)
-	const pile = useRef<Pile | null>(null)
-	/** Where the mouse last threw something in, while its button is down. */
-	const brush = useRef<{ x: number; y: number } | null>(null)
-	const [settled, setSettled] = useState(false)
-	const [copied, setCopied] = useState(0)
-
-	useEffect(() => {
-		const reduced = matchMedia("(prefers-reduced-motion: reduce)")
-		let gone = false
-		const build = async () => {
-			// Its size decides where the buttons are, and so what the pile lands on.
-			const [{ createPile }] = await Promise.all([
-				import("../lib/pile"),
-				document.fonts.ready,
-			])
-			if (gone || !layer.current || !actions.current) return
-			pile.current?.destroy()
-			pile.current = createPile({
-				layer: layer.current,
-				keepClear: actions.current,
-				still: reduced.matches,
-				onSettled: () => setSettled(true),
-			})
-		}
-		void build().catch(() => setSettled(true))
-		reduced.addEventListener("change", build)
-		return () => {
-			gone = true
-			reduced.removeEventListener("change", build)
-			pile.current?.destroy()
-			pile.current = null
-		}
-	}, [])
+/** Dragging, throwing in more, and a page that still scrolls. */
+function usePointer(
+	stage: RefObject<HTMLDivElement | null>,
+	pile: RefObject<Pile | null>,
+) {
+	/** The mouse while its button is down on empty space. */
+	const brush = useRef<{
+		x: number
+		y: number
+		vx: number
+		vy: number
+		time: number
+		fromX: number
+		fromY: number
+		threw: boolean
+	} | null>(null)
 
 	const place = (x: number, y: number) => {
-		const box = layer.current!.getBoundingClientRect()
+		const box = stage.current!.getBoundingClientRect()
 		return [x - box.left, y - box.top] as const
 	}
 
 	// Touch: a swipe up or down has to scroll the page even when it starts on the pile. So a finger
 	// takes hold at once, and lets go again if it sets off up or down without resting first.
 	useEffect(() => {
-		const area = hero.current
+		const area = stage.current
 		if (!area) return
 		let from: { x: number; y: number; at: number } | null = null
 		let sure = false
@@ -155,7 +242,6 @@ export function Hero() {
 			const touch = e.touches[0]!
 			if (
 				e.touches.length === 1 &&
-				!(e.target as Element).closest(CONTROLS) &&
 				pile.current?.grab(...place(touch.clientX, touch.clientY), 16)
 			)
 				from = { x: touch.clientX, y: touch.clientY, at: e.timeStamp }
@@ -190,109 +276,256 @@ export function Hero() {
 		}
 	}, [])
 
-	const down = (e: PointerEvent<HTMLElement>) => {
-		if (e.pointerType === "touch" || e.button !== 0) return
-		if ((e.target as Element).closest(CONTROLS)) return
-		const [x, y] = place(e.clientX, e.clientY)
-		e.currentTarget.setPointerCapture(e.pointerId)
-		if (pile.current?.grab(x, y)) {
-			e.currentTarget.style.cursor = "grabbing"
-			return
-		}
-		pile.current?.add(x, y, 3)
-		brush.current = { x, y }
-	}
-	const move = (e: PointerEvent<HTMLElement>) => {
-		if (e.pointerType === "touch") return
-		const [x, y] = place(e.clientX, e.clientY)
-		if (brush.current) {
-			if (Math.hypot(x - brush.current.x, y - brush.current.y) > 80) {
-				pile.current?.add(x, y, 1)
-				brush.current = { x, y }
-			}
-		} else if (e.buttons) pile.current?.move(x, y)
-		else
-			e.currentTarget.style.cursor =
-				!(e.target as Element).closest(CONTROLS) &&
-				pile.current?.at(x, y)
-					? "grab"
-					: ""
-	}
 	const up = (e: PointerEvent<HTMLElement>) => {
 		if (e.pointerType === "touch") return
+		const stroke = brush.current
 		brush.current = null
 		e.currentTarget.style.cursor = ""
 		pile.current?.release()
+		if (stroke && !stroke.threw && e.type === "pointerup")
+			pile.current?.add(stroke.x, stroke.y, 0, -8)
 	}
+	return {
+		onPointerDown(e: PointerEvent<HTMLElement>) {
+			if (e.pointerType === "touch" || e.button !== 0) return
+			const [x, y] = place(e.clientX, e.clientY)
+			e.currentTarget.setPointerCapture(e.pointerId)
+			if (pile.current?.grab(x, y))
+				e.currentTarget.style.cursor = "grabbing"
+			else
+				brush.current = {
+					x,
+					y,
+					vx: 0,
+					vy: 0,
+					time: performance.now(),
+					fromX: x,
+					fromY: y,
+					threw: false,
+				}
+		},
+		onPointerMove(e: PointerEvent<HTMLElement>) {
+			if (e.pointerType === "touch") return
+			const [x, y] = place(e.clientX, e.clientY)
+			const stroke = brush.current
+			if (stroke) {
+				const now = performance.now()
+				const frames = Math.max(8, now - stroke.time) / (1000 / 60)
+				stroke.vx = stroke.vx * 0.55 + ((x - stroke.x) / frames) * 0.45
+				stroke.vy = stroke.vy * 0.55 + ((y - stroke.y) / frames) * 0.45
+				Object.assign(stroke, { x, y, time: now })
+				const far = Math.hypot(x - stroke.fromX, y - stroke.fromY)
+				if (far >= (stroke.threw ? 58 : 6)) {
+					Object.assign(stroke, { fromX: x, fromY: y, threw: true })
+					pile.current?.add(x, y, stroke.vx, stroke.vy)
+				}
+			} else if (e.buttons) pile.current?.move(x, y)
+			else
+				e.currentTarget.style.cursor = pile.current?.at(x, y)
+					? "grab"
+					: ""
+		},
+		onPointerUp: up,
+		onPointerCancel: up,
+		onClick(e: {
+			nativeEvent: MouseEvent
+			clientX: number
+			clientY: number
+		}) {
+			// A tap. The mouse has already had its turn.
+			if (
+				(e.nativeEvent as globalThis.PointerEvent).pointerType !==
+				"touch"
+			)
+				return
+			const [x, y] = place(e.clientX, e.clientY)
+			if (!pile.current?.at(x, y)) pile.current?.add(x, y, 0, -8)
+		},
+	}
+}
+
+export function Hero() {
+	const stage = useRef<HTMLDivElement>(null)
+	const left = useRef<HTMLDivElement>(null)
+	const right = useRef<HTMLDivElement>(null)
+	const buttons = useRef<HTMLElement>(null)
+	const pair = useRef<HTMLDivElement>(null)
+	const pile = useRef<Pile | null>(null)
+	const [settled, setSettled] = useState(false)
+	const [copied, setCopied] = useState(0)
+	const [over, setOver] = useState<"docs" | "command" | null>(null)
+	const pointer = usePointer(stage, pile)
+
+	useEffect(() => {
+		const reduced = matchMedia("(prefers-reduced-motion: reduce)")
+		const dip = createSpringSystem(
+			{ y: { stiffness: 520, damping: 24, mass: 0.5, precision: 0.01 } },
+			({ y }) => {
+				if (pair.current)
+					pair.current.style.transform = y
+						? `translate3d(0, ${y.toFixed(2)}px, 0)`
+						: ""
+			},
+		)
+		let gone = false
+		let rising = 0
+		const build = async () => {
+			// The headline's width decides where things may fall, so its font comes first.
+			const [{ createPile }] = await Promise.all([
+				import("../lib/pile"),
+				document.fonts.ready,
+			])
+			if (gone || !stage.current || !buttons.current) return
+			pile.current?.destroy()
+			pile.current = createPile({
+				stage: stage.current,
+				buttons: buttons.current,
+				banks: [left.current!, right.current!],
+				still: reduced.matches,
+				onSettled: () => setSettled(true),
+				onImpact: strength => {
+					dip.set("y", 1.1 + strength * 1.4)
+					window.clearTimeout(rising)
+					rising = window.setTimeout(() => dip.set("y", 0), 75)
+				},
+			})
+		}
+		const start = () => void build().catch(() => setSettled(true))
+		const crumbs = (e: Event) =>
+			pile.current?.crumbs((e as CustomEvent<DOMRect>).detail)
+		start()
+		reduced.addEventListener("change", start)
+		window.addEventListener(LOGO_EVENT, crumbs)
+		return () => {
+			gone = true
+			dip.stop()
+			window.clearTimeout(rising)
+			reduced.removeEventListener("change", start)
+			window.removeEventListener(LOGO_EVENT, crumbs)
+			pile.current?.destroy()
+			pile.current = null
+		}
+	}, [])
 
 	return (
-		<header
-			className="hero"
-			ref={hero}
-			onPointerDown={down}
-			onPointerMove={move}
-			onPointerUp={up}
-			onPointerCancel={up}
-			onClick={e => {
-				const touch =
-					(e.nativeEvent as globalThis.PointerEvent).pointerType ===
-					"touch"
-				if (!touch || (e.target as Element).closest(CONTROLS)) return
-				const [x, y] = place(e.clientX, e.clientY)
-				if (!pile.current?.at(x, y)) pile.current?.add(x, y, 3)
-			}}
-		>
-			<nav className="nav" aria-label="Main">
-				<Logo onHop={from => pile.current?.crumbs(from)} />
-				<div className="nav-end">
-					<a
-						className="icon-button"
-						href={SOURCE_URL}
-						aria-label="laddu on GitHub"
-					>
-						<img
-							className="on-light"
-							src="/icons/github-light.svg"
-							alt=""
-							width="20"
-							height="20"
+		<section className="ld-hero">
+			<div className="ld-surface" aria-hidden="true" />
+			<div className="ld-overlay">
+				<div className="ld-center">
+					<h1 className="ld-headline">
+						<span className="ld-headline-line">
+							<Words text="Tag" delay={0.1} />{" "}
+							<HeadlineFace
+								onToss={(look, from) =>
+									pile.current?.toss(look, from)
+								}
+							/>{" "}
+							<Words text="laddu in Slack." delay={0.15} />{" "}
+						</span>
+						<span className="ld-headline-line">
+							<Words text="It does the work." delay={0.25} />
+						</span>
+					</h1>
+					<p className="ld-description">
+						<Words
+							text="An open source AI teammate that runs on your own server."
+							delay={0.4}
 						/>
-						<img
-							className="on-dark"
-							src="/icons/github.svg"
-							alt=""
-							width="20"
-							height="20"
-						/>
-					</a>
-					<ThemeSwitch />
-				</div>
-			</nav>
-			<div className="hero-words">
-				<h1>
-					Tag{" "}
-					<HeadlineFace
-						onToss={(look, from) => pile.current?.toss(look, from)}
-					/>{" "}
-					laddu in Slack. <br />
-					It does the work.
-				</h1>
-				<p className="hero-line">
-					An open source AI teammate that runs on your own server.
-				</p>
-				<div className="actions" ref={actions}>
-					<div className="install-walk">
-						<Walker start={settled} copied={copied} />
-						<InstallCommand
-							onCopied={() => setCopied(n => n + 1)}
-						/>
-					</div>
-					<a className="button-quiet" href="/setup">
-						Choose options first
-					</a>
+					</p>
+					<Reveal delay={0.54}>
+						<div ref={pair} className="ld-actions-impact">
+							<nav
+								ref={buttons}
+								className="ld-actions"
+								aria-label="Get started"
+								data-hover={over ?? undefined}
+							>
+								<a
+									className="ld-library-link"
+									href={DOCS_URL}
+									data-collider-pill=""
+									onMouseEnter={() => setOver("docs")}
+									onMouseLeave={() => setOver(null)}
+								>
+									<span className="ld-pill-content">
+										<svg
+											viewBox="0 0 18 18"
+											fill="none"
+											aria-hidden="true"
+										>
+											<rect
+												x="2.75"
+												y="2.75"
+												width="4.5"
+												height="4.5"
+												rx="1"
+											/>
+											<rect
+												x="10.75"
+												y="2.75"
+												width="4.5"
+												height="4.5"
+												rx="1"
+											/>
+											<rect
+												x="2.75"
+												y="10.75"
+												width="4.5"
+												height="4.5"
+												rx="1"
+											/>
+											<rect
+												x="10.75"
+												y="10.75"
+												width="4.5"
+												height="4.5"
+												rx="1"
+											/>
+										</svg>
+										<span>Docs</span>
+									</span>
+								</a>
+								<Bridge />
+								<InstallCommand
+									onHover={on =>
+										setOver(on ? "command" : null)
+									}
+									onCopied={() => {
+										setCopied(n => n + 1)
+										window.dispatchEvent(
+											new Event(COPIED_EVENT),
+										)
+									}}
+								/>
+							</nav>
+							<Walker
+								start={settled}
+								copied={copied}
+								actions={buttons}
+							/>
+						</div>
+					</Reveal>
 				</div>
 			</div>
-			<div className="pile" ref={layer} aria-hidden="true" />
-		</header>
+			<div className="pile" ref={stage} aria-hidden="true" {...pointer} />
+			<div
+				className="ld-snow"
+				data-bank="left"
+				ref={left}
+				aria-hidden="true"
+			>
+				<img src={snowLeft} alt="" />
+				<canvas />
+			</div>
+			<div
+				className="ld-snow"
+				data-bank="right"
+				ref={right}
+				aria-hidden="true"
+			>
+				<img src={snowRight} alt="" />
+				<canvas />
+			</div>
+		</section>
 	)
 }

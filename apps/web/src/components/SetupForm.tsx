@@ -1,6 +1,6 @@
 import { useState } from "react"
 import { INSTALL_COMMAND } from "../data/site"
-import { CopyButton } from "./CopyButton"
+import { InstallCommand } from "./InstallCommand"
 
 type Size = "small" | "medium" | "large"
 
@@ -150,15 +150,7 @@ export function SetupForm() {
 			</label>
 			<div className="setup-command">
 				<h2>Run this on your Linux server</h2>
-				<div className="cmd-pill">
-					<code className="cmd-str">
-						<span className="cmd-p" aria-hidden="true">
-							$
-						</span>
-						{command}
-					</code>
-					<CopyButton text={command} />
-				</div>
+				<InstallCommand command={command} />
 				<p>
 					It installs what’s missing, then asks you to paste one
 					command in Slack and approve the app. That’s the only step

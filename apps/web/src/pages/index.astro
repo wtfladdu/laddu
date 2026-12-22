@@ -4,7 +4,9 @@ import Head from "../components/Head.astro"
 import { Hero } from "../components/Hero"
 import { InstallCommand } from "../components/InstallCommand"
 import { Laddu } from "../components/Laddu"
-import { SOURCE_URL } from "../data/site"
+import { Nav } from "../components/Nav"
+import { DOCS_URL, SOURCE_URL } from "../data/site"
+import "../styles/hero.css"
 import "../styles/home.css"
 
 const title = "laddu, an AI teammate in Slack that runs on your server"
@@ -12,9 +14,9 @@ const description =
 	"Tag laddu in Slack and it does the work, on its own computer, on your own Linux server. Free and open source."
 
 const people = [
-	{ name: "Maya", face: "happy", tone: "orange" },
-	{ name: "Sam", face: "focused", tone: "marigold" },
-	{ name: "Priya", face: "wink", tone: "cream" },
+	{ name: "Maya", face: "happy", skin: "orange", extra: undefined },
+	{ name: "Sam", face: "focused", skin: "sky", extra: undefined },
+	{ name: "Priya", face: "smiling", skin: "mint", extra: "glasses" },
 ] as const
 
 const reach = [
@@ -94,11 +96,11 @@ const themed = (icons: string[]) =>
 		<meta name="twitter:card" content="summary_large_image" />
 	</head>
 	<body>
-		<a class="skip-link" href="#more">Skip to how it works</a>
+		<a class="skip-link" href="#how">Skip to how it works</a>
+		<Nav page="home" client:load />
 		<Hero client:load />
-		<main id="more">
-			<section class="band">
-				<div class="wrap split">
+		<main id="how">
+			<section class="wrap split">
 					<div>
 						<h2>It lives on your server</h2>
 						<p>
@@ -119,7 +121,7 @@ const themed = (icons: string[]) =>
 								people.map(person => (
 									<div class="room">
 										<div class="room-screen">
-											<Laddu face={person.face} tone={person.tone} />
+											<Laddu face={person.face} skin={person.skin} extra={person.extra} />
 										</div>
 										<span>{person.name}’s computer</span>
 									</div>
@@ -136,11 +138,10 @@ const themed = (icons: string[]) =>
 							Your Linux server
 						</figcaption>
 					</figure>
-				</div>
 			</section>
 
 			<section class="wrap computer-section">
-				<div class="center">
+				<div class="lead">
 					<h2>Watch it work, or take over</h2>
 					<p>
 						laddu has a desktop and a browser, so it can click and type
@@ -174,7 +175,7 @@ const themed = (icons: string[]) =>
 							</div>
 						</div>
 						<div class="message">
-							<Laddu tone="tile" className="avatar" />
+							<img class="avatar" src="/logo/laddu-160.webp" alt="" width="36" height="36" />
 							<div>
 								<strong>laddu</strong> <span class="tag">AGENT</span>
 								<p>
@@ -235,7 +236,7 @@ const themed = (icons: string[]) =>
 			</section>
 
 			<section class="wrap plans-section">
-				<div class="center">
+				<div class="lead">
 					<h2>Bring the AI you already pay for</h2>
 					<p>
 						laddu is free forever and MIT licensed. Each person signs in to
@@ -264,21 +265,21 @@ const themed = (icons: string[]) =>
 			</section>
 
 			<section class="closing">
-				<Laddu className="closing-laddu" face="delighted" tone="cream" />
+				<Laddu className="closing-laddu" face="delighted" />
 				<h2>Give your team a laddu</h2>
 				<p>
 					You need a Linux server with systemd and a Slack workspace. At
 					first it answers only you.
 				</p>
 				<InstallCommand client:visible />
-				<a href="/setup">Choose options first</a>
+				<a href="/setup">Or choose options first</a>
 			</section>
 		</main>
 		<footer class="footer">
-			<span>laddu, or <span lang="pa">ਲੱਡੂ</span> in Punjabi.</span>
+			<span>Free forever, MIT licensed.</span>
 			<nav aria-label="Footer">
 				<a href={SOURCE_URL}>Source</a>
-				<a href={`${SOURCE_URL}/blob/main/docs/SETUP.md`}>Docs</a>
+				<a href={DOCS_URL}>Docs</a>
 				<a href="/install.sh">Read install.sh</a>
 				<a href={`${SOURCE_URL}/blob/main/LICENSE`}>MIT license</a>
 			</nav>

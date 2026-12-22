@@ -1,10 +1,10 @@
 ---
-import "@fontsource-variable/baloo-paaji-2/index.css"
-import "@fontsource/mukta-mahee/latin-400.css"
-import "@fontsource/mukta-mahee/latin-600.css"
+import "@fontsource-variable/inter/index.css"
+import "@fontsource-variable/quicksand/index.css"
+import inter from "@fontsource-variable/inter/files/inter-latin-wght-normal.woff2?url"
+import quicksand from "@fontsource-variable/quicksand/files/quicksand-latin-wght-normal.woff2?url"
 import "../styles/global.css"
-import display from "@fontsource-variable/baloo-paaji-2/files/baloo-paaji-2-latin-wght-normal.woff2?url"
-import text from "@fontsource/mukta-mahee/files/mukta-mahee-latin-400-normal.woff2?url"
+import "../styles/nav.css"
 
 interface Props {
 	title: string
@@ -20,33 +20,36 @@ const { title, description } = Astro.props
 />
 <title>{title}</title>
 <meta name="description" content={description} />
-<meta name="theme-color" content="#fffdf8" />
+<meta name="theme-color" content="#ffffff" />
 <link rel="icon" href="/favicon.png" type="image/png" />
 <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
-<link rel="preload" as="font" type="font/woff2" href={display} crossorigin />
-<link rel="preload" as="font" type="font/woff2" href={text} crossorigin />
+<link rel="preload" as="font" type="font/woff2" href={quicksand} crossorigin />
+<link rel="preload" as="font" type="font/woff2" href={inter} crossorigin />
 <script is:inline>
 	// Before the first paint, so the page never flashes in the other theme.
 	;(function () {
+		var root = document.documentElement
 		var dark = matchMedia("(prefers-color-scheme: dark)")
+		function paint() {
+			document.querySelector('meta[name="theme-color"]').content =
+				root.dataset.theme === "dark" ? "#000000" : "#ffffff"
+		}
 		function apply() {
 			var saved = null
 			try {
 				saved = localStorage.getItem("theme")
 			} catch (e) {}
-			var theme =
+			root.dataset.theme =
 				saved === "dark" || saved === "light"
 					? saved
 					: dark.matches
 						? "dark"
 						: "light"
-			document.documentElement.dataset.theme = theme
-			document.querySelector('meta[name="theme-color"]').content =
-				theme === "dark" ? "#1b110b" : "#fffdf8"
+			paint()
 		}
 		apply()
 		dark.addEventListener("change", apply)
 		window.addEventListener("storage", apply)
-		window.addEventListener("themechange", apply)
+		window.addEventListener("themechange", paint)
 	})()
 </script>

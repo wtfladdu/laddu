@@ -6,7 +6,7 @@
 	"outputDirectory": "dist",
 	"headers": [
 		{
-			"source": "/install.sh",
+			"source": "/(install.sh|i)",
 			"headers": [
 				{
 					"key": "Content-Type",

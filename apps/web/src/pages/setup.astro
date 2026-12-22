@@ -1,8 +1,8 @@
 ---
 import Head from "../components/Head.astro"
-import { Laddu } from "../components/Laddu"
+import { Nav } from "../components/Nav"
 import { SetupForm } from "../components/SetupForm"
-import { ThemeSwitch } from "../components/ThemeSwitch"
+import "../styles/hero.css"
 import "../styles/setup.css"
 ---
 
@@ -14,15 +14,9 @@ import "../styles/setup.css"
 			description="Answer five questions and get one command that installs laddu on your own Linux server."
 		/>
 	</head>
-	<body class="setup-body">
+	<body>
+		<Nav page="setup" client:load />
 		<main class="setup">
-			<div class="setup-top">
-				<a class="logo" href="/">
-					<span class="logo-mark"><Laddu tone="tile" /></span>
-					laddu
-				</a>
-				<ThemeSwitch client:load />
-			</div>
 			<h1>Set up laddu</h1>
 			<p class="setup-lead">
 				It runs on your own server, as your own Slack app. Answer these and

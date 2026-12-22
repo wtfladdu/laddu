@@ -133,7 +133,8 @@ export function ComputerDemo() {
 				</div>
 				<button
 					type="button"
-					className={control ? "button-solid" : "button-quiet"}
+					className="button"
+					data-on={control || undefined}
 					onClick={() => setControl(on => !on)}
 				>
 					{control ? "Give back" : "Take control"}
