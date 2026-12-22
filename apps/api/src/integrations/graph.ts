@@ -117,8 +117,14 @@ export async function request(
 	const url = resolve(input.path)
 	if (!(url instanceof URL)) return url
 	const method = (input.method ?? "GET").toUpperCase()
+	// `ms` sends `body: null` when there's none, and a read with any body is refused before it's sent.
 	const serializedBody =
-		input.body !== undefined ? JSON.stringify(input.body) : undefined
+		input.body === undefined ||
+		input.body === null ||
+		method === "GET" ||
+		method === "HEAD"
+			? undefined
+			: JSON.stringify(input.body)
 	const forwarded = headersFrom(input.headers)
 	const sleep = options?.sleep ?? (ms => Bun.sleep(ms))
 
