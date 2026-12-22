@@ -120,8 +120,8 @@ bun run start
 ```
 
 Then tag the bot in a channel or DM it. A "Working on it" panel appears in the thread, lists what
-Codex is doing with a running clock, and the answer lands under it. The first start builds the
-`laddu-runtime` image (or builds it, a few minutes) before the bot connects.
+Codex is doing with a running clock, and the answer lands under it. The first start
+downloads the `laddu-runtime` image (or builds it, a few minutes) before the bot connects.
 
 ### Private instructions
 
