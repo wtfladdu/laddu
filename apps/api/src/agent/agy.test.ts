@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import type { AcpSessionInfo } from "./acp"
 import {
+	AGY_CREDENTIAL_CHECK,
 	agyLimitErrorFrom,
 	agySignInLink,
 	assertNotAgyQuotaReply,
@@ -303,5 +304,23 @@ cat "$3/config/mcp_config.json"
 		)
 	} finally {
 		await Bun.$`rm -rf ${home}`.quiet().nothrow()
+	}
+})
+
+test("Antigravity reports only its own email, even with another Gemini login", async () => {
+	const home = await Bun.$`mktemp -d`.text().then((s) => s.trim())
+	try {
+		const file = `${home}/.gemini/antigravity-cli/antigravity-oauth-token`
+		const check = () => Bun.$`HOME=${home} sh -c ${AGY_CREDENTIAL_CHECK}`.text()
+		await Bun.write(`${home}/.gemini/google_accounts.json`, '{"active":"other@example.org"}')
+		await Bun.write(file, '{"id_token_email":"agy@example.org","token":"private"}')
+		expect(await check()).toBe("1 0 agy@example.org\n")
+		await Bun.write(file, '{"token":"private"}')
+		expect(await check()).toBe("1 0 \n")
+		await Bun.file(file).delete()
+		await Bun.write(`${home}/.laddu/keys/GEMINI_API_KEY`, "private")
+		expect(await check()).toBe("0 1 \n")
+	} finally {
+		await Bun.$`rm -rf ${home}`
 	}
 })

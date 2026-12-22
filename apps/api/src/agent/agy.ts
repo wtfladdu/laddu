@@ -80,6 +80,21 @@ const MODELS_MS = 6 * 3600_000
 const models = new Map<string, { list: Promise<ModelOption[]>; at: number }>()
 const resolvedModels = new Map<string, ModelOption[]>()
 
+// Gemini CLI's google_accounts.json can belong to a different Google account.
+// Only return the display email to the host, never the OAuth token.
+export const AGY_CREDENTIAL_CHECK = `
+oauth=0
+key=0
+email=""
+file="$HOME/.gemini/antigravity-cli/antigravity-oauth-token"
+if [ -s "$file" ]; then
+    oauth=1
+    email="$(jq -r '.id_token_email | strings | select(test("^[^[:space:]@]+@[^[:space:]@]+$"))' "$file" 2>/dev/null || true)"
+fi
+[ -s "$HOME/.laddu/keys/GEMINI_API_KEY" ] && key=1
+printf '%s %s %s\\n' "$oauth" "$key" "$email"
+`
+
 /** Checks quickly inside the container whether an OAuth token or GEMINI_API_KEY is stored. */
 async function storedCredentials(
 	container: string,
@@ -96,7 +111,7 @@ async function storedCredentials(
 			container,
 			"sh",
 			"-c",
-			'oauth=0; [ -s "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" ] && oauth=1; key=0; [ -s "$HOME/.laddu/keys/GEMINI_API_KEY" ] && key=1; email=""; if [ -f "$HOME/.gemini/google_accounts.json" ]; then email="$(jq -r ".active // empty" "$HOME/.gemini/google_accounts.json" 2>/dev/null || true)"; fi; printf "%s %s %s\n" "$oauth" "$key" "$email"',
+			AGY_CREDENTIAL_CHECK,
 		],
 		{
 			stdout: "pipe",
