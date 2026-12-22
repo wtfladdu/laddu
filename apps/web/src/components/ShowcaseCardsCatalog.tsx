@@ -1,4 +1,3 @@
-import { Button } from "@ui-sdk/react/button"
 import { TextMorph } from "torph/react"
 import { CATALOG_MAP, type CatalogCardSpec } from "../data/extraCards"
 import { LADDU } from "../data/showcase"
