@@ -31,6 +31,16 @@ describe("containerOptions", () => {
 		expect(opts[opts.indexOf("--shm-size") + 1]).toBe("1g")
 	})
 
+	test("a small server can give each container less memory", () => {
+		const opts = containerOptions({
+			config: baseConfig({ desktop: false, containerMemory: "1200m" }),
+			teamId: "T1",
+			userId: "U1",
+			image: "laddu-runtime:test",
+		})
+		expect(opts[opts.indexOf("--memory") + 1]).toBe("1200m")
+	})
+
 	test("omits memory, CPU and PID caps and raises nofile for unlimited users", () => {
 		for (const unlimitedContainerUsers of [
 			new Set(["U_OWNER"]),

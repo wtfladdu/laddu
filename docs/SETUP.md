@@ -218,6 +218,19 @@ To try it without a domain, `cloudflared tunnel --url http://localhost:6900` pri
 Keep `DESKTOP_VIEWER_HOST` on `127.0.0.1`: every request needs a signed-in person, but the tunnel or
 proxy is what should face the network. `DESKTOP="false"` turns the computer off.
 
+### A small server
+
+For about 4 GB of memory, leave out the computer and let a few people's requests run at a time:
+
+```sh
+DESKTOP="false"
+MAX_TURNS="3"
+CONTAINER_MEMORY="1200m"
+```
+
+Everyone still has their own container. When three requests are running, the next ones wait and show
+their place in line.
+
 ### Slack Free tools and sending as people (optional)
 
 Without this, DMs laddu sends for someone come from laddu ("<them> asked me to send you this:"). With

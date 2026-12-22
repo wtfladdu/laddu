@@ -10,6 +10,7 @@ import { listClaudeModels, runClaudeTurn } from "./claude"
 import { listCodexModels, runCodexTurn } from "./codex"
 import { listOpenCodeModels, runOpenCodeTurn } from "./opencode"
 import { beforeTurn, trackTurn } from "./shared"
+import { withSlot } from "./slots"
 import type { BotConfig } from "../config"
 import type { ModelOption, TurnOptions, TurnResult, TurnUser } from "./turn"
 
@@ -68,6 +69,25 @@ export function runTurn(options: TurnOptions): Promise<TurnResult> {
 	return trackTurn(options.user, options.signal, async signal => {
 		await beforeTurn(options.user, options.slack?.keyChoice)
 		signal.throwIfAborted()
-		return AGENTS[options.config.agent].runTurn({ ...options, signal })
+		return withSlot(
+			options.config.maxTurns,
+			{
+				background: !options.slack || !!options.slack.scheduled,
+				signal,
+				onWait: ahead =>
+					options.onStep?.({
+						id: "waiting-for-a-slot",
+						title:
+							ahead === null
+								? "Waited for others to finish"
+								: ahead === 0
+									? "Waiting for others to finish · you're next"
+									: `Waiting for others to finish · ${ahead} ahead of you`,
+						status: ahead === null ? "complete" : "in_progress",
+						notice: true,
+					}),
+			},
+			() => AGENTS[options.config.agent].runTurn({ ...options, signal }),
+		)
 	})
 }
