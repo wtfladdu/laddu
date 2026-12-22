@@ -1,5 +1,14 @@
 /** What pages are made of: a title bar, sections of rows, and the states around them. */
-import { CheckIcon, CopyIcon, Loader2Icon, RotateCwIcon } from "lucide-react"
+import { Dialog as Sheet } from "@base-ui/react/dialog"
+import {
+	CheckIcon,
+	CopyIcon,
+	Loader2Icon,
+	MoreHorizontalIcon,
+	RotateCwIcon,
+	SearchIcon,
+	XIcon,
+} from "lucide-react"
 import { type ReactNode, useEffect, useId, useRef, useState } from "react"
 import { toast } from "sonner"
 import {
@@ -14,6 +23,22 @@ import {
 } from "./ui/alert-dialog"
 import { useTask } from "./lib"
 import { Button } from "./ui/button"
+import {
+	Dialog,
+	DialogClose,
+	DialogContent,
+	DialogDescription,
+	DialogFooter,
+	DialogHeader,
+	DialogTitle,
+} from "./ui/dialog"
+import {
+	DropdownMenu,
+	DropdownMenuContent,
+	DropdownMenuTrigger,
+} from "./ui/dropdown-menu"
+import { Input } from "./ui/input"
+import { Label } from "./ui/label"
 import { Skeleton } from "./ui/skeleton"
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip"
 
@@ -256,17 +281,287 @@ export const Problem = ({
 		</p>
 	) : null
 
+/** A form in a dialog. It closes once it's saved; a failure stays in it, with what they typed. */
+export function Modal({
+	title,
+	about,
+	action,
+	submit,
+	ready = true,
+	wide,
+	onClose,
+	children,
+	onEscape,
+}: {
+	title: string
+	about?: ReactNode
+	action: ReactNode
+	submit: () => Promise<unknown>
+	ready?: boolean
+	wide?: boolean
+	onClose: () => void
+	children?: ReactNode
+	/** Something inside is open and takes this Escape; true if so. */
+	onEscape?: () => boolean
+}) {
+	const task = useTask()
+	const id = useId()
+	const [open, setOpen] = useState(true)
+	return (
+		<Dialog
+			open={open}
+			onOpenChange={(next, details) => {
+				if (
+					task.busy ||
+					(details.reason === "escape-key" && onEscape?.())
+				)
+					return details.cancel()
+				setOpen(next)
+			}}
+			onOpenChangeComplete={next => !next && onClose()}
+		>
+			<DialogContent className={wide ? "sm:max-w-xl" : "sm:max-w-md"}>
+				<DialogHeader>
+					<DialogTitle>{title}</DialogTitle>
+					{about && <DialogDescription>{about}</DialogDescription>}
+				</DialogHeader>
+				<form
+					id={id}
+					className="grid min-w-0 gap-4"
+					onSubmit={event => {
+						event.preventDefault()
+						if (!ready) return
+						void task.run(async () => {
+							await submit()
+							setOpen(false)
+						})
+					}}
+				>
+					{children}
+					<Problem>{task.error}</Problem>
+				</form>
+				<DialogFooter>
+					<DialogClose
+						render={
+							<Button variant="outline" disabled={task.busy} />
+						}
+					>
+						Cancel
+					</DialogClose>
+					<Button
+						type="submit"
+						form={id}
+						disabled={task.busy || !ready}
+					>
+						<Busy on={task.busy} />
+						{action}
+					</Button>
+				</DialogFooter>
+			</DialogContent>
+		</Dialog>
+	)
+}
+
+export const FieldText = ({
+	label,
+	hint,
+	...props
+}: { label: string; hint?: string } & React.ComponentProps<"textarea">) => {
+	const id = useId()
+	return (
+		<div className="grid gap-2">
+			<Label htmlFor={id}>
+				{label}
+				{hint && (
+					<span className="text-muted-foreground font-normal">
+						{hint}
+					</span>
+				)}
+			</Label>
+			<textarea
+				id={id}
+				{...props}
+				className={`border-input bg-input/30 placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-ring/50 w-full resize-y rounded-lg border px-3 py-2 text-base transition-colors outline-none focus-visible:ring-3 md:text-sm ${props.className ?? ""}`}
+			/>
+		</div>
+	)
+}
+
+/** Everything about one thing, beside the list it came from. */
+export function Panel({
+	title,
+	about,
+	onClose,
+	footer,
+	children,
+}: {
+	title: string
+	about?: ReactNode
+	onClose: () => void
+	footer?: ReactNode
+	children: ReactNode
+}) {
+	const [open, setOpen] = useState(true)
+	return (
+		<Sheet.Root
+			open={open}
+			onOpenChange={setOpen}
+			onOpenChangeComplete={next => !next && onClose()}
+		>
+			<Sheet.Portal>
+				<Sheet.Backdrop className="fixed inset-0 z-40 bg-black/50 transition-opacity duration-200 data-ending-style:opacity-0 data-starting-style:opacity-0" />
+				<Sheet.Popup className="bg-background fixed inset-y-0 right-0 z-40 flex w-full max-w-xl flex-col border-l transition-transform duration-250 ease-[var(--ease-out)] outline-none data-ending-style:translate-x-full data-starting-style:translate-x-full">
+					<div className="flex items-start gap-3 border-b px-5 py-4">
+						<div className="min-w-0 flex-1">
+							<Sheet.Title className="text-base font-semibold text-balance">
+								{title}
+							</Sheet.Title>
+							{about && (
+								<div className="text-muted-foreground mt-1 text-[13px]">
+									{about}
+								</div>
+							)}
+						</div>
+						<Sheet.Close
+							render={
+								<Button
+									variant="ghost"
+									size="icon-sm"
+									aria-label="Close"
+									className="text-muted-foreground -mr-1.5"
+								/>
+							}
+						>
+							<XIcon />
+						</Sheet.Close>
+					</div>
+					<div className="min-h-0 flex-1 overflow-y-auto px-5 py-5">
+						{children}
+					</div>
+					{footer && (
+						<div className="flex flex-wrap items-center justify-end gap-2 border-t px-5 py-3">
+							{footer}
+						</div>
+					)}
+				</Sheet.Popup>
+			</Sheet.Portal>
+		</Sheet.Root>
+	)
+}
+
+/** The rest of what can be done to a row, behind one button. */
+export function More({
+	label,
+	children,
+}: {
+	label: string
+	children: ReactNode
+}) {
+	return (
+		<DropdownMenu>
+			<DropdownMenuTrigger
+				render={
+					<Button
+						variant="ghost"
+						size="icon-sm"
+						aria-label={`More for ${label}`}
+						className="text-muted-foreground"
+					/>
+				}
+			>
+				<MoreHorizontalIcon />
+			</DropdownMenuTrigger>
+			<DropdownMenuContent align="end" className="w-56">
+				{children}
+			</DropdownMenuContent>
+		</DropdownMenu>
+	)
+}
+
+export const Tag = ({
+	icon,
+	tone = "bg-secondary text-muted-foreground",
+	children,
+}: {
+	icon?: ReactNode
+	tone?: string
+	children: ReactNode
+}) => (
+	<span
+		className={`inline-flex h-5 max-w-full items-center gap-1 rounded-full px-2 text-xs [&_svg]:size-3 [&_svg]:shrink-0 ${tone}`}
+	>
+		{icon}
+		<span className="truncate">{children}</span>
+	</span>
+)
+
+export function Search({
+	label,
+	value,
+	onChange,
+}: {
+	label: string
+	value: string
+	onChange: (value: string) => void
+}) {
+	const field = useRef<HTMLInputElement>(null)
+	useEffect(() => {
+		const slash = (event: KeyboardEvent) => {
+			if (
+				event.key !== "/" ||
+				event.metaKey ||
+				event.ctrlKey ||
+				(event.target as HTMLElement).closest?.(
+					"input, textarea, [role=dialog], [role=alertdialog]",
+				)
+			)
+				return
+			event.preventDefault()
+			field.current?.focus()
+		}
+		addEventListener("keydown", slash)
+		return () => removeEventListener("keydown", slash)
+	}, [])
+	return (
+		<div className="relative min-w-0 flex-1">
+			<SearchIcon
+				aria-hidden
+				className="text-muted-foreground pointer-events-none absolute top-2.5 left-3 size-4"
+			/>
+			<Input
+				ref={field}
+				aria-label={label}
+				placeholder={label}
+				className="pr-9 pl-9"
+				value={value}
+				onChange={event => onChange(event.target.value)}
+				onKeyDown={event => event.key === "Escape" && onChange("")}
+			/>
+			{!value && (
+				<kbd className="text-muted-foreground pointer-events-none absolute top-2 right-2.5 hidden rounded border px-1.5 font-mono text-xs sm:block">
+					/
+				</kbd>
+			)}
+		</div>
+	)
+}
+
 /** For what can't be undone: says what goes, and stays open if it fails. */
 export function Confirm({
 	title,
 	children,
 	action,
 	run,
+	calm,
+	extra,
 	onClose,
 }: {
 	title: string
 	children: ReactNode
 	action: string
+	/** It can be undone, so its button isn't red. */
+	calm?: boolean
+	extra?: ReactNode
 	run: () => Promise<unknown>
 	onClose: () => void
 }) {
@@ -283,13 +578,14 @@ export function Confirm({
 					<AlertDialogTitle>{title}</AlertDialogTitle>
 					<AlertDialogDescription>{children}</AlertDialogDescription>
 				</AlertDialogHeader>
+				{extra}
 				<Problem>{task.error}</Problem>
 				<AlertDialogFooter>
 					<AlertDialogCancel disabled={task.busy}>
 						Cancel
 					</AlertDialogCancel>
 					<AlertDialogAction
-						variant="destructive"
+						variant={calm ? "default" : "destructive"}
 						disabled={task.busy}
 						onClick={() =>
 							task.run(async () => {
@@ -307,16 +603,31 @@ export function Confirm({
 	)
 }
 
-/** Someone, as their initials. */
-export const Initials = ({ name }: { name: string }) => (
-	<span
-		aria-hidden
-		className="bg-secondary text-muted-foreground grid size-6 shrink-0 place-items-center rounded-full text-[11px] font-medium"
-	>
-		{name
-			.split(/\s+/)
-			.slice(0, 2)
-			.map(word => word.charAt(0).toUpperCase())
-			.join("")}
-	</span>
-)
+/** Someone, as their picture or initials. */
+export const Initials = ({
+	name,
+	picture,
+	large,
+}: {
+	name: string
+	picture?: string | null
+	large?: boolean
+}) =>
+	picture ? (
+		<img
+			src={picture}
+			alt=""
+			className="size-7 shrink-0 rounded-full object-cover"
+		/>
+	) : (
+		<span
+			aria-hidden
+			className={`bg-secondary text-muted-foreground grid shrink-0 place-items-center rounded-full font-medium ${large ? "size-8 text-xs" : "size-6 text-[11px]"}`}
+		>
+			{name
+				.split(/\s+/)
+				.slice(0, 2)
+				.map(word => word.charAt(0).toUpperCase())
+				.join("")}
+		</span>
+	)

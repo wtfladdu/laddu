@@ -89,6 +89,69 @@ async function plain(
 		.replaceAll("&amp;", "&")
 }
 
+const DAYS = [
+	"Sunday",
+	"Monday",
+	"Tuesday",
+	"Wednesday",
+	"Thursday",
+	"Friday",
+	"Saturday",
+]
+
+/** A schedule as people say it: "Every weekday at 9:00 AM". Unusual ones just say they repeat. */
+export function inWords({ cron, at }: Pick<Job, "cron" | "at">): string {
+	if (at || !cron) return "Once"
+	const [minute, hour, day, month, weekday] = cron.trim().split(/\s+/) as [
+		string,
+		string,
+		string,
+		string,
+		string,
+	]
+	const number = (field: string) => /^\d+$/.test(field)
+	const anyDay = day === "*" && month === "*"
+	const every = /^\*\/(\d+)$/.exec(minute)?.[1]
+	if (anyDay && weekday === "*" && hour === "*") {
+		if (minute === "*" || every === "1") return "Every minute"
+		if (every) return `Every ${every} minutes`
+		if (minute === "0") return "Every hour"
+	}
+	if (!number(minute) || !number(hour)) return "Repeats"
+	const time = `${Number(hour) % 12 || 12}:${minute.padStart(2, "0")} ${Number(hour) < 12 ? "AM" : "PM"}`
+	if (anyDay && weekday === "*") return `Every day at ${time}`
+	if (anyDay && weekday === "1-5") return `Every weekday at ${time}`
+	if (anyDay && /^[0-7](,[0-7])*$/.test(weekday)) {
+		const days = weekday.split(",").map(one => DAYS[Number(one) % 7]!)
+		return `Every ${new Intl.ListFormat("en").format(days)} at ${time}`
+	}
+	if (number(day) && month === "*" && weekday === "*")
+		return `Every month on day ${day} at ${time}`
+	return "Repeats"
+}
+
+/** A name can hold a channel's ID (that's how unnamed ones are named); nobody knows channels by those. */
+async function readable(deps: Deps, name: string): Promise<string> {
+	const ids = [...new Set(name.match(/\b[CGD][A-Z0-9]{8,}\b/g) ?? [])]
+	let shown = name
+	for (const id of ids)
+		shown = shown.replaceAll(id, await channelName(deps, id))
+	const said = shown.replace(
+		/^(message|reaction_added|member_joined_channel|member_left_channel|link_shared|file_shared|pin_added) in /,
+		(_, event: string) => `${EVENT_NAMES[event] ?? event} in `,
+	)
+	return said.charAt(0).toUpperCase() + said.slice(1)
+}
+const EVENT_NAMES: Record<string, string> = {
+	message: "New message",
+	reaction_added: "Reaction",
+	member_joined_channel: "Someone joins",
+	member_left_channel: "Someone leaves",
+	link_shared: "New link",
+	file_shared: "New file",
+	pin_added: "New pin",
+}
+
 async function overview(deps: Deps, person: Person) {
 	const [all, nameOf] = await Promise.all([
 		found(deps, person),
@@ -103,14 +166,25 @@ async function overview(deps: Deps, person: Person) {
 			return {
 				kind,
 				id: item.id,
-				name:
+				name: await readable(
+					deps,
 					kind === "rule"
 						? await plain(deps, item.name, nameOf)
 						: item.name,
+				),
+				event: kind === "rule" ? item.event : null,
 				when:
 					kind === "rule"
-						? await plain(deps, describeRule(item), nameOf)
-						: `${item.at ? "Once" : "Repeats"}, posts in ${channel}`,
+						? (await plain(deps, describeRule(item), nameOf))
+								.replace(/(joins|leaves) in #/, "$1 #")
+								// What it does is shown in its own words.
+								.replace(
+									item.action === "task"
+										? /, [^,]* works on it$/
+										: /$^/,
+									"",
+								)
+						: `${inWords(item)}, in ${channel}`,
 				next: next?.toISOString() ?? null,
 				text:
 					(kind === "job"

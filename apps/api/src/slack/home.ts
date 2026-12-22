@@ -201,6 +201,8 @@ export const EFFORTS: Record<string, string> = {
 	high: "High",
 	xhigh: "Extra high",
 	max: "Max",
+	ultra: "Ultra",
+	persistent: "Persistent",
 }
 
 // ---- sections -------------------------------------------------------------------------------

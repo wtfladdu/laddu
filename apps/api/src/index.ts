@@ -97,6 +97,7 @@ if (config.desktop || slackSignIn || picturesWork()) {
 				return {
 					active: !!user && !user.deleted,
 					name: user?.profile?.first_name || user?.real_name || "",
+					picture: user?.profile?.image_72,
 				}
 			} catch (error) {
 				// Only Slack saying they're gone ends access; Slack being unreachable doesn't.

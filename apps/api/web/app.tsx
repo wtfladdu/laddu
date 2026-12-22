@@ -5,7 +5,6 @@
 import { Dialog as Drawer } from "@base-ui/react/dialog"
 import {
 	BrainIcon,
-	ChevronsUpDownIcon,
 	KeyRoundIcon,
 	LogOutIcon,
 	MenuIcon,
@@ -50,32 +49,41 @@ import { TooltipProvider } from "./ui/tooltip"
 type Me = {
 	bot: string
 	name: string
+	picture: string | null
 	computer: boolean
 	canSignOut: boolean
 }
 
-/** What each page reads first, so pointing at its link can start it. */
+/** Every page, and what it reads: all of it is read once at the start, so no page waits. */
 const PAGES = {
-	"/computer": { label: "Computer", icon: MonitorIcon, reads: "" },
-	"/skills": { label: "Skills", icon: SparklesIcon, reads: "/api/skills" },
+	"/computer": { label: "Computer", icon: MonitorIcon, reads: [] },
+	"/skills": { label: "Skills", icon: SparklesIcon, reads: ["/api/skills"] },
 	"/automations": {
 		label: "Automations",
 		icon: ZapIcon,
-		reads: "/api/automations",
+		reads: ["/api/automations"],
 	},
-	"/keys": { label: "Keys", icon: KeyRoundIcon, reads: "/api/keys" },
-	"/memory": { label: "Memory", icon: BrainIcon, reads: "/api/memory" },
+	"/keys": { label: "Keys", icon: KeyRoundIcon, reads: ["/api/keys"] },
+	"/memory": { label: "Memory", icon: BrainIcon, reads: ["/api/memory"] },
 	"/groups": {
 		label: "Groups",
 		icon: UsersIcon,
-		reads: "/api/skills/targets",
+		reads: ["/api/skills/targets"],
 	},
 	"/settings": {
 		label: "Settings",
 		icon: SettingsIcon,
-		reads: "/api/settings/agent",
+		reads: [
+			"/api/settings/agent",
+			"/api/settings/look",
+			"/api/settings/connections",
+			"/api/settings/tools",
+		],
 	},
-}
+} satisfies Record<
+	string,
+	{ label: string; icon: typeof MonitorIcon; reads: string[] }
+>
 type Path = keyof typeof PAGES
 
 /** The page in the address bar; links change it without loading the app again. */
@@ -128,17 +136,12 @@ function Nav({ me, path, follow }: { me: Me; path: Path; follow: Follow }) {
 			{(Object.keys(PAGES) as Path[])
 				.filter(to => to !== "/computer" || me.computer)
 				.map(to => {
-					const { label, icon: Icon, reads } = PAGES[to]
-					const early = () => {
-						if (reads && to !== path) prefetch(reads)
-					}
+					const { label, icon: Icon } = PAGES[to]
 					return (
 						<a
 							key={to}
 							href={to}
 							onClick={follow}
-							onPointerEnter={early}
-							onFocus={early}
 							aria-current={to === path ? "page" : undefined}
 							className={`flex h-10 items-center gap-2.5 rounded-md px-2 font-medium transition-colors lg:h-8 ${to === path ? "text-foreground" : "text-muted-foreground hover:text-foreground"}`}
 						>
@@ -165,32 +168,41 @@ function Person({ me }: { me: Me }) {
 			description: "Check your connection, then try again.",
 		})
 	}
-	const who = (
-		<>
-			<Initials name={me.name} />
-			<span className="truncate font-medium">{me.name}</span>
-		</>
-	)
-	if (!me.canSignOut)
-		return <div className="flex h-10 items-center gap-2.5 px-2">{who}</div>
 	return (
-		<DropdownMenu>
-			<DropdownMenuTrigger className="hover:bg-accent data-popup-open:bg-accent flex h-10 w-full items-center gap-2.5 rounded-md px-2 text-left transition-colors">
-				{who}
-				<ChevronsUpDownIcon
-					className="text-muted-foreground ml-auto size-4 shrink-0"
-					aria-hidden
-				/>
-			</DropdownMenuTrigger>
-			<DropdownMenuContent side="top" className="min-w-52">
-				<DropdownMenuItem onClick={() => signOut(false)}>
-					<LogOutIcon /> Sign out
-				</DropdownMenuItem>
-				<DropdownMenuItem onClick={() => signOut(true)}>
-					<MonitorSmartphoneIcon /> Sign out on every device
-				</DropdownMenuItem>
-			</DropdownMenuContent>
-		</DropdownMenu>
+		<div className="flex h-11 items-center gap-2.5 pl-2">
+			<Initials name={me.name} picture={me.picture} />
+			<span className="min-w-0 flex-1 truncate font-medium">
+				{me.name}
+			</span>
+			{me.canSignOut && (
+				<DropdownMenu>
+					<DropdownMenuTrigger
+						render={
+							<Button
+								variant="ghost"
+								size="icon-sm"
+								aria-label="Sign out"
+								className="text-muted-foreground"
+							/>
+						}
+					>
+						<LogOutIcon />
+					</DropdownMenuTrigger>
+					<DropdownMenuContent
+						side="top"
+						align="end"
+						className="w-56"
+					>
+						<DropdownMenuItem onClick={() => signOut(false)}>
+							<LogOutIcon /> Sign out
+						</DropdownMenuItem>
+						<DropdownMenuItem onClick={() => signOut(true)}>
+							<MonitorSmartphoneIcon /> Sign out on every device
+						</DropdownMenuItem>
+					</DropdownMenuContent>
+				</DropdownMenu>
+			)}
+		</div>
 	)
 }
 
@@ -261,6 +273,11 @@ function App() {
 	}, [])
 	useEffect(() => void load(), [load])
 	useEffect(() => {
+		if (me)
+			for (const page of Object.values(PAGES))
+				page.reads.forEach(prefetch)
+	}, [me])
+	useEffect(() => {
 		if (!me) return
 		document.title = `${PAGES[path].label} · ${me.bot}`
 		document.getElementById("page")?.scrollTo(0, 0)
@@ -294,24 +311,20 @@ function App() {
 					id="page"
 					className="min-h-0 min-w-0 flex-1 overflow-y-auto"
 				>
-					{path === "/keys" ? (
-						<Keys />
-					) : (
-						<div className="legacy h-full">
-							{
-								{
-									"/computer": <Computer bot={me.bot} />,
-									"/skills": <Skills />,
-									"/automations": (
-										<Automations bot={me.bot} />
-									),
-									"/memory": <Memory bot={me.bot} />,
-									"/groups": <Groups />,
-									"/settings": <Settings />,
-								}[path]
-							}
-						</div>
+					{me.computer && (
+						<Computer bot={me.bot} shown={path === "/computer"} />
 					)}
+					{
+						{
+							"/computer": null,
+							"/skills": <Skills bot={me.bot} />,
+							"/automations": <Automations bot={me.bot} />,
+							"/keys": <Keys />,
+							"/memory": <Memory bot={me.bot} />,
+							"/groups": <Groups />,
+							"/settings": <Settings />,
+						}[path]
+					}
 				</div>
 			</div>
 			<Toaster position="bottom-right" />

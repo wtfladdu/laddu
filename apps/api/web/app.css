@@ -1,8 +1,7 @@
-@layer theme, base, legacy, ui-sdk, components, utilities;
+@layer theme, base, ui-sdk, components, utilities;
 
 @import "tailwindcss";
 @import "tw-animate-css";
-@import "./legacy.css";
 
 /* Custom variants */
 @custom-variant data-open {
@@ -192,6 +191,95 @@
 		display: none;
 	}
 
+	[data-slot="segmented-control"] {
+		position: relative;
+		isolation: isolate;
+		display: inline-flex;
+		flex-shrink: 0;
+		height: 36px;
+		padding: 3px;
+		gap: 2px;
+		border-radius: var(--radius-md);
+		background: var(--muted);
+	}
+	[data-slot="segmented-control-item"] {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		height: 30px;
+		padding: 0 10px;
+		border-radius: var(--radius-sm);
+		color: var(--muted-foreground);
+		font-size: 13px;
+		font-weight: 500;
+		white-space: nowrap;
+		cursor: pointer;
+		transition: color 150ms ease;
+	}
+	[data-slot="segmented-control-item"]:hover,
+	[data-slot="segmented-control-item"][data-checked] {
+		color: var(--foreground);
+	}
+	[data-slot="segmented-control-indicator"] {
+		position: absolute;
+		z-index: -1;
+		top: var(--segmented-control-indicator-top);
+		left: var(--segmented-control-indicator-left);
+		width: var(--segmented-control-indicator-width);
+		height: var(--segmented-control-indicator-height);
+		border-radius: var(--radius-sm);
+		background: var(--background);
+		transition-property: top, left, width, height;
+		transition-duration: 200ms;
+		transition-timing-function: var(--ease-in-out);
+	}
+
+	[data-slot="slider-control"] {
+		display: flex;
+		align-items: center;
+		height: 28px;
+		cursor: pointer;
+		touch-action: none;
+	}
+	[data-slot="slider-track"] {
+		position: relative;
+		flex: 1;
+		height: 6px;
+		margin: 0 10px;
+	}
+	/* The rail runs under the thumb at both ends, though the thumb's middle stops short of them. */
+	[data-slot="slider-track"]::before {
+		content: "";
+		position: absolute;
+		inset: 0 -10px;
+		border-radius: 999px;
+		background: var(--secondary);
+	}
+	[data-slot="slider-indicator"] {
+		height: 100%;
+		box-sizing: content-box;
+		margin-left: -10px;
+		padding-left: 10px;
+		border-radius: 999px;
+		background: var(--primary);
+		transition: width 150ms var(--ease-out);
+	}
+	[data-slot="slider-thumb"] {
+		top: 50%;
+		width: 20px;
+		height: 20px;
+		translate: -50% -50%;
+		border-radius: 999px;
+		background: #fff;
+		box-shadow: 0 1px 4px rgb(0 0 0 / 50%);
+		transition:
+			left 150ms var(--ease-out),
+			box-shadow 150ms ease;
+	}
+	[data-slot="slider-thumb"]:has(:focus-visible) {
+		box-shadow: 0 0 0 4px rgb(115 115 115 / 60%);
+	}
+
 	/* How long a shown key has left before it hides itself. */
 	.hides {
 		transform-origin: left;
@@ -201,6 +289,19 @@
 		to {
 			transform: scaleX(0);
 		}
+	}
+}
+
+@media (max-width: 640px) {
+	[data-slot="segmented-control"].stretch {
+		display: flex;
+		width: 100%;
+		height: 40px;
+	}
+	[data-slot="segmented-control"].stretch
+		[data-slot="segmented-control-item"] {
+		flex: 1;
+		height: 34px;
 	}
 }
 

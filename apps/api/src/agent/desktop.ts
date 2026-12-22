@@ -247,11 +247,7 @@ const VIEWER_CONTROL = `<script>addEventListener("DOMContentLoaded", () => {
 			}
 		}, { capture: true, passive: false })
 	addEventListener("pagehide", () => set(false))
-	let away = 0
-	document.addEventListener("visibilitychange", () => {
-		clearTimeout(away)
-		if (document.hidden) away = setTimeout(() => set(false), 60000)
-	})
+	document.addEventListener("visibilitychange", () => { if (document.hidden) set(false) })
 
 	// Disconnected: what happened, and Reconnect (a fresh page: if the link has run out meanwhile,
 	// that's the page saying so). The viewer's own error, if any, is its status banner's text.
@@ -839,7 +835,7 @@ export function startDesktopGateway(
 	teamId?: string,
 	about: (
 		userId: string,
-	) => Promise<{ active: boolean; name: string }> = async () => ({
+	) => Promise<{ active: boolean; name: string; picture?: string }> = async () => ({
 		active: true,
 		name: "",
 	}),
@@ -863,7 +859,7 @@ export function startDesktopGateway(
 
 	const people = new Map<
 		string,
-		{ at: number; is: { active: boolean; name: string } }
+		{ at: number; is: { active: boolean; name: string; picture?: string } }
 	>()
 	/** Checked on every request (Slack's part every few minutes): leaving the workspace ends access. */
 	const mayOpen = async ({ userId }: Owner) => {
@@ -1078,6 +1074,7 @@ export function startDesktopGateway(
 						{
 							bot: systemName(),
 							name: profile.name,
+							picture: profile.picture ?? null,
 							computer: config.desktop,
 							// On the tailnet Tailscale says who they are: there's no session to end.
 							canSignOut: !!session,

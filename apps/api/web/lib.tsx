@@ -1,11 +1,5 @@
-import {
-	type ReactNode,
-	useCallback,
-	useEffect,
-	useId,
-	useRef,
-	useState,
-} from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
+import { toast } from "sonner"
 
 /** Sign-in happens on Slack's page, then returns to this one. */
 export const signIn = () =>
@@ -54,9 +48,13 @@ export function prefetch(path: string) {
 }
 
 /** What a page or dialog shows, and a way to read it again. Old answers never replace newer ones. */
-export function useData<T>(path: string) {
-	const [data, setData] = useState<T | null>(
-		() => (seen.get(path) as T | undefined) ?? null,
+export function useData<T>(
+	path: string,
+	/** For editing: what was there before won't do. */
+	{ fresh = false } = {},
+) {
+	const [data, setData] = useState<T | null>(() =>
+		fresh ? null : ((seen.get(path) as T | undefined) ?? null),
 	)
 	const [error, setError] = useState("")
 	const latest = useRef(0)
@@ -82,7 +80,15 @@ export function useData<T>(path: string) {
 		else void load()
 		return () => void latest.current++
 	}, [load, path])
-	return { data, error, load }
+	/** Shows a change at once, before the bot has it; load() then says what's true. */
+	const show = (change: (now: T) => T) =>
+		setData(now => {
+			if (now === null) return now
+			const next = change(now)
+			seen.set(path, next)
+			return next
+		})
+	return { data, error, load, show }
 }
 
 /** Runs one thing at a time: busy until it really finished, and what went wrong if it didn't. */
@@ -104,143 +110,13 @@ export function useTask() {
 	return { busy, error, run }
 }
 
-export function Dialog({
-	title,
-	about,
-	wide,
-	onClose,
-	children,
-}: {
-	title: string
-	about?: ReactNode
-	wide?: boolean
-	onClose: () => void
-	children: ReactNode
-}) {
-	const dialog = useRef<HTMLDialogElement>(null)
-	const id = useId()
-	useEffect(() => {
-		const element = dialog.current!
-		if (!element.open) element.showModal()
-		return () => element.close()
-	}, [])
-	return (
-		<dialog
-			ref={dialog}
-			className={wide ? "wide" : undefined}
-			aria-labelledby={id}
-			onCancel={event => {
-				event.preventDefault()
-				onClose()
-			}}
-		>
-			<h2 id={id}>{title}</h2>
-			{about && <p>{about}</p>}
-			{children}
-		</dialog>
-	)
-}
-
-export const Failed = ({ children }: { children: ReactNode }) =>
-	children ? (
-		<p role="alert" className="error">
-			{children}
-		</p>
-	) : null
-
-type Options = { label: string; options: { id: string; name: string }[] }[]
-
-/** Several from a long list: what's chosen as removable chips, and a select that adds one more. */
-export function Pick({
-	label,
-	options,
-	chosen,
-	onChange,
-	placeholder = "Add…",
-}: {
-	label: string
-	options: Options
-	chosen: string[]
-	onChange: (chosen: string[]) => void
-	placeholder?: string
-}) {
-	const id = useId()
-	const all = options.flatMap(group => group.options)
-	return (
-		<div className="pick">
-			<label htmlFor={id}>{label}</label>
-			{!!chosen.length && (
-				<ul>
-					{chosen.map(value => {
-						const name = all.find(entry => entry.id === value)?.name
-						return (
-							<li key={value}>
-								<button
-									type="button"
-									aria-label={`Remove ${name}`}
-									onClick={() =>
-										onChange(
-											chosen.filter(
-												other => other !== value,
-											),
-										)
-									}
-								>
-									{name}
-									<span aria-hidden="true">×</span>
-								</button>
-							</li>
-						)
-					})}
-				</ul>
-			)}
-			<select
-				id={id}
-				value=""
-				onChange={event => onChange([...chosen, event.target.value])}
-			>
-				<option value="" disabled>
-					{placeholder}
-				</option>
-				{options.map(group => {
-					const left = group.options.filter(
-						entry => !chosen.includes(entry.id),
-					)
-					return left.length ? (
-						<optgroup key={group.label} label={group.label}>
-							{left.map(entry => (
-								<option key={entry.id} value={entry.id}>
-									{entry.name}
-								</option>
-							))}
-						</optgroup>
-					) : null
-				})}
-			</select>
-		</div>
-	)
-}
-
-export function Switch({
-	label,
-	on,
-	disabled,
-	onChange,
-}: {
-	label: string
-	on: boolean
-	disabled?: boolean
-	onChange: (on: boolean) => void
-}) {
-	return (
-		<button
-			type="button"
-			role="switch"
-			className="switch"
-			aria-label={label}
-			aria-checked={on}
-			disabled={disabled}
-			onClick={() => onChange(!on)}
-		/>
-	)
+/** A task on a row or switch: its failure is a message, since there's no form to show it in. */
+export async function attempt(what: string, task: () => Promise<unknown>) {
+	try {
+		await task()
+		return true
+	} catch (problem) {
+		toast.error(what, { description: (problem as Error).message })
+		return false
+	}
 }

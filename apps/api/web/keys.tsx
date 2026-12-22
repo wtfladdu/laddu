@@ -4,11 +4,9 @@ import {
 	EyeOffIcon,
 	KeyRoundIcon,
 	Loader2Icon,
-	MoreHorizontalIcon,
 	PencilIcon,
 	PlusIcon,
 	RefreshCwIcon,
-	SearchIcon,
 	Trash2Icon,
 	UserPlusIcon,
 	UsersIcon,
@@ -24,11 +22,14 @@ import {
 	Empty,
 	IconButton,
 	LoadFailed,
+	More,
 	Page,
 	Problem,
+	Search,
 	Section,
 	SkeletonRows,
 	Swap,
+	Tag,
 } from "./parts"
 import { service, ServiceTile } from "./services"
 import { Share } from "./share"
@@ -42,13 +43,7 @@ import {
 	DialogHeader,
 	DialogTitle,
 } from "./ui/dialog"
-import {
-	DropdownMenu,
-	DropdownMenuContent,
-	DropdownMenuItem,
-	DropdownMenuSeparator,
-	DropdownMenuTrigger,
-} from "./ui/dropdown-menu"
+import { DropdownMenuItem, DropdownMenuSeparator } from "./ui/dropdown-menu"
 import { Input } from "./ui/input"
 import { Label } from "./ui/label"
 
@@ -186,35 +181,6 @@ function Row({
 				{children}
 			</div>
 		</li>
-	)
-}
-
-const Tag = ({ icon, children }: { icon: ReactNode; children: ReactNode }) => (
-	<span className="bg-secondary text-muted-foreground inline-flex h-5 max-w-full items-center gap-1 rounded-full px-2 text-xs [&_svg]:size-3">
-		{icon}
-		<span className="truncate">{children}</span>
-	</span>
-)
-
-function More({ label, children }: { label: string; children: ReactNode }) {
-	return (
-		<DropdownMenu>
-			<DropdownMenuTrigger
-				render={
-					<Button
-						variant="ghost"
-						size="icon-sm"
-						aria-label={`More for ${label}`}
-						className="text-muted-foreground"
-					/>
-				}
-			>
-				<MoreHorizontalIcon />
-			</DropdownMenuTrigger>
-			<DropdownMenuContent align="end" className="w-56">
-				{children}
-			</DropdownMenuContent>
-		</DropdownMenu>
 	)
 }
 
@@ -424,7 +390,6 @@ export function Keys() {
 	)
 	const [open, setOpen] = useState<Open | null>(null)
 	const [query, setQuery] = useState("")
-	const search = useRef<HTMLInputElement>(null)
 	const task = useTask()
 	const done = { onClose: () => setOpen(null), onDone: load }
 	const choose = (key: Shared, add: boolean) =>
@@ -453,25 +418,6 @@ export function Keys() {
 	const removed =
 		data?.shared.filter(key => key.removed && matches(key)) ?? []
 
-	useEffect(() => {
-		if (!searchable) return
-		const slash = (event: KeyboardEvent) => {
-			if (
-				event.key !== "/" ||
-				event.metaKey ||
-				event.ctrlKey ||
-				(event.target as HTMLElement).closest?.(
-					"input, textarea, [role=dialog], [role=alertdialog]",
-				)
-			)
-				return
-			event.preventDefault()
-			search.current?.focus()
-		}
-		addEventListener("keydown", slash)
-		return () => removeEventListener("keydown", slash)
-	}, [searchable])
-
 	const add = (
 		<Button size="sm" onClick={() => setOpen({ is: "add" })}>
 			<PlusIcon /> Add key
@@ -482,28 +428,7 @@ export function Keys() {
 			{error && <LoadFailed retry={load}>{error}</LoadFailed>}
 			{!data && !error && <SkeletonRows />}
 			{searchable && (
-				<div className="relative">
-					<SearchIcon
-						aria-hidden
-						className="text-muted-foreground pointer-events-none absolute top-2.5 left-3 size-4"
-					/>
-					<Input
-						ref={search}
-						aria-label="Search keys"
-						placeholder="Search keys"
-						className="pr-9 pl-9"
-						value={query}
-						onChange={event => setQuery(event.target.value)}
-						onKeyDown={event =>
-							event.key === "Escape" && setQuery("")
-						}
-					/>
-					{!query && (
-						<kbd className="text-muted-foreground pointer-events-none absolute top-2 right-2.5 hidden rounded border px-1.5 font-mono text-xs sm:block">
-							/
-						</kbd>
-					)}
-				</div>
+				<Search label="Search keys" value={query} onChange={setQuery} />
 			)}
 			{data && !total && (
 				<Empty icon={<KeyRoundIcon />} title="No keys yet" action={add}>
