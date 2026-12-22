@@ -19,6 +19,21 @@ function optional(name: string, fallback: string): string {
 	return Bun.env[name]?.trim() || fallback
 }
 
+function whole(name: string, fallback: number): number {
+	const value = Number(optional(name, String(fallback)))
+	if (!Number.isInteger(value) || value < 0)
+		throw new Error(`${name} must be a whole number, 0 or more.`)
+	return value
+}
+
+/** An amount of memory as Docker takes it, or empty. */
+function memory(name: string): string {
+	const value = optional(name, "").toLowerCase()
+	if (value && !/^[1-9]\d*[mg]$/.test(value))
+		throw new Error(`${name} must be like "1200m" or "2g".`)
+	return value
+}
+
 /** "*" for everyone in the workspace, else comma-separated Slack user IDs. */
 function users(value: string): "*" | Set<string> {
 	return value === "*"
@@ -171,6 +186,13 @@ export function loadBotConfig() {
 		unlimitedContainerUsers: users(
 			optional("UNLIMITED_CONTAINER_USERS", ""),
 		),
+		/**
+		 * How many turns run at once, for a small machine; the rest wait in line. 0: no limit. Each
+		 * needs roughly 0.5–1 GB while it works, more with the desktop.
+		 */
+		maxTurns: whole("MAX_TURNS", 0),
+		/** The most memory one person's container may use, like "1200m". Empty: 3g, or 2g without the desktop. */
+		containerMemory: memory("CONTAINER_MEMORY"),
 		/**
 		 * Each person's laddu gets a desktop in their container (started when first
 		 * used, stopped when idle) that Codex can drive, and that they can watch or take over.

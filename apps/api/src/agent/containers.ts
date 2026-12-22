@@ -166,7 +166,7 @@ export function containerOptions({
 			? []
 			: [
 					"--memory",
-					config.desktop ? "3g" : "2g",
+					config.containerMemory || (config.desktop ? "3g" : "2g"),
 					"--cpus",
 					"2",
 					// Counts threads, not processes: Chromium alone runs ~450, which starved a 512 limit.

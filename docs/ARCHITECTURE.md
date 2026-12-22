@@ -194,6 +194,10 @@ labels and renamed in place when the name changes):
   Everyone gets the same rules.
 - **Each container holds only its owner's ChatGPT login.** The bot holds none; a person's login
   is readable only from their own container, by them and by their laddu.
+- **Small servers.** An idle container costs a few MB; an agent at work costs hundreds. So everyone
+  keeps their own container, and `MAX_TURNS` limits how many turns run at once (`agent/slots.ts`).
+  The rest wait in line and see their place in it, with people's messages ahead of scheduled tasks
+  and memory reviews. `CONTAINER_MEMORY` lowers the 3 GB (2 GB without the desktop) each may use.
 - There are two images from one Dockerfile: `desktop`, and `light` without the computer (`DESKTOP="false"`),
   which is about 1.2 GB smaller. CI publishes both for x64 and arm64
   (`.github/workflows/runtime.yml`), named by Codex's version and a hash of the Dockerfile
