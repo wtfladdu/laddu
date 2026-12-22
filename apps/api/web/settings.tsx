@@ -851,20 +851,26 @@ function Connect({
 										? "Sign in on its page and create a key."
 										: "Sign in on its page."}
 								</p>
-								<Button
-									variant="outline"
-									className="mt-2.5 w-full"
-									nativeButton={false}
-									render={
-										<a
-											href={started.link}
-											target="_blank"
-											rel="noreferrer"
-										/>
-									}
-								>
-									Open {one.name} <ExternalLinkIcon />
-								</Button>
+								<div className="mt-2.5 flex items-center gap-2">
+									<Button
+										variant="outline"
+										className="flex-1"
+										nativeButton={false}
+										render={
+											<a
+												href={started.link}
+												target="_blank"
+												rel="noreferrer"
+											/>
+										}
+									>
+										Open {one.name} <ExternalLinkIcon />
+									</Button>
+									<CopyButton
+										label="Copy sign-in link"
+										read={async () => started.link!}
+									/>
+								</div>
 							</Step>
 							<Step n={2}>
 								<Label
@@ -907,30 +913,38 @@ function Connect({
 						{one.how === "dm" ? "Done" : "Cancel"}
 					</DialogClose>
 					{started?.code && started.link && (
-						<Button
-							nativeButton={false}
-							render={
-								<a
-									href={started.link}
-									target="_blank"
-									rel="noreferrer"
-									onClick={() => {
-										// If the browser won't, the code is still there to copy.
-										void navigator.clipboard
-											.writeText(started.code!)
-											.then(
-												() => setSent(true),
-												() => {},
-											)
-									}}
-								/>
-							}
-						>
-							{sent ? <CheckIcon /> : <CopyIcon />}
-							{sent
-								? `Copied. Open ${one.name}`
-								: `Copy and open ${one.name}`}
-						</Button>
+						<div className="flex items-center gap-2">
+							<Button
+								className="flex-1"
+								nativeButton={false}
+								render={
+									<a
+										href={started.link}
+										target="_blank"
+										rel="noreferrer"
+										onClick={() => {
+											// If the browser won't, the code is still there to copy.
+											void navigator.clipboard
+												.writeText(started.code!)
+												.then(
+													() => setSent(true),
+													() => {},
+												)
+										}}
+									/>
+								}
+							>
+								{sent ? <CheckIcon /> : <CopyIcon />}
+								{sent
+									? `Copied. Open ${one.name}`
+									: `Copy and open ${one.name}`}
+							</Button>
+
+							<CopyButton
+								label="Copy sign-in link"
+								read={async () => started.link!}
+							/>
+						</div>
 					)}
 					{pastes && (
 						<Button
