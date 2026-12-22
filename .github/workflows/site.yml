@@ -60,6 +60,11 @@ jobs:
           VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
       - name: laddu.wtf has this version
+        # The old one can still be cached for a few seconds, so look again for up to a minute.
         run: |
-          curl -fsS --retry 5 --retry-all-errors https://laddu.wtf/ | cmp - .vercel/output/static/index.html
-          curl -fsS --retry 5 --retry-all-errors https://laddu.wtf/i | cmp - apps/cli/install.sh
+          same() { curl -fsS "https://laddu.wtf/$1" -o /tmp/live && cmp /tmp/live "$2"; }
+          for _ in $(seq 12); do
+            same "" .vercel/output/static/index.html && same i apps/cli/install.sh && exit 0
+            sleep 5
+          done
+          exit 1
