@@ -194,7 +194,12 @@ labels and renamed in place when the name changes):
   Everyone gets the same rules.
 - **Each container holds only its owner's ChatGPT login.** The bot holds none; a person's login
   is readable only from their own container, by them and by their laddu.
-- The image (~3.8 GB) carries tools for files people send and ask for: pandas, matplotlib,
+- There are two images from one Dockerfile: `desktop`, and `light` without the computer (`DESKTOP="false"`),
+  which is less than half the size. CI publishes both for x64 and arm64
+  (`.github/workflows/runtime.yml`), named by Codex's version and a hash of the Dockerfile
+  (`agent/runtime-image.ts`). The bot downloads the one it needs, and builds it when that exact one
+  isn't published (a changed Dockerfile, say).
+- The image carries tools for files people send and ask for: pandas, matplotlib,
   python-docx, openpyxl, reportlab, pypdf, Pillow, pandoc, poppler, qpdf, ImageMagick, ffmpeg; and
   laddu's computer (below, about 1 GB of it). Local speech-to-text uses faster-whisper in
   `/opt/laddu/audio`, with compatible pinned PyAV and CTranslate2 versions and a bundled multilingual

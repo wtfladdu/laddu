@@ -2,10 +2,10 @@
  * Run with bun apps/api/scripts/verify-sharing.ts. Requires the deployed runtime
  * image locally. Uses no credentials, host home mount, Slack client or network.
  */
-import { ensureImage } from "../src/agent/containers"
+import { runtimeImage } from "../src/agent/containers"
 
 const api = Bun.fileURLToPath(new URL("../", import.meta.url))
-const image = await ensureImage()
+const image = await runtimeImage()
 const root = (await Bun.$`mktemp -d`.text()).trim()
 const container = "laddu-qa-" + crypto.randomUUID()
 const skill = (description: string) =>

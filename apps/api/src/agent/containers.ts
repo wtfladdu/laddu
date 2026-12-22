@@ -6,12 +6,12 @@
 import type { BotConfig } from "../config"
 import { instance, paths } from "../config"
 import { writePrivate } from "../files"
+import { ensureRuntimeImage } from "./runtime-image"
 import { codexConfig } from "./codex-config"
 import { botApiUrl } from "./bot-api"
 import { ensurePersonDir, personDir, SHARED_MOUNT } from "./shared"
 
 const appRoot = Bun.fileURLToPath(new URL("../../", import.meta.url))
-const dirname = (path: string) => path.slice(0, path.lastIndexOf("/"))
 
 /** Paths inside the container. */
 export const CONTAINER_HOME = "/home/laddu"
@@ -39,66 +39,9 @@ const hostConfigToml = `${runtimeDir}/config.toml`
 
 let imageTag: string | null = null
 
-/** The platform folder (bin/codex, its helper binaries and resources) of the @openai/codex package the SDK uses. */
-async function codexDistribution() {
-	const sdkDir = dirname(Bun.resolveSync("@openai/codex-sdk", appRoot))
-	const codexPackageJson = Bun.resolveSync(
-		"@openai/codex/package.json",
-		sdkDir,
-	)
-	const { version } = (await Bun.file(codexPackageJson).json()) as {
-		version: string
-	}
-
-	for (const platform of [
-		"@openai/codex-linux-x64",
-		"@openai/codex-linux-arm64",
-	]) {
-		let packageDir: string
-		try {
-			packageDir = dirname(
-				Bun.resolveSync(
-					`${platform}/package.json`,
-					dirname(codexPackageJson),
-				),
-			)
-		} catch {
-			continue
-		}
-		const [codex] = await Array.fromAsync(
-			new Bun.Glob("vendor/*/bin/codex").scan({
-				cwd: packageDir,
-				absolute: true,
-			}),
-		)
-		if (codex) return { version, dir: dirname(dirname(codex)) }
-	}
-	throw new Error(
-		"Could not find the Linux codex binary in node_modules (@openai/codex-linux-*)",
-	)
-}
-
-/** Builds the runtime image unless this Dockerfile + codex version is already built; returns its tag. */
-export async function ensureImage(): Promise<string> {
-	const dockerfile = await Bun.file(`${appRoot}docker/Dockerfile`).text()
-	const { version, dir } = await codexDistribution()
-	const tag = `laddu-runtime:${version}-${Bun.hash(dockerfile).toString(16).slice(0, 8)}`
-
-	const exists = await Bun.$`docker image inspect ${tag}`.quiet().nothrow()
-	if (exists.exitCode !== 0) {
-		console.log(`[containers] building ${tag}…`)
-		// Throwaway build context: Dockerfile + the codex folder (symlinks resolved).
-		const context = `${runtimeDir}/build-${tag.replace(/[^a-z0-9.-]/g, "-")}`
-		await Bun.write(`${context}/Dockerfile`, dockerfile, {
-			createPath: true,
-		})
-		await Bun.$`cp -RL ${dir} ${context}/codex`.quiet()
-		await Bun.$`docker build --quiet --tag ${tag} ${context}`.quiet()
-		await Bun.$`rm -r ${context}`.quiet()
-		console.log(`[containers] built ${tag}`)
-	}
-	return tag
-}
+/** The image containers run from: the one the bot started with, or before that the light one. */
+export const runtimeImage = async (): Promise<string> =>
+	imageTag ?? ensureRuntimeImage("light", runtimeDir)
 
 /** The Docker bridge's address on this machine, where containers reach the bot API. */
 let gateway: Promise<string> | null = null
@@ -108,9 +51,12 @@ export const bridgeGateway = () =>
 			.text()
 			.then(text => text.trim()))
 
-/** Builds the runtime image and writes what every container mounts; returns the image tag. */
+/** Gets the runtime image and writes what every container mounts; returns the image tag. */
 export async function prepareDocker(config: BotConfig): Promise<string> {
-	const tag = await ensureImage()
+	const tag = await ensureRuntimeImage(
+		config.desktop ? "desktop" : "light",
+		runtimeDir,
+	)
 
 	// Copied, not linked: the mount can't follow a symlink out of runtimeDir. Cleared first so
 	// renamed or removed commands don't linger.
