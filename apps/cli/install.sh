@@ -2,7 +2,7 @@
 # laddu installer: everything from a blank Linux server to a bot answering in Slack.
 #
 #   curl -fsSL https://laddu.wtf/install.sh | sh
-#   curl -fsSL https://laddu.wtf/install.sh | sh -s -- --bot-name Dot --computer no
+#   curl -fsSL https://laddu.wtf/install.sh | sh -s -- --bot-name Laddu --computer no
 #
 # laddu.wtf/setup makes the second kind for you.
 #

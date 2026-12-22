@@ -316,9 +316,10 @@ async function save(
 	if (!validSkillName(name))
 		throw new Problem("Use lowercase letters, digits and hyphens.")
 	if (!text("steps").trim()) throw new Problem("Write at least one step.")
-	const exists = (await ownSkills({ config } as Deps, person)).some(
-		skill => skill.name === name,
-	)
+	const own = await ownSkills({ config } as Deps, person)
+	const has = (one: string) => own.some(skill => skill.name === one)
+	const was = text("was") || name
+	const exists = has(was)
 	let front: string[] = []
 	let described = ""
 	if (input.before === undefined) {
@@ -326,14 +327,39 @@ async function save(
 			throw new Problem(`You already have a skill called ${name}.`)
 	} else {
 		if (!exists) throw new Problem("This skill was removed meanwhile.", 409)
-		const now = await runTool(config, person, ["skills", "show", name])
+		const now = await runTool(config, person, ["skills", "show", was])
 		// Their agent edits skills too.
 		if (now !== input.before)
 			throw new Problem(
 				"This skill changed while you were editing it. Copy your text, then open it again.",
 				409,
 			)
-		front = splitSkill(now).front
+		if (was !== name) {
+			if (has(name))
+				throw new Problem(`You already have a skill called ${name}.`)
+			// People it's shared with know it by its name, and updates are matched by it.
+			const shared = (await shares()).items.some(
+				item =>
+					item.kind === "skill" &&
+					item.name === was &&
+					item.publisher === person.userId &&
+					item.teamId === person.teamId &&
+					!item.stopped,
+			)
+			if (shared)
+				throw new Problem(
+					"People you share this with know it by its name. Stop sharing it before you rename it.",
+				)
+			await runTool(
+				config,
+				person,
+				["skills", "import", name],
+				await runTool(config, person, ["skills", "export", was]),
+			)
+		}
+		front = splitSkill(now).front.filter(
+			line => was === name || !/^name:/.test(line),
+		)
 		described = describe(now)
 	}
 	await runTool(
@@ -341,10 +367,13 @@ async function save(
 		person,
 		["skills", "save", name],
 		// An unchanged description keeps its exact wording, so an update shows only real changes.
-		front.length && text("description").trim() === described
+		front.length && was === name && text("description").trim() === described
 			? `---\n${front.join("\n")}\n---\n\n${text("steps").trim()}\n`
 			: skillText(name, text("description"), text("steps"), front),
 	)
+	// Only once the new one is complete.
+	if (was !== name) await runTool(config, person, ["skills", "remove", was])
+	return { name }
 }
 
 async function copy(deps: Deps, person: Person, id: string) {
@@ -401,7 +430,11 @@ async function targets({ config, client }: Deps, person: Person) {
 					id !== person.userId &&
 					(allowedUsers === "*" || allowedUsers.has(id)),
 			)
-			.map(({ id, name }) => ({ id, name }))
+			.map(({ id, name, realName, picture }) => ({
+				id,
+				name: realName || name,
+				picture: picture ?? null,
+			}))
 			.sort((a, b) => a.name.localeCompare(b.name)),
 		channels: channels.sort((a, b) => a.name.localeCompare(b.name)),
 	}
@@ -537,8 +570,7 @@ export async function skillsApi(
 		const id = String(input.id ?? "")
 		switch (what[1]) {
 			case "save":
-				await save(deps, person, input)
-				break
+				return json(await save(deps, person, input))
 			case "remove": {
 				const name = String(input.name ?? "")
 				if (!validSkillName(name))

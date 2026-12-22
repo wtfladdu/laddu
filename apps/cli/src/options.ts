@@ -1,6 +1,6 @@
 /**
  * Answers given up front, from the setup page (laddu.wtf/setup) or by hand, so setup doesn't ask:
- * `laddu setup --bot-name Dot --computer no --for everyone --url https://bot.example.com`.
+ * `laddu setup --bot-name Laddu --computer no --for everyone --url https://bot.example.com`.
  * And what suits this machine, for the ones it does ask.
  */
 export type Given = {

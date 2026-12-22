@@ -19,6 +19,14 @@ import {
 	connectedClaude,
 	signOutClaude,
 } from "../agent/claude"
+import {
+	checkOpenCodeKey,
+	forgetOpenCode,
+	OPENCODE_KEY,
+	OPENCODE_KEYS_PAGE,
+	openCodeAccount,
+	signOutOpenCode,
+} from "../agent/opencode"
 import { runTool } from "../agent/tools"
 import {
 	appearance,
@@ -44,8 +52,17 @@ import * as slackAccount from "../slack/user-tokens"
 import { answering, type Deps, Problem } from "./api"
 import type { Person } from "./sessions"
 
-async function agentSettings({ config }: Deps, person: Person) {
-	const picked = await preferences(person)
+/** `?agent=` is how it would be after switching to that one, so the page can switch at once. */
+async function agentSettings(
+	{ config }: Deps,
+	person: Person,
+	query: URLSearchParams,
+) {
+	const other = query.get("agent")
+	const now = await preferences(person)
+	const picked = isAgent(other)
+		? { agent: other, attribution: now.attribution }
+		: now
 	const agent = agentFor(config, picked)
 	const models = await AGENTS[agent]
 		.listModels(config, person)
@@ -88,8 +105,8 @@ type Connection = {
 	name: string
 	about: string
 	connected: string | null
-	/** How it's connected: a code to enter there, a code to paste here, or a link by DM. */
-	how: "code" | "paste" | "dm"
+	/** How: a code to enter there, a code or a key to paste here, or a link by DM. */
+	how: "code" | "paste" | "key" | "dm"
 	key: boolean
 }
 
@@ -97,10 +114,11 @@ async function connections(
 	{ config }: Deps,
 	person: Person,
 ): Promise<{ connections: Connection[] }> {
-	const [codex, claude, agy, slack, account] = await Promise.all([
+	const [codex, claude, agy, opencode, slack, account] = await Promise.all([
 		codexAccount(config, person).catch(() => null),
 		claudeAccount(config, person).catch(() => null),
 		agyAccount(config, person).catch(() => null),
+		openCodeAccount(config, person).catch(() => null),
 		config.slackSignIn ? slackAccount.connection(person) : null,
 		config.microsoft ? microsoft.account(person) : null,
 	])
@@ -149,6 +167,16 @@ async function connections(
 			key: true,
 		},
 	]
+	found.push({
+		id: "opencode",
+		name: "OpenCode",
+		about: "Your OpenCode Go plan or credits",
+		connected:
+			opencode &&
+			(opencode.method === "plan" ? "Go plan" : "Pay per use"),
+		how: "key",
+		key: false,
+	})
 	if (config.slackSignIn)
 		found.push({
 			id: "slack",
@@ -287,6 +315,8 @@ export const settingsApi = answering("settings", {
 					return { link: (await claudeSignIn(config, person)).link }
 				case "agy":
 					return { link: (await agySignIn(config, person)).link }
+				case "opencode":
+					return { link: OPENCODE_KEYS_PAGE }
 				case "slack":
 					if (config.slackSignIn)
 						await slackAccount.connect(
@@ -353,6 +383,25 @@ export const settingsApi = answering("settings", {
 				)
 				await connectedAgy(person)
 				resumeAfterSignIn(person, "agy")
+			} else if (input.id === "opencode") {
+				const account = await checkOpenCodeKey(value).catch(() => {
+					throw new Problem(
+						"Couldn’t reach OpenCode to check the key. Try again.",
+					)
+				})
+				if (!account)
+					throw new Problem(
+						"OpenCode didn’t accept that key. Copy it again.",
+					)
+				await saveKey(
+					config,
+					person,
+					OPENCODE_KEY,
+					"Your OpenCode plan or credits",
+					value,
+					"opencode.ai",
+				)
+				forgetOpenCode(person)
 			} else throw new Problem("No such connection.", 404)
 		},
 		async disconnect({ config, client }, person, input) {
@@ -363,6 +412,8 @@ export const settingsApi = answering("settings", {
 					return signOutClaude(config, person)
 				case "agy":
 					return signOutAgy(config, person)
+				case "opencode":
+					return signOutOpenCode(config, person)
 				case "slack":
 					return void (await slackAccount.disconnect(client, person))
 				case "graph":

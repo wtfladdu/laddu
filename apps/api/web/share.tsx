@@ -1,7 +1,22 @@
-/** Who, then exactly who that reaches, then Share. For skills and keys. */
-import { useState } from "react"
+/** Who to share with, and exactly who that reaches, side by side. For skills and keys. */
+import { GlobeIcon, HashIcon, Loader2Icon, UsersIcon } from "lucide-react"
+import { useEffect, useRef, useState } from "react"
 import type { Targets } from "./groups"
-import { ask, count, Dialog, Failed, Pick, useData, useTask } from "./ui"
+import { ask, count, useData, useTask } from "./lib"
+import { Busy, Initials, Problem } from "./parts"
+import { badge, Choose } from "./picker"
+import { Button } from "./ui/button"
+import {
+	Dialog,
+	DialogClose,
+	DialogContent,
+	DialogDescription,
+	DialogFooter,
+	DialogHeader,
+	DialogTitle,
+} from "./ui/dialog"
+import { Input } from "./ui/input"
+import { Label } from "./ui/label"
 
 type Preview = {
 	id: string
@@ -10,10 +25,10 @@ type Preview = {
 	people: string[]
 	version: number
 }
-
 export function Share({
 	kind,
 	name,
+	title = name,
 	about,
 	note: said = "",
 	onClose,
@@ -21,80 +36,131 @@ export function Share({
 }: {
 	kind: "skill" | "key"
 	name: string
+	title?: string
 	about?: string
 	note?: string
 	onClose: () => void
 	onDone: () => Promise<void>
 }) {
 	const { data, error } = useData<Targets>("/api/skills/targets")
+	const [open, setOpen] = useState(true)
 	const [to, setTo] = useState<string[]>([])
 	const [except, setExcept] = useState<string[]>([])
 	const [note, setNote] = useState(said)
-	const [preview, setPreview] = useState<Preview | null>(null)
+	const [reach, setReach] = useState<Preview | null>(null)
+	const [checking, setChecking] = useState(false)
+	const [problem, setProblem] = useState("")
 	const [changed, setChanged] = useState(false)
+	const latest = useRef(0)
+	const [list, setList] = useState<"to" | "except" | null>(null)
 	const task = useTask()
-	const people = data?.people ?? []
-	const check = () =>
-		task.run(async () =>
-			setPreview(
-				await ask<Preview>("/api/skills/share", {
-					kind,
-					name,
-					to,
-					except,
-					note,
-				}),
-			),
-		)
+	const people = (data?.people ?? []).map(person => ({
+		...person,
+		icon: <Initials name={person.name} picture={person.picture} />,
+	}))
+	const wide = to.some(id => !people.some(person => person.id === id))
+	const draft = () =>
+		ask<Preview>("/api/skills/share", {
+			kind,
+			name,
+			to,
+			except: wide ? except : [],
+			note,
+		})
+
+	// Who it reaches, worked out by the bot (it knows who's in the channel), as they choose.
+	useEffect(() => {
+		const mine = ++latest.current
+		setProblem("")
+		setChanged(false)
+		if (!to.length) {
+			setReach(null)
+			setChecking(false)
+			return
+		}
+		setChecking(true)
+		const timer = setTimeout(async () => {
+			try {
+				const found = await draft()
+				if (mine === latest.current) setReach(found)
+			} catch (failed) {
+				if (mine !== latest.current) return
+				setReach(null)
+				setProblem((failed as Error).message)
+			}
+			if (mine === latest.current) setChecking(false)
+		}, 250)
+		return () => clearTimeout(timer)
+		// The note doesn't change who it reaches; it goes along when they press Share.
+	}, [to, except, wide])
+
 	const share = () =>
 		task.run(async () => {
+			const now = await draft()
+			// They agreed to the people on screen, nobody else.
+			if (now.people.join("\n") !== reach!.people.join("\n")) {
+				setReach(now)
+				setChanged(true)
+				return
+			}
 			const answer = await ask<{ changed?: Preview }>(
 				"/api/skills/confirm",
-				{ id: preview!.id },
+				{ id: now.id },
 			)
 			if (answer.changed) {
-				setPreview(answer.changed)
+				setReach(answer.changed)
 				setChanged(true)
 				return
 			}
 			await onDone()
-			onClose()
+			setOpen(false)
 		})
+
 	return (
-		<Dialog title={`Share ${name}`} about={about} onClose={onClose}>
-			{preview ? (
-				<div className="summary">
-					<strong>{preview.to}</strong>
-					<p>
-						{preview.people.length
-							? `${count(preview.people.length, "person", "people")}: ${preview.people.join(", ")}`
-							: "Nobody yet. People who join later will be asked."}
-					</p>
-					{kind === "skill" && (
-						<>
-							<strong>
-								{count(preview.files.length, "file")}
-							</strong>
-							<p>{preview.files.join(", ")}</p>
-						</>
-					)}
-				</div>
-			) : (
+		<Dialog
+			open={open}
+			onOpenChange={(next, details) => {
+				// Escape closes the list first, and only then the dialog.
+				if (task.busy) return details.cancel()
+				if (list && details.reason === "escape-key") {
+					setList(null)
+					return details.cancel()
+				}
+				setOpen(next)
+			}}
+			onOpenChangeComplete={next => !next && onClose()}
+		>
+			<DialogContent className="sm:max-w-md">
+				<DialogHeader>
+					<DialogTitle>Share {title}</DialogTitle>
+					{about && <DialogDescription>{about}</DialogDescription>}
+				</DialogHeader>
 				<form
 					id="share"
+					className="grid gap-4"
 					onSubmit={event => {
 						event.preventDefault()
-						void check()
+						if (reach && !checking) void share()
 					}}
 				>
-					<Pick
-						label="With"
-						placeholder={data ? "Add…" : "Loading…"}
+					<Choose
+						label="Share with"
+						placeholder={
+							data
+								? "People, channels or groups"
+								: "Finding people…"
+						}
 						options={[
 							{
 								label: "Everyone",
 								options: data?.everyone
-									? [{ id: "everyone", name: "Everyone" }]
+									? [
+											{
+												id: "everyone",
+												name: "Everyone",
+												icon: badge(<GlobeIcon />),
+											},
+										]
 									: [],
 							},
 							{
@@ -102,6 +168,7 @@ export function Share({
 								options: (data?.groups ?? []).map(group => ({
 									id: `group:${group.id}`,
 									name: group.name,
+									icon: badge(<UsersIcon />),
 								})),
 							},
 							{
@@ -110,84 +177,120 @@ export function Share({
 									channel => ({
 										id: channel.id,
 										name: `#${channel.name}`,
+										icon: badge(<HashIcon />),
 									}),
 								),
 							},
 							{ label: "People", options: people },
 						]}
-						chosen={to}
+						value={to}
 						onChange={setTo}
+						open={list === "to"}
+						onOpenChange={next => setList(next ? "to" : null)}
 					/>
-					{to.some(id => !people.some(p => p.id === id)) && (
-						<Pick
+					{wide && (
+						<Choose
 							label="Except"
+							placeholder="Nobody"
 							options={[{ label: "People", options: people }]}
-							chosen={except}
+							value={except}
 							onChange={setExcept}
+							open={list === "except"}
+							onOpenChange={next =>
+								setList(next ? "except" : null)
+							}
 						/>
 					)}
-					<label>
-						{kind === "key" ? "What it’s for" : "Note (optional)"}
-						<input
+					<div className="grid gap-2">
+						<Label htmlFor="share-note">
+							{kind === "key" ? "What it’s for" : "Note"}
+							{kind === "skill" && (
+								<span className="text-muted-foreground font-normal">
+									optional
+								</span>
+							)}
+						</Label>
+						<Input
+							id="share-note"
 							required={kind === "key"}
 							maxLength={300}
+							autoComplete="off"
 							placeholder={
 								kind === "key"
-									? undefined
-									: "What it’s for, or what changed"
+									? "Such as: looking up company details"
+									: "What it does, or what changed"
 							}
-							autoComplete="off"
 							value={note}
 							onChange={event => setNote(event.target.value)}
 						/>
-					</label>
+					</div>
+					{!!to.length && (
+						<div
+							role="status"
+							className="bg-card min-h-[62px] rounded-lg border px-3 py-2.5"
+						>
+							{reach ? (
+								<div
+									className={`transition-opacity duration-150 ${checking ? "opacity-50" : ""}`}
+								>
+									<p className="font-medium">
+										{reach.people.length
+											? `Reaches ${count(reach.people.length, "person", "people")}`
+											: "Nobody yet"}
+									</p>
+									<p className="text-muted-foreground line-clamp-2 text-[13px]">
+										{reach.people.length
+											? reach.people.join(", ")
+											: "People who join later will be asked."}
+									</p>
+									{kind === "skill" && (
+										<p className="text-muted-foreground mt-1 truncate text-[13px]">
+											{count(reach.files.length, "file")}:{" "}
+											{reach.files.join(", ")}
+										</p>
+									)}
+								</div>
+							) : (
+								!problem && (
+									<p className="text-muted-foreground flex h-10 items-center gap-2">
+										<Loader2Icon
+											className="size-4 animate-spin"
+											aria-hidden
+										/>
+										Checking who this reaches
+									</p>
+								)
+							)}
+							<Problem>{problem}</Problem>
+						</div>
+					)}
+					{changed && (
+						<p role="status" className="text-warning text-[13px]">
+							Who this reaches just changed. Check it, then share.
+						</p>
+					)}
+					<Problem>{task.error || error}</Problem>
 				</form>
-			)}
-			{changed && !task.error && (
-				<p role="status">
-					Who this reaches just changed. Check it again.
-				</p>
-			)}
-			<Failed>{task.error || error}</Failed>
-			<div className="actions">
-				<button
-					type="button"
-					className="button"
-					onClick={
-						preview
-							? () => {
-									setPreview(null)
-									setChanged(false)
-								}
-							: onClose
-					}
-				>
-					{preview ? "Back" : "Cancel"}
-				</button>
-				{preview ? (
-					<button
-						key="share"
-						type="button"
-						className="button primary"
-						disabled={task.busy}
-						onClick={share}
+				<DialogFooter>
+					<DialogClose
+						render={
+							<Button variant="outline" disabled={task.busy} />
+						}
 					>
-						{kind === "skill" && preview.version > 1
-							? `Share version ${preview.version}`
-							: "Share"}
-					</button>
-				) : (
-					<button
-						key="next"
+						Cancel
+					</DialogClose>
+					<Button
 						type="submit"
 						form="share"
-						className="button primary"
-						disabled={task.busy || !to.length}
+						disabled={task.busy || checking || !reach}
 					>
-						Next
-					</button>
-				)}
-			</div>
+						<Busy on={task.busy} />
+						{kind === "skill" && reach && reach.version > 1
+							? `Share version ${reach.version}`
+							: "Share"}
+					</Button>
+				</DialogFooter>
+			</DialogContent>
 		</Dialog>
 	)
 }

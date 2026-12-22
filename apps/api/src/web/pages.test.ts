@@ -4,7 +4,7 @@ import * as tools from "../agent/tools"
 import { type BotConfig, paths } from "../config"
 import { SlackAutomations } from "../slack/automations"
 import { resetMembers } from "../slack/shares"
-import { automationsApi } from "./automations"
+import { inWords, automationsApi } from "./automations"
 import { memoryApi } from "./memory"
 import { settingsApi } from "./settings"
 
@@ -95,7 +95,7 @@ test("someone else's change to a shared automation waits for the person it runs 
 	const [mine] = await list(sam)
 	expect(mine).toMatchObject({
 		name: "Welcome people",
-		when: expect.stringContaining("in #sales"),
+		when: "When someone joins #sales",
 		shared: false,
 		canEdit: true,
 	})
@@ -108,8 +108,9 @@ test("someone else's change to a shared automation waits for the person it runs 
 
 	const [theirs] = await list(priya)
 	expect(theirs).toMatchObject({ canEdit: true, runner: "Sam", mine: false })
-	await call(priya, "/api/automations/edit", {
-		...theirs,
+	await automations.manage(priya, {
+		operation: "update",
+		id: theirs.id,
 		text: "Say goodbye.",
 	})
 	const [waiting] = await list(sam)
@@ -137,7 +138,11 @@ test("taking an automation over is refused if it changed since it was shown", as
 	const [mine] = await list(sam)
 	await call(sam, "/api/automations/share", { ...mine, editors: [] })
 	const [shown] = await list(priya)
-	await call(sam, "/api/automations/edit", { ...mine, text: "Do more." })
+	await automations.manage(sam, {
+		operation: "update",
+		id: mine.id,
+		text: "Do more.",
+	})
 	const taken = await call(priya, "/api/automations/takeover", shown)
 	expect(taken.status).toBeGreaterThanOrEqual(400)
 	expect((await list(sam))[0].runsAsMe).toBe(true)
@@ -181,4 +186,17 @@ test("unknown agents and connections are refused", async () => {
 		expect(
 			(await call(sam, `/api/settings/${what}`, { id: "nope" })).status,
 		).toBe(404)
+})
+
+test("schedules read the way people say them", () => {
+	const says = (cron: string) => inWords({ cron })
+	expect(says("0 9 * * 1-5")).toBe("Every weekday at 9:00 AM")
+	expect(says("30 0 * * *")).toBe("Every day at 12:30 AM")
+	expect(says("5 14 * * 1,4")).toBe("Every Monday and Thursday at 2:05 PM")
+	expect(says("0 12 * * 7")).toBe("Every Sunday at 12:00 PM")
+	expect(says("0 9 1 * *")).toBe("Every month on day 1 at 9:00 AM")
+	expect(says("*/15 * * * *")).toBe("Every 15 minutes")
+	// Nothing misleading for the unusual ones.
+	expect(says("0 9-17 * 3 1")).toBe("Repeats")
+	expect(inWords({ at: "2026-12-24T09:00:00Z" } as never)).toBe("Once")
 })
