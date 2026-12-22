@@ -17,6 +17,7 @@ import { readJson, writeJsonPrivate } from "../files"
 import { refreshHome } from "../slack/home"
 import { noticeMessage, systemName } from "../slack/system"
 import { appFile, appPage } from "../web/app"
+import { botPicture } from "../web/bot-picture"
 import {
 	createLink,
 	createSession,
@@ -78,7 +79,7 @@ const SCREEN = "/screen"
 const NOTE_STYLE = [
 	".laddu_screen{position:fixed;inset:0;display:grid;place-items:center;padding:32px;background:#282828;color:#a3a3a0;font:16px/1.5 Inter,system-ui,sans-serif;letter-spacing:normal;-webkit-font-smoothing:antialiased}",
 	".laddu_note{display:flex;align-items:center;gap:36px;max-width:720px}",
-	".laddu_note img{flex:none;width:152px;height:auto}",
+	".laddu_note img{flex:none;width:128px;height:128px;border-radius:28px;object-fit:cover}",
 	".laddu_note h1{margin:0 0 8px;color:#f2f2f0;font-size:30px;font-weight:600;line-height:1.15;letter-spacing:-.02em}",
 	".laddu_note p{margin:0;max-width:30em}",
 	".laddu_button{display:inline-block;margin-top:24px;padding:10px 18px;border:0;border-radius:8px;background:#f2f2f0;color:#1f1f1f;font:600 15px/1.2 Inter,system-ui,sans-serif;text-decoration:none;cursor:pointer}",
@@ -88,7 +89,7 @@ const NOTE_STYLE = [
 	".laddu_note summary{width:max-content;cursor:pointer}",
 	".laddu_note summary:hover{color:#a3a3a0}",
 	".laddu_note details p{margin-top:6px;color:#a3a3a0;overflow-wrap:anywhere;white-space:pre-line}",
-	"@media (max-width:560px){.laddu_note{flex-direction:column;align-items:flex-start;gap:20px}.laddu_note img{width:104px}.laddu_note h1{font-size:25px}}",
+	"@media (max-width:560px){.laddu_note{flex-direction:column;align-items:flex-start;gap:20px}.laddu_note img{width:88px;height:88px;border-radius:20px}.laddu_note h1{font-size:25px}}",
 ].join("")
 const VIEWER_STYLE = [
 	NOTE_STYLE,
@@ -125,7 +126,7 @@ const VIEWER_STYLE = [
 	":root.noVNC_disconnected #laddu_lost,:root.laddu_failed #laddu_lost{display:grid}",
 	// The loading screen (KasmVNC's logo on white): laddu bobbing on its charcoal instead, and our words.
 	"#noVNC_transition{z-index:10;background:#282828!important;color:#a3a3a0!important;flex-direction:column;align-items:center;justify-content:center;gap:20px;font-family:Inter,system-ui,sans-serif}",
-	"#noVNC_transition::before{content:'';width:152px;height:152px;background:url(/_laddu/laddu-mark.webp?v=2) center/contain no-repeat;animation:laddu_bob 1.6s ease-in-out infinite}",
+	"#noVNC_transition::before{content:'';width:128px;height:128px;border-radius:28px;background:url(/_laddu/bot-picture) center/cover no-repeat;animation:laddu_bob 1.6s ease-in-out infinite}",
 	"@media (prefers-reduced-motion:reduce){#noVNC_transition::before{animation:none}}",
 	"@keyframes laddu_bob{0%,100%{transform:translateY(0)}50%{transform:translateY(-10px)}}",
 	"#noVNC_transition .noVNC_spinner{display:none}",
@@ -137,17 +138,13 @@ const VIEWER_STYLE = [
 	// ("Connected (encrypted) to x11", errors): nobody needs them here. Errors go on the card.
 	"#noVNC_control_bar_anchor,#noVNC_control_bar_hint,.noVNC_logo,#noVNC_notification_overlay,#noVNC_connect_dlg,#noVNC_status{display:none!important}",
 ].join("")
-const VIEWER_ICON = "/_laddu/laddu-mark-64.png?v=2"
+const VIEWER_ICON = "/_laddu/bot-picture"
 const VIEWER_FONT =
 	'<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400..700&display=swap">'
 
-/** laddu's picture for the viewer (tab icon, loading screen), served without a link: nothing private. */
+/** Pictures served to anyone: nothing private. The bot's own is `/_laddu/bot-picture` (web/bot-picture.ts). */
 const ASSETS = Bun.fileURLToPath(new URL("../../assets/", import.meta.url))
-const ASSET_NAMES = new Set([
-	"laddu-mark.webp",
-	"laddu-mark-64.png",
-	"home-banner.png",
-])
+const ASSET_NAMES = new Set(["home-banner.png"])
 
 /** The viewer retitles the tab once connected ("x11 - KasmVNC"); this puts it back. */
 const VIEWER_TITLE = `<script>new MutationObserver(() => { if (document.title !== "laddu's computer") document.title = "laddu's computer" }).observe(document.querySelector("title"), { childList: true, characterData: true, subtree: true })</script>`
@@ -259,7 +256,7 @@ const VIEWER_CONTROL = `<script>addEventListener("DOMContentLoaded", () => {
 	// Disconnected: what happened, and Reconnect (a fresh page: if the link has run out meanwhile,
 	// that's the page saying so). The viewer's own error, if any, is its status banner's text.
 	// Never connected, with errors (VIEWER_ERRORS): the viewer broke, and the same, to reload.
-	const lost = make("laddu_lost", '<div class="laddu_note" role="alert"><img src="/_laddu/laddu-mark.webp?v=2" alt=""><div><h1></h1><p></p><button class="laddu_button" type="button">Reconnect</button><details hidden><summary>Error details</summary><p></p></details></div></div>')
+	const lost = make("laddu_lost", '<div class="laddu_note" role="alert"><img src="/_laddu/bot-picture" alt=""><div><h1></h1><p></p><button class="laddu_button" type="button">Reconnect</button><details hidden><summary>Error details</summary><p></p></details></div></div>')
 	lost.className = "laddu_screen"
 	document.body.append(lost)
 	lost.querySelector("button").addEventListener("click", () => location.reload())
@@ -814,7 +811,7 @@ const page = (
 	action?: { href: string; label: string; post?: boolean },
 ) =>
 	new Response(
-		`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>laddu</title><link rel="icon" href="${VIEWER_ICON}">${VIEWER_FONT}<style>body{margin:0}${NOTE_STYLE}</style><main class="laddu_screen"><div class="laddu_note"><img src="/_laddu/laddu-mark.webp?v=2" alt=""><div><h1>${title}</h1><p>${text}</p>${!action ? "" : action.post ? `<form method="post" action="${action.href}" target="_top"><button class="laddu_button">${action.label}</button></form>` : `<a class="laddu_button" href="${action.href}" target="${action.href ? "_top" : "_self"}">${action.label}</a>`}</div></div></main></html>`,
+		`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>laddu</title><link rel="icon" href="${VIEWER_ICON}">${VIEWER_FONT}<style>body{margin:0}${NOTE_STYLE}</style><main class="laddu_screen"><div class="laddu_note"><img src="/_laddu/bot-picture" alt=""><div><h1>${title}</h1><p>${text}</p>${!action ? "" : action.post ? `<form method="post" action="${action.href}" target="_top"><button class="laddu_button">${action.label}</button></form>` : `<a class="laddu_button" href="${action.href}" target="${action.href ? "_top" : "_self"}">${action.label}</a>`}</div></div></main></html>`,
 		{
 			status,
 			headers: HTML,
@@ -966,6 +963,7 @@ export function startDesktopGateway(
 					return new Response(Bun.file(`${ASSETS}${asset}`), {
 						headers: { "cache-control": "public, max-age=86400" },
 					})
+				if (asset === "bot-picture") return botPicture()
 				const file = asset && (await appFile(asset))
 				if (file) return file
 

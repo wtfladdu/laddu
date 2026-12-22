@@ -220,7 +220,10 @@ function App() {
 	return (
 		<div className="app">
 			<header>
-				<div className="brand">{me.bot}</div>
+				<div className="brand">
+					<img src="/_laddu/bot-picture" alt="" />
+					<span>{me.bot}</span>
+				</div>
 				<nav aria-label="Main">
 					{(Object.keys(PAGES) as Path[])
 						.filter(to => to !== "/computer" || me.computer)

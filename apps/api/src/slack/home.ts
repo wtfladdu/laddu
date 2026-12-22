@@ -1369,7 +1369,7 @@ async function publish(
 	const banner =
 		config.desktopViewer.publicUrl.startsWith("https:") &&
 		systemName() === "laddu"
-			? `${config.desktopViewer.publicUrl}/_laddu/home-banner.png?v=3`
+			? `${config.desktopViewer.publicUrl}/_laddu/home-banner.png?v=4`
 			: null
 	const blocks: Block[] = [
 		banner
