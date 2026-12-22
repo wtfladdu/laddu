@@ -457,6 +457,8 @@ async function draft(
 		strings(input.to).join(","),
 		strings(input.except).join(","),
 	)
+	// Only to show who it reaches, as they choose: nothing is kept that could be confirmed.
+	const look = input.look === true
 	const { pending, current } = await draftShare(
 		deps.client,
 		deps.config,
@@ -468,8 +470,10 @@ async function draft(
 			note: String(input.note ?? ""),
 		},
 		true,
+		look,
 	)
-	drafts.set(pending.id, pending)
+	if (look) await dropStaged(pending.id)
+	else drafts.set(pending.id, pending)
 	return preview(deps, pending, current?.version)
 }
 

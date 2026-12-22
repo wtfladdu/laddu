@@ -30,6 +30,31 @@ export type Options = { label?: string; options: Option[] }[]
 /** The selected chips: from the one it started at to the one the arrows are on. */
 type Selection = { from: number; to: number } | null
 
+/** How well a name matches: it starts with the text, one of its words does, or it's just in there. */
+function rank({ name, search = "" }: Option, text: string): number {
+	const [whole, looked] = [name.toLowerCase(), text.trim().toLowerCase()]
+	if (whole.startsWith(looked) || search.toLowerCase().startsWith(looked))
+		return 0
+	if (whole.split(/[\s_-]+/).some(word => word.startsWith(looked))) return 1
+	return whole.includes(looked) ? 2 : Infinity
+}
+
+/** The options that match, the best first, in the groups they came in: best group first too. */
+function matching(options: Options, text: string): Options {
+	if (!text.trim()) return options
+	return options
+		.map(group => ({
+			...group,
+			options: group.options
+				.map(entry => ({ entry, score: rank(entry, text) }))
+				.filter(({ score }) => score < Infinity)
+				.sort((a, b) => a.score - b.score)
+				.map(({ entry }) => entry),
+		}))
+		.filter(group => group.options.length)
+		.sort((a, b) => rank(a.options[0]!, text) - rank(b.options[0]!, text))
+}
+
 /**
  * Search and choose several; the choices stay in the field as chips, like Slack's "Add people".
  * Choosing one ends that search: the list closes until they type, click or press Down again.
@@ -57,6 +82,7 @@ export function Choose({
 	const all = options.flatMap(group => group.options)
 	const covered = !!alone && value.includes(alone)
 	const field = useRef<HTMLInputElement>(null)
+	const [text, setText] = useState("")
 	const [selection, setSelection] = useState<Selection>(null)
 	const first = selection ? Math.min(selection.from, selection.to) : -1
 	const last = selection ? Math.max(selection.from, selection.to) : -1
@@ -93,6 +119,17 @@ export function Choose({
 		event.preventDefault()
 		event.stopPropagation()
 	}
+	const found = matching(
+		(covered ? [] : options)
+			.map(group => ({
+				...group,
+				options: group.options.filter(
+					entry => !value.includes(entry.id),
+				),
+			}))
+			.filter(group => group.options.length),
+		text,
+	)
 	const named = (id: string) => all.find(entry => entry.id === id)?.name ?? id
 	return (
 		<Combobox
@@ -100,6 +137,9 @@ export function Choose({
 			value={value}
 			onValueChange={next => change((next ?? []) as string[])}
 			autoHighlight
+			query={text}
+			onQueryChange={setText}
+			filter={false}
 			itemToLabel={named}
 			open={open}
 			onOpenChange={onOpenChange}
@@ -193,40 +233,29 @@ export function Choose({
 						: "No one else by that name."}
 				</ComboboxEmpty>
 				<ComboboxList>
-					{(covered ? [] : options)
-						.map(group => ({
-							...group,
-							options: group.options.filter(
-								entry => !value.includes(entry.id),
-							),
-						}))
-						.filter(group => group.options.length)
-						.map(group => (
-							<ComboboxGroup
-								key={group.label ?? group.options[0]!.id}
-							>
-								{group.label && (
-									<ComboboxGroupLabel>
-										{group.label}
-									</ComboboxGroupLabel>
-								)}
-								{group.options.map(entry => (
-									<ComboboxItem
-										key={entry.id}
-										value={entry.id}
-										label={entry.name}
-										keywords={
-											entry.search ? [entry.search] : []
-										}
-									>
-										{entry.icon}
-										<span className="truncate">
-											{entry.name}
-										</span>
-									</ComboboxItem>
-								))}
-							</ComboboxGroup>
-						))}
+					{found.map(group => (
+						<ComboboxGroup
+							key={group.label ?? group.options[0]!.id}
+						>
+							{group.label && (
+								<ComboboxGroupLabel>
+									{group.label}
+								</ComboboxGroupLabel>
+							)}
+							{group.options.map(entry => (
+								<ComboboxItem
+									key={entry.id}
+									value={entry.id}
+									label={entry.name}
+								>
+									{entry.icon}
+									<span className="truncate">
+										{entry.name}
+									</span>
+								</ComboboxItem>
+							))}
+						</ComboboxGroup>
+					))}
 				</ComboboxList>
 			</ComboboxContent>
 		</Combobox>

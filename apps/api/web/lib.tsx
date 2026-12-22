@@ -121,7 +121,7 @@ export function useTask() {
 			setBusy(false)
 		}
 	}
-	return { busy, error, run }
+	return { busy, error, run, clear: () => setError("") }
 }
 
 /** A task on a row or switch: its failure is a message, since there's no form to show it in. */
