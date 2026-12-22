@@ -4,6 +4,7 @@
  * Copyright (c) 2026 Aditya (adityakodez). MIT License, in apps/web/THIRD_PARTY_NOTICES.md.
  */
 import { type CSSProperties, useEffect, useRef, useState } from "react"
+import { flushSync } from "react-dom"
 import { DOCS_URL, REPO, SOURCE_URL } from "../data/site"
 import { currentTheme, reducedMotion, setTheme, type Theme } from "../lib/theme"
 import { Laddu } from "./Laddu"
@@ -13,6 +14,11 @@ const LINKS = [
 	{ href: DOCS_URL, label: "Docs" },
 	{ href: "/setup", label: "Setup" },
 ]
+/** Links to other pages open in a new tab; only the logo and Home go there in this one. */
+const inNewTab = (href: string, home: boolean) =>
+	href !== "/" && !(home && href.startsWith("/#"))
+		? { target: "_blank", rel: "noopener noreferrer" }
+		: {}
 const STARS_KEY = "laddu:github-stars"
 const STARS_FOR = 10 * 60 * 1000
 /** Somebody copied the command: a good moment to point at the star. */
@@ -420,9 +426,12 @@ export function Nav({ page }: { page: "home" | "setup" }) {
 
 	useEffect(() => {
 		const read = () => setScrolled(window.scrollY > 40)
+		// In the same frame as the scroll: after a jump (a link, Back) the pile would otherwise show
+		// through the bar for a moment.
+		const now = () => flushSync(read)
 		read()
-		window.addEventListener("scroll", read, { passive: true })
-		return () => window.removeEventListener("scroll", read)
+		window.addEventListener("scroll", now, { passive: true })
+		return () => window.removeEventListener("scroll", now)
 	}, [])
 
 	useEffect(() => {
@@ -467,6 +476,7 @@ export function Nav({ page }: { page: "home" | "setup" }) {
 						<a
 							key={href}
 							href={href}
+							{...inNewTab(href, home)}
 							className="ld-nav-tab"
 							data-label={label}
 							data-active={href === active ? "true" : undefined}
@@ -540,6 +550,7 @@ export function Nav({ page }: { page: "home" | "setup" }) {
 							<a
 								key={href}
 								href={href}
+								{...inNewTab(href, home)}
 								className="ld-nav-mobile-link"
 								style={{ "--i": i } as CSSProperties}
 								data-active={

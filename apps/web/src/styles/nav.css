@@ -55,7 +55,6 @@
 	background: var(--paper);
 	border-bottom: 1px solid transparent;
 	font-family: var(--font-sans);
-	transition: background-color 180ms var(--ease-out);
 }
 html[data-theme="dark"] .ld-nav {
 	--nav-tab-active-bg: #242426;
@@ -1170,7 +1169,6 @@ html[data-nav-menu-open="true"] body {
 	}
 }
 @media (prefers-reduced-motion: reduce) {
-	.ld-nav,
 	.ld-nav-brand,
 	.ld-nav-tab,
 	.ld-nav-github,

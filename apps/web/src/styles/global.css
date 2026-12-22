@@ -130,3 +130,9 @@ body {
 .button:active {
 	transform: scale(0.97);
 }
+
+@media (prefers-reduced-motion: no-preference) {
+	html {
+		scroll-behavior: smooth;
+	}
+}

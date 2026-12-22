@@ -278,12 +278,9 @@ function usePointer(
 
 	const up = (e: PointerEvent<HTMLElement>) => {
 		if (e.pointerType === "touch") return
-		const stroke = brush.current
 		brush.current = null
 		e.currentTarget.style.cursor = ""
 		pile.current?.release()
-		if (stroke && !stroke.threw && e.type === "pointerup")
-			pile.current?.add(stroke.x, stroke.y, 0, -8)
 	}
 	return {
 		onPointerDown(e: PointerEvent<HTMLElement>) {
@@ -443,6 +440,8 @@ export function Hero() {
 								<a
 									className="ld-library-link"
 									href={DOCS_URL}
+									target="_blank"
+									rel="noopener noreferrer"
 									data-collider-pill=""
 									onMouseEnter={() => setOver("docs")}
 									onMouseLeave={() => setOver(null)}

@@ -308,12 +308,12 @@ export function createPile({
 		item.timer = window.setTimeout(() => remove(item), 225)
 	}
 
-	/** One at a time: whoever is due waits for the pop before theirs. */
+	/** One after another, but quickly, so a big pile is gone about when Winkfold's would be. */
 	function leaveIn(item: Item, ms: number) {
 		window.clearTimeout(item.timer)
 		item.timer = window.setTimeout(() => {
 			const now = performance.now()
-			nextExit = Math.max(now, nextExit + 150)
+			nextExit = Math.max(now, nextExit + 30)
 			if (nextExit <= now) leave(item)
 			else
 				item.timer = window.setTimeout(
