@@ -410,7 +410,7 @@ export async function start(instance: Instance): Promise<boolean> {
 	if (running) await control("enable --now", instance.name)
 	say(
 		dim(
-			"  Starting (the first start builds the runtime image, a few minutes)…",
+			"  Starting (the first start downloads what people's containers run, a few minutes)…",
 		),
 	)
 	const outcome = await waitUntilListening(instance.name, since)

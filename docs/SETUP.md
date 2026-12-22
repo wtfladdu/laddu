@@ -15,7 +15,8 @@ setup, for development from this repo.
 ## Manual setup
 
 Needs Bun ≥ 1.4 and Docker (your user in the `docker` group); each person who uses Codex signs in with their own ChatGPT account. All
-commands run from `apps/api` unless noted. The first start builds the `laddu-runtime` image (a minute or two).
+commands run from `apps/api` unless noted. The first start downloads the `laddu-runtime` image, or builds it if it isn't published for your
+version.
 
 ## 1. Install
 
@@ -119,8 +120,8 @@ bun run start
 ```
 
 Then tag the bot in a channel or DM it. A "Working on it" panel appears in the thread, lists what
-Codex is doing with a running clock, and the answer lands under it. The first start builds the
-`laddu-runtime` image (a few minutes) before the bot connects.
+Codex is doing with a running clock, and the answer lands under it. The first start
+downloads the `laddu-runtime` image (or builds it, a few minutes) before the bot connects.
 
 ### Private instructions
 

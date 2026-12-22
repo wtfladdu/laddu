@@ -1,0 +1,83 @@
+# Publishes the images people's containers run (apps/api/docker/Dockerfile), so servers download them
+# instead of building them. Each is named by its content: a push that changes neither the Dockerfile nor
+# Codex's version finds them there already and builds nothing.
+name: Runtime images
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - apps/api/docker/**
+      - apps/api/package.json
+      - apps/api/src/agent/runtime-image.ts
+      - .github/workflows/runtime.yml
+  # Checks that they still build; only main publishes.
+  pull_request:
+    paths:
+      - apps/api/docker/**
+      - .github/workflows/runtime.yml
+  workflow_dispatch:
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/laddu-runtime
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        flavor: [light, desktop]
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - name: Log in
+        if: github.event_name != 'pull_request'
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Build
+        working-directory: apps/api
+        run: |
+          tag="$(bun scripts/runtime-image.ts tag ${{ matrix.flavor }})"
+          echo "PART=$IMAGE:$tag-$(dpkg --print-architecture)" >> "$GITHUB_ENV"
+          if [ "${{ github.event_name }}" != pull_request ] && docker manifest inspect "$IMAGE:$tag" > /dev/null 2>&1; then
+            echo "$tag is published already"
+            echo "DONE=1" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          bun scripts/runtime-image.ts context "$RUNNER_TEMP/context"
+          docker build --target ${{ matrix.flavor }} --tag "$IMAGE:$tag-$(dpkg --print-architecture)" \
+            --label "org.opencontainers.image.source=https://github.com/${{ github.repository }}" \
+            "$RUNNER_TEMP/context"
+      - name: Try it
+        if: env.DONE != '1'
+        run: |
+          docker images "$PART" --format '{{.Size}}'
+          docker run --rm "$PART" sh -c 'codex --version && claude --version && opencode --version && python3 -c "import pandas" && /opt/laddu/audio/bin/python -c "import faster_whisper"'
+      - name: Push
+        if: github.event_name != 'pull_request' && env.DONE != '1'
+        run: docker push "$PART"
+
+  # One name for both kinds of machine.
+  publish:
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - working-directory: apps/api
+        run: |
+          for flavor in light desktop; do
+            tag="$(bun scripts/runtime-image.ts tag $flavor)"
+            docker manifest inspect "$IMAGE:$tag" > /dev/null 2>&1 && continue
+            docker buildx imagetools create --tag "$IMAGE:$tag" "$IMAGE:$tag-amd64" "$IMAGE:$tag-arm64"
+          done

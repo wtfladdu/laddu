@@ -13,7 +13,7 @@ import {
 	CONTAINER_WORKDIR,
 	OPENCODE_DOCKER_WRAPPER,
 	ensureContainer,
-	ensureImage,
+	runtimeImage,
 	stopRun,
 } from "./containers"
 import { stepTracker } from "./steps"
@@ -54,7 +54,7 @@ const CATALOG_MS = 6 * 3600_000
 export function listOpenCodeModels(): Promise<ModelOption[]> {
 	if (catalog && Date.now() - catalog.at < CATALOG_MS) return catalog.models
 	const models = (async () => {
-		const image = await ensureImage()
+		const image = await runtimeImage()
 		const listing =
 			await Bun.$`docker run --rm --env OPENCODE_DISABLE_AUTOUPDATE=1 --entrypoint opencode ${image} models opencode --verbose`
 				.quiet()

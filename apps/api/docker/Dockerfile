@@ -1,9 +1,12 @@
 # Per-user runtime for laddu: every Slack user gets their own container from this image.
 # Their agent (Codex, Claude Code, Antigravity or OpenCode) runs inside it, so whatever it executes
 # only sees this container, never the host.
-# Built by src/agent/containers.ts; the build context also holds `codex/`, the platform
-# folder of the @openai/codex npm package (same version the SDK expects), layout intact.
-FROM debian:trixie
+# Two images from one base: `light`, and `desktop` with a computer to use (DESKTOP), which is most
+# of the size. CI publishes both (.github/workflows/runtime.yml); src/agent/runtime-image.ts downloads
+# the one the bot needs, or builds it here. The build context also holds `codex/`, the platform folder
+# of the @openai/codex npm package (same version the SDK expects), layout intact. It's copied last,
+# as it changes most often.
+FROM debian:trixie AS base
 
 # Shell basics, then what Codex needs to read and make files people send and ask for: data and
 # charts (pandas, matplotlib), documents (pandoc: Markdown ⇄ docx/pptx/html; python-docx,
@@ -21,13 +24,69 @@ RUN useradd --create-home --uid 1000 --shell /bin/bash laddu \
  && mkdir -p /home/laddu/workspace /home/laddu/.codex /home/laddu/.claude /home/laddu/.gemini \
  && chown -R laddu:laddu /home/laddu
 
-COPY codex /opt/codex
-
 # For the bot's network rules (src/agent/containers.ts): applied from a short-lived root helper
 # with NET_ADMIN; the user's own container has no capabilities, so it can't run or undo them.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends iptables \
  && rm -rf /var/lib/apt/lists/*
+
+# Speech-to-text is ready before the first voice message. Pin PyAV: faster-whisper 1.2.1
+# passes metadata_errors to av.open(), which PyAV 19 removed. Keep the model outside the
+# per-user home volume and load it locally, without downloads or installs during a turn.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends python3-venv \
+ && rm -rf /var/lib/apt/lists/* \
+ && python3 -m venv /opt/laddu/audio \
+ && /opt/laddu/audio/bin/pip install --no-cache-dir \
+      faster-whisper==1.2.1 av==16.1.0 ctranslate2==4.8.3 \
+ && /opt/laddu/audio/bin/python -c 'from faster_whisper.utils import download_model; download_model("base", output_dir="/opt/laddu/audio/model", revision="ebe41f70d5b6dfa9166e2c581c45c9c0cfc57b66")' \
+ && /opt/laddu/audio/bin/pip check
+
+# OpenCode, laddu's other agent (src/agent/opencode.ts): one binary from its npm platform package.
+ARG OPENCODE=1.19.3
+RUN case "$(dpkg --print-architecture)" in amd64) platform=x64 ;; arm64) platform=arm64 ;; esac \
+ && curl -fsSL "https://registry.npmjs.org/opencode-linux-${platform}/-/opencode-linux-${platform}-${OPENCODE}.tgz" \
+      | tar -xz -C /tmp \
+ && install -m 755 /tmp/package/bin/opencode /usr/local/bin/opencode \
+ && rm -rf /tmp/package
+
+# Claude Code, the third agent (src/agent/claude.ts): Anthropic's own build, as published (the
+# platform package of @anthropic-ai/claude-code), run headless. People sign in with their own
+# Claude plan in the browser on their laddu computer, or bring an API key. Managed settings: no
+# permission prompts (nobody is there to answer; the container is the boundary), no auto-update,
+# and no suggested follow-ups (nobody would see them).
+ARG CLAUDE_CODE=2.1.318
+RUN case "$(dpkg --print-architecture)" in amd64) platform=x64 ;; arm64) platform=arm64 ;; esac \
+ && curl -fsSL "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-${platform}/-/claude-code-linux-${platform}-${CLAUDE_CODE}.tgz" \
+      | tar -xz -C /tmp \
+ && install -m 755 /tmp/package/claude /usr/local/bin/claude \
+ && rm -rf /tmp/package \
+ && mkdir -p /etc/claude-code \
+ && printf '%s\n' '{"permissions":{"defaultMode":"bypassPermissions"},"promptSuggestionEnabled":false,"env":{"DISABLE_AUTOUPDATER":"1","CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION":"false"}}' \
+      > /etc/claude-code/managed-settings.json
+
+# Antigravity CLI, the fourth agent (src/agent/agy.ts): Google's own build, run over ACP. People
+# sign in with their own Google account (paste-code flow), or bring a Gemini API key.
+ARG AGY=1.5.15-5514532022517760
+RUN case "$(dpkg --print-architecture)" in amd64) dir=linux-x64 file=cli_linux_x64.tar.gz ;; arm64) dir=linux-arm file=cli_linux_arm64.tar.gz ;; esac \
+ && curl -fsSL "https://storage.googleapis.com/antigravity-public/antigravity-cli/${AGY}/${dir}/${file}" \
+      | tar -xz -C /tmp \
+ && install -m 755 /tmp/antigravity /usr/local/bin/agy \
+ && rm -f /tmp/antigravity
+
+# The person's own computers (runtime/desktop with `machine`): an SSH client, and Tailscale to
+# reach them on their tailnet. It runs in userspace (state on the user's volume), since the
+# network rules close private ranges, the tailnet's included, to the container itself.
+ARG TAILSCALE=1.104.2
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends openssh-client dropbear-bin \
+ && rm -rf /var/lib/apt/lists/* \
+ && arch="$(dpkg --print-architecture)" \
+ && curl -fsSL "https://pkgs.tailscale.com/stable/tailscale_${TAILSCALE}_${arch}.tgz" | tar -xz -C /tmp \
+ && install -m 755 /tmp/tailscale_${TAILSCALE}_${arch}/tailscale /tmp/tailscale_${TAILSCALE}_${arch}/tailscaled /usr/local/bin/ \
+ && rm -rf /tmp/tailscale_*
+
+FROM base AS desktop-base
 
 # laddu's computer (runtime/desktop, started when first used): KasmVNC is the display and the web
 # viewer people watch it in (its "watch" login can only look); XFCE is the desktop; Chromium and
@@ -137,62 +196,17 @@ RUN apt-get update \
       '<property name="plugin-10" type="string" value="clock"><property name="digital-layout" type="uint" value="3"/><property name="digital-time-format" type="string" value="%a %d %b  %H:%M"/></property>' \
       '</property></channel>' > /etc/xdg/xfce4/panel/default.xml
 
-# Speech-to-text is ready before the first voice message. Pin PyAV: faster-whisper 1.2.1
-# passes metadata_errors to av.open(), which PyAV 19 removed. Keep the model outside the
-# per-user home volume and load it locally, without downloads or installs during a turn.
-RUN apt-get update \
- && apt-get install -y --no-install-recommends python3-venv \
- && rm -rf /var/lib/apt/lists/* \
- && python3 -m venv /opt/laddu/audio \
- && /opt/laddu/audio/bin/pip install --no-cache-dir \
-      faster-whisper==1.2.1 av==16.1.0 ctranslate2==4.8.3 \
- && /opt/laddu/audio/bin/python -c 'from faster_whisper.utils import download_model; download_model("base", output_dir="/opt/laddu/audio/model", revision="ebe41f70d5b6dfa9166e2c581c45c9c0cfc57b66")' \
- && /opt/laddu/audio/bin/pip check
+FROM base AS light
+COPY codex /opt/codex
+USER laddu
+WORKDIR /home/laddu/workspace
+ENV HOME=/home/laddu CODEX_HOME=/home/laddu/.codex PATH=/opt/codex/bin:/opt/codex/codex-path:$PATH \
+    MPLBACKEND=Agg
+CMD ["sleep", "infinity"]
 
-# OpenCode, laddu's other agent (src/agent/opencode.ts): one binary from its npm platform package.
-ARG OPENCODE=1.19.3
-RUN case "$(dpkg --print-architecture)" in amd64) platform=x64 ;; arm64) platform=arm64 ;; esac \
- && curl -fsSL "https://registry.npmjs.org/opencode-linux-${platform}/-/opencode-linux-${platform}-${OPENCODE}.tgz" \
-      | tar -xz -C /tmp \
- && install -m 755 /tmp/package/bin/opencode /usr/local/bin/opencode \
- && rm -rf /tmp/package
-
-# Claude Code, the third agent (src/agent/claude.ts): Anthropic's own build, as published (the
-# platform package of @anthropic-ai/claude-code), run headless. People sign in with their own
-# Claude plan in the browser on their laddu computer, or bring an API key. Managed settings: no
-# permission prompts (nobody is there to answer; the container is the boundary), no auto-update,
-# and no suggested follow-ups (nobody would see them).
-ARG CLAUDE_CODE=2.1.318
-RUN case "$(dpkg --print-architecture)" in amd64) platform=x64 ;; arm64) platform=arm64 ;; esac \
- && curl -fsSL "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-${platform}/-/claude-code-linux-${platform}-${CLAUDE_CODE}.tgz" \
-      | tar -xz -C /tmp \
- && install -m 755 /tmp/package/claude /usr/local/bin/claude \
- && rm -rf /tmp/package \
- && mkdir -p /etc/claude-code \
- && printf '%s\n' '{"permissions":{"defaultMode":"bypassPermissions"},"promptSuggestionEnabled":false,"env":{"DISABLE_AUTOUPDATER":"1","CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION":"false"}}' \
-      > /etc/claude-code/managed-settings.json
-
-# Antigravity CLI, the fourth agent (src/agent/agy.ts): Google's own build, run over ACP. People
-# sign in with their own Google account (paste-code flow), or bring a Gemini API key.
-ARG AGY=1.5.15-5514532022517760
-RUN case "$(dpkg --print-architecture)" in amd64) dir=linux-x64 file=cli_linux_x64.tar.gz ;; arm64) dir=linux-arm file=cli_linux_arm64.tar.gz ;; esac \
- && curl -fsSL "https://storage.googleapis.com/antigravity-public/antigravity-cli/${AGY}/${dir}/${file}" \
-      | tar -xz -C /tmp \
- && install -m 755 /tmp/antigravity /usr/local/bin/agy \
- && rm -f /tmp/antigravity
-
-# The person's own computers (runtime/desktop with `machine`): an SSH client, and Tailscale to
-# reach them on their tailnet. It runs in userspace (state on the user's volume), since the
-# network rules close private ranges, the tailnet's included, to the container itself.
-ARG TAILSCALE=1.104.2
-RUN apt-get update \
- && apt-get install -y --no-install-recommends openssh-client dropbear-bin \
- && rm -rf /var/lib/apt/lists/* \
- && arch="$(dpkg --print-architecture)" \
- && curl -fsSL "https://pkgs.tailscale.com/stable/tailscale_${TAILSCALE}_${arch}.tgz" | tar -xz -C /tmp \
- && install -m 755 /tmp/tailscale_${TAILSCALE}_${arch}/tailscale /tmp/tailscale_${TAILSCALE}_${arch}/tailscaled /usr/local/bin/ \
- && rm -rf /tmp/tailscale_*
-
+# Last, so a plain `docker build` makes the full one.
+FROM desktop-base AS desktop
+COPY codex /opt/codex
 USER laddu
 WORKDIR /home/laddu/workspace
 ENV HOME=/home/laddu CODEX_HOME=/home/laddu/.codex PATH=/opt/codex/bin:/opt/codex/codex-path:$PATH \
