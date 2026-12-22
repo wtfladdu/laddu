@@ -40,9 +40,12 @@ import {
 import * as microsoft from "../integrations/microsoft"
 import {
 	agentFor,
+	forAgent,
 	effective,
 	preferences,
+	resetPreferences,
 	setPreferences,
+	switchAgent,
 } from "../preferences"
 import { resumeAfterSignIn } from "../slack/continuations"
 import { CLAUDE_PLANS, EFFORTS, PLANS } from "../slack/home"
@@ -60,9 +63,7 @@ async function agentSettings(
 ) {
 	const other = query.get("agent")
 	const now = await preferences(person)
-	const picked = isAgent(other)
-		? { agent: other, attribution: now.attribution }
-		: now
+	const picked = isAgent(other) ? forAgent(config, now, other) : now
 	const agent = agentFor(config, picked)
 	const models = await AGENTS[agent]
 		.listModels(config, person)
@@ -238,24 +239,11 @@ export const settingsApi = answering("settings", {
 	// Apart, as each takes its own time: a slow sign-in check mustn't hold up the model picker.
 	get: { agent: agentSettings, look: lookSettings, connections, tools },
 	post: {
-		async agent(_, person, input) {
-			if (input.reset === true)
-				return setPreferences(person, {
-					agent: undefined,
-					model: undefined,
-					effort: undefined,
-					fast: undefined,
-					attribution: undefined,
-				})
+		async agent({ config }, person, input) {
+			if (input.reset === true) return resetPreferences(person)
 			if (input.agent !== undefined) {
 				if (!isAgent(input.agent)) throw new Problem("No such agent.")
-				// Each agent has its own models; the picks for the old one don't carry over.
-				return setPreferences(person, {
-					agent: input.agent,
-					model: undefined,
-					effort: undefined,
-					fast: undefined,
-				})
+				return switchAgent(config, person, input.agent)
 			}
 			await setPreferences(person, {
 				...(typeof input.model === "string"

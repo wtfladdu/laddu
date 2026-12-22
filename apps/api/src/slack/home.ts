@@ -45,7 +45,9 @@ import {
 	agentFor,
 	effective,
 	preferences,
+	resetPreferences,
 	setPreferences,
+	switchAgent,
 } from "../preferences"
 import { listJobs, nextRun, removeJob, type Job } from "../scheduler"
 import { sessionKey } from "../sessions"
@@ -1899,13 +1901,7 @@ export function registerHome(app: App, given: Deps) {
 
 	control("home_agent", async ({ person, value }) => {
 		if (!isAgent(value)) return
-		// Each agent has its own models; the picks for the old one don't carry over.
-		await setPreferences(person, {
-			agent: value,
-			model: undefined,
-			effort: undefined,
-			fast: undefined,
-		})
+		await switchAgent(config, person, value)
 	})
 	control("home_model", async ({ person, value }) =>
 		setPreferences(person, { model: value }),
@@ -1919,15 +1915,7 @@ export function registerHome(app: App, given: Deps) {
 	control("home_attribution", async ({ person, value }) =>
 		setPreferences(person, { attribution: value === "on" }),
 	)
-	control("home_defaults", async ({ person }) =>
-		setPreferences(person, {
-			agent: undefined,
-			model: undefined,
-			effort: undefined,
-			fast: undefined,
-			attribution: undefined,
-		}),
-	)
+	control("home_defaults", async ({ person }) => resetPreferences(person))
 
 	control("home_look", async ({ person, client, body }) => {
 		await client.views.open({
