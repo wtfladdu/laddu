@@ -194,7 +194,7 @@ function ago(ms: number): string {
 	return `${hours} h ${minutes % 60} min`
 }
 
-const EFFORTS: Record<string, string> = {
+export const EFFORTS: Record<string, string> = {
 	none: "None",
 	minimal: "Minimal",
 	low: "Low",
@@ -209,7 +209,7 @@ const EFFORTS: Record<string, string> = {
 // on the right, and a grey hint underneath only where it helps. Dividers separate sections.
 
 /** ChatGPT plans as people know them (Codex's planType). */
-const PLANS: Record<string, string> = {
+export const PLANS: Record<string, string> = {
 	free: "Free",
 	go: "Go",
 	plus: "Plus",
@@ -372,7 +372,7 @@ function agyDoneView(text: string, done = true): types.ModalView {
 }
 
 /** Claude plans as people know them (Claude Code's subscriptionType). */
-const CLAUDE_PLANS: Record<string, string> = {
+export const CLAUDE_PLANS: Record<string, string> = {
 	pro: "Pro",
 	max: "Max",
 	team: "Team",
@@ -920,7 +920,7 @@ const ACTIONS: Record<Rule["action"], () => string> = {
 	task: () => `${systemName()} works on it`,
 }
 
-function describeRule(rule: Rule): string {
+export function describeRule(rule: Omit<Rule, "enabled" | "userId">): string {
 	const eventLabel =
 		rule.event === "message" && rule.topLevelOnly
 			? "a top-level message is posted"

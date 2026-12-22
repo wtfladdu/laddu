@@ -196,3 +196,27 @@ export function Pick({
 		</div>
 	)
 }
+
+export function Switch({
+	label,
+	on,
+	disabled,
+	onChange,
+}: {
+	label: string
+	on: boolean
+	disabled?: boolean
+	onChange: (on: boolean) => void
+}) {
+	return (
+		<button
+			type="button"
+			role="switch"
+			className="switch"
+			aria-label={label}
+			aria-checked={on}
+			disabled={disabled}
+			onClick={() => onChange(!on)}
+		/>
+	)
+}

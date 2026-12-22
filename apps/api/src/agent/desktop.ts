@@ -50,6 +50,12 @@ type DesktopMode = "watch" | "drive"
 type Owner = { teamId: string; userId: string }
 
 const COOKIE = "laddu_session"
+/** The web app's pages (apps/api/web/app.tsx). */
+const APP_PAGES = new Set(
+	["computer", "skills", "automations", "keys", "memory", "groups"]
+		.concat("settings")
+		.map(page => `/${page}`),
+)
 /** Where the Computer page frames the viewer; its own files and socket are relative to this. */
 const SCREEN = "/screen"
 
@@ -1060,11 +1066,7 @@ export function startDesktopGateway(
 					(url.pathname === "/computer" && !config.desktop)
 				)
 					return Response.redirect(first, 303)
-				if (
-					["/computer", "/skills", "/keys", "/groups"].includes(
-						url.pathname,
-					)
-				)
+				if (APP_PAGES.has(url.pathname))
 					return new Response(await appPage(), {
 						headers: {
 							...HTML,

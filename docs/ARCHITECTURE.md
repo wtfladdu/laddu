@@ -279,6 +279,11 @@ memory when it's first opened (`src/web/app.ts`), so there's no build step.
   presses Reveal or Copy, hides itself after 30 s, and is never logged. Replies in Slack hide exact
   key values too (`slack/key-mask.ts`): the answer and the steps' commands, once the person's keys
   have been read. That catches accidents; it isn't a boundary, as their agent can read their keys.
+- **Automations, Memory and Settings** (`src/web/automations.ts`, `memory.ts`, `settings.ts`): what the
+  Home tab offers, through the same functions, so the same rules decide who may do what. Sharing an
+  automation means sharing editing: it keeps running as one person, who approves new instructions
+  from anyone else, here or on the card in Slack. Claude and Antigravity are connected by pasting a
+  code on the page and ChatGPT by entering one on theirs; Slack and Microsoft send a link by DM.
 - **Other sites** can't act through someone's session: anything but a read, and every websocket,
   must come from this address, and no other site may frame it.
 

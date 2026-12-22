@@ -1,0 +1,382 @@
+/**
+ * The web app's Settings page: the agent and its model, the bot's name and picture for this person,
+ * and what they've connected. Connecting ChatGPT, Claude and Antigravity happens on the page; Slack
+ * and Microsoft send their link by DM, as from the Home tab.
+ */
+import { codexAccount, signIn, signOut, useCodexKey } from "../agent/account"
+import { AGENTS, isAgent } from "../agent/agents"
+import {
+	AGY_KEY,
+	agyAccount,
+	agySignIn,
+	connectedAgy,
+	signOutAgy,
+} from "../agent/agy"
+import {
+	CLAUDE_KEY,
+	claudeAccount,
+	claudeSignIn,
+	connectedClaude,
+	signOutClaude,
+} from "../agent/claude"
+import { runTool } from "../agent/tools"
+import {
+	appearance,
+	cleanName,
+	nameProblem,
+	pictureUrl,
+	picturesWork,
+	savePicture,
+	setAppearance,
+} from "../appearance"
+import * as microsoft from "../integrations/microsoft"
+import {
+	agentFor,
+	effective,
+	preferences,
+	setPreferences,
+} from "../preferences"
+import { resumeAfterSignIn } from "../slack/continuations"
+import { CLAUDE_PLANS, EFFORTS, PLANS } from "../slack/home"
+import { saveKey } from "../slack/keys"
+import { systemName } from "../slack/system"
+import * as slackAccount from "../slack/user-tokens"
+import { answering, type Deps, Problem } from "./api"
+import type { Person } from "./sessions"
+
+async function agentSettings({ config }: Deps, person: Person) {
+	const picked = await preferences(person)
+	const agent = agentFor(config, picked)
+	const models = await AGENTS[agent]
+		.listModels(config, person)
+		.catch(() => [])
+	const chosen = effective(config, agent, picked, models)
+	return {
+		agent,
+		agents: Object.entries(AGENTS).map(([id, { name, plan }]) => ({
+			id,
+			name,
+			plan,
+		})),
+		models: models.map(({ id, name }) => ({ id, name })),
+		model: chosen.model,
+		about: chosen.option?.description ?? "",
+		efforts: (chosen.option?.efforts ?? []).map(({ id }) => ({
+			id,
+			name: EFFORTS[id] ?? id,
+		})),
+		effort: chosen.effort,
+		canBeFast: !!chosen.option?.fast,
+		fast: chosen.fast,
+		attribution: chosen.attribution,
+		changed: Object.keys(picked).length > 0,
+	}
+}
+
+async function lookSettings(_: Deps, person: Person) {
+	const { name, picture } = await appearance(person)
+	return {
+		bot: systemName(),
+		name: name ?? "",
+		picture: (picture && pictureUrl(picture)) || null,
+		canUpload: picturesWork(),
+	}
+}
+
+type Connection = {
+	id: string
+	name: string
+	about: string
+	connected: string | null
+	/** How it's connected: a code to enter there, a code to paste here, or a link by DM. */
+	how: "code" | "paste" | "dm"
+	key: boolean
+}
+
+async function connections(
+	{ config }: Deps,
+	person: Person,
+): Promise<{ connections: Connection[] }> {
+	const [codex, claude, agy, slack, account] = await Promise.all([
+		codexAccount(config, person).catch(() => null),
+		claudeAccount(config, person).catch(() => null),
+		agyAccount(config, person).catch(() => null),
+		config.slackSignIn ? slackAccount.connection(person) : null,
+		config.microsoft ? microsoft.account(person) : null,
+	])
+	const line = (...parts: (string | null | undefined)[]) =>
+		parts.filter(Boolean).join(" · ") || "Connected"
+	const found: Connection[] = [
+		{
+			id: "codex",
+			name: "ChatGPT",
+			about: "Runs Codex on your own plan",
+			connected:
+				codex &&
+				line(
+					codex.email,
+					codex.plan === "apiKey" ? "API key" : PLANS[codex.plan],
+				),
+			how: "code",
+			key: true,
+		},
+		{
+			id: "claude",
+			name: "Claude",
+			about: "Runs Claude Code on your own plan",
+			connected:
+				claude &&
+				line(
+					claude.email,
+					claude.method === "key"
+						? "API key"
+						: (CLAUDE_PLANS[claude.plan ?? ""] ?? "Claude plan"),
+				),
+			how: "paste",
+			key: true,
+		},
+		{
+			id: "agy",
+			name: "Antigravity",
+			about: "Runs on your Google account",
+			connected:
+				agy &&
+				line(
+					agy.email,
+					agy.method === "key" ? "API key" : "Google account",
+				),
+			how: "paste",
+			key: true,
+		},
+	]
+	if (config.slackSignIn)
+		found.push({
+			id: "slack",
+			name: "Slack",
+			about: "Searches Slack and sends messages as you",
+			connected: slack && "Connected",
+			how: "dm",
+			key: false,
+		})
+	if (config.microsoft) {
+		const { ready, missing } = account
+			? await microsoft.reach(config.microsoft, person)
+			: { ready: [], missing: [] }
+		found.push({
+			id: "graph",
+			name: "Microsoft",
+			about: "Microsoft 365 and Azure DevOps",
+			connected: ready.length
+				? line(
+						account?.name || account?.email,
+						ready.map(one => microsoft.NAMES[one]).join(" and "),
+					)
+				: null,
+			how: "dm",
+			key: false,
+		})
+		if (ready.length)
+			for (const { resource } of missing)
+				found.push({
+					id: resource,
+					name: microsoft.NAMES[resource],
+					about: "Not approved yet",
+					connected: null,
+					how: "dm",
+					key: false,
+				})
+	}
+	return { connections: found }
+}
+
+async function tools({ config }: Deps, person: Person) {
+	const { mcp, accounts } = JSON.parse(
+		await runTool(config, person, ["connections", "json"]),
+	) as {
+		mcp: { name: string; target: string; note: string }[]
+		accounts: { name: string; detail: string }[]
+	}
+	return { mcp, accounts }
+}
+
+const secret = (input: Record<string, unknown>) => {
+	const value = typeof input.value === "string" ? input.value.trim() : ""
+	if (!value || /\s/.test(value)) throw new Problem("Paste the key.")
+	return value
+}
+
+/** Answers the app's /api/settings requests; null for anything else. */
+export const settingsApi = answering("settings", {
+	// Apart, as each takes its own time: a slow sign-in check mustn't hold up the model picker.
+	get: { agent: agentSettings, look: lookSettings, connections, tools },
+	post: {
+		async agent(_, person, input) {
+			if (input.reset === true)
+				return setPreferences(person, {
+					agent: undefined,
+					model: undefined,
+					effort: undefined,
+					fast: undefined,
+					attribution: undefined,
+				})
+			if (input.agent !== undefined) {
+				if (!isAgent(input.agent)) throw new Problem("No such agent.")
+				// Each agent has its own models; the picks for the old one don't carry over.
+				return setPreferences(person, {
+					agent: input.agent,
+					model: undefined,
+					effort: undefined,
+					fast: undefined,
+				})
+			}
+			await setPreferences(person, {
+				...(typeof input.model === "string"
+					? { model: input.model }
+					: {}),
+				...(typeof input.effort === "string"
+					? { effort: input.effort }
+					: {}),
+				...(typeof input.fast === "boolean"
+					? { fast: input.fast }
+					: {}),
+				...(typeof input.attribution === "boolean"
+					? { attribution: input.attribution }
+					: {}),
+			})
+		},
+		async look({ client }, person, input) {
+			if (input.reset === true)
+				return setAppearance(person, {
+					name: undefined,
+					picture: undefined,
+				})
+			const name = cleanName(String(input.name ?? ""))
+			const problem = name && (await nameProblem(client, name))
+			if (problem) throw new Problem(problem)
+			let picture: string | undefined
+			if (typeof input.picture === "string") {
+				const saved = await savePicture(
+					Uint8Array.fromBase64(input.picture),
+				)
+				if ("problem" in saved) throw new Problem(saved.problem)
+				picture = saved.picture
+			}
+			await setAppearance(person, {
+				name: name || undefined,
+				...(picture ? { picture } : {}),
+			})
+		},
+		async connect({ config, client }, person, input) {
+			switch (input.id) {
+				case "codex": {
+					const { promise, resolve } = Promise.withResolvers<{
+						link: string
+						code: string
+					}>()
+					await signIn(
+						config,
+						client,
+						person,
+						null,
+						() => {},
+						resolve,
+					)
+					return promise
+				}
+				case "claude":
+					return { link: (await claudeSignIn(config, person)).link }
+				case "agy":
+					return { link: (await agySignIn(config, person)).link }
+				case "slack":
+					if (config.slackSignIn)
+						await slackAccount.connect(
+							config.slackSignIn,
+							client,
+							person,
+							null,
+						)
+					return
+				case "graph":
+				case "devops":
+					if (config.microsoft)
+						await microsoft.connect(
+							config.microsoft,
+							client,
+							person,
+							input.id,
+							null,
+						)
+					return
+			}
+			throw new Problem("No such connection.", 404)
+		},
+		/** The code Claude's or Google's page showed them. It works once, right or wrong. */
+		async paste({ config }, person, input) {
+			const code = typeof input.code === "string" ? input.code.trim() : ""
+			if (!code || /\s/.test(code)) throw new Problem("Paste the code.")
+			const claude = input.id === "claude"
+			const signingIn = await (claude ? claudeSignIn : agySignIn)(
+				config,
+				person,
+			)
+			const done =
+				(await signingIn.paste(code).catch(() => false)) &&
+				(await (claude ? claudeAccount : agyAccount)(config, person))
+			if (!done)
+				throw new Problem(
+					"That code didn’t work. Close this and start again for a new one.",
+				)
+			resumeAfterSignIn(person, claude ? "claude" : "agy")
+		},
+		async key({ config }, person, input) {
+			const value = secret(input)
+			if (input.id === "codex") {
+				await useCodexKey(config, person, value)
+				resumeAfterSignIn(person, "codex")
+			} else if (input.id === "claude") {
+				await saveKey(
+					config,
+					person,
+					CLAUDE_KEY,
+					"Your Anthropic API key, for Claude Code",
+					value,
+				)
+				await connectedClaude(person)
+				resumeAfterSignIn(person, "claude")
+			} else if (input.id === "agy") {
+				await saveKey(
+					config,
+					person,
+					AGY_KEY,
+					"Your Gemini API key, for Antigravity",
+					value,
+				)
+				await connectedAgy(person)
+				resumeAfterSignIn(person, "agy")
+			} else throw new Problem("No such connection.", 404)
+		},
+		async disconnect({ config, client }, person, input) {
+			switch (input.id) {
+				case "codex":
+					return signOut(config, person)
+				case "claude":
+					return signOutClaude(config, person)
+				case "agy":
+					return signOutAgy(config, person)
+				case "slack":
+					return void (await slackAccount.disconnect(client, person))
+				case "graph":
+					return void (await microsoft.disconnect(person))
+			}
+			throw new Problem("No such connection.", 404)
+		},
+		async "remove-tool"({ config }, person, input) {
+			await runTool(config, person, [
+				"connections",
+				"mcp",
+				"remove",
+				String(input.name ?? ""),
+			])
+		},
+	},
+})

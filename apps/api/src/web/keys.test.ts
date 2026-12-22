@@ -109,8 +109,16 @@ async function call(
 		body && { method: "POST", body: JSON.stringify(body) },
 	)
 	const answer =
-		(await keysApi(request, path, person, { config, client })) ??
-		(await skillsApi(request, path, person, { config, client }))
+		(await keysApi(request, path, person, {
+			config,
+			client,
+			isAllowed: () => true,
+		})) ??
+		(await skillsApi(request, path, person, {
+			config,
+			client,
+			isAllowed: () => true,
+		}))
 	return { status: answer!.status, body: await answer!.json() }
 }
 async function share() {
