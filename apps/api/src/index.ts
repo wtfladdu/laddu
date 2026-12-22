@@ -25,6 +25,7 @@ import { startScheduler } from "./scheduler"
 import { BunSocketModeReceiver } from "./slack/socket-mode"
 import { oauthCallback } from "./slack/user-tokens"
 import { automationsApi } from "./web/automations"
+import { findBotPicture } from "./web/bot-picture"
 import { keysApi } from "./web/keys"
 import { memoryApi } from "./web/memory"
 import { settingsApi } from "./web/settings"
@@ -69,6 +70,10 @@ const slack = {
 startBotApi(await bridgeGateway(), { config, client: app.client, slack })
 // Container names carry the person's first name, for whoever looks at `docker ps`.
 nameContainersWith(userId => userFirstName(app.client, userId))
+findBotPicture(async () => {
+	const { user } = await app.client.users.info({ user: auth.user_id! })
+	return user?.profile?.image_512 ?? user?.profile?.image_192
+})
 const { slackSignIn } = config
 servePicturesAt(config.desktopViewer.publicUrl)
 if (config.desktop || slackSignIn || picturesWork()) {
