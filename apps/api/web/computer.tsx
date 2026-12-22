@@ -114,10 +114,14 @@ export function Computer({ bot, shown }: { bot: string; shown: boolean }) {
 					title={`${title(bot)}’s computer`}
 					src="/screen/"
 					allow="clipboard-read; clipboard-write"
-					// A reload inside the frame starts over; it reports again once it's connected.
-					onLoad={() =>
-						setScreen({ connected: false, control: false })
-					}
+					// The viewer says itself when it starts over. This is for a page that isn't the viewer
+					// (an error): it can finish loading after a quick connection, so look before resetting.
+					onLoad={() => {
+						const page =
+							frame.current?.contentDocument?.documentElement
+						if (!page?.classList.contains("noVNC_connected"))
+							setScreen({ connected: false, control: false })
+					}}
 				/>
 				{screen.connected && !screen.control && (
 					<button
