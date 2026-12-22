@@ -8,10 +8,10 @@ const title = (name: string) => name.charAt(0).toUpperCase() + name.slice(1)
 const KEEP_MS = 5 * 60_000
 
 /**
- * The person's own desktop. It's framed, and its buttons are out here, so they're always in reach
- * and clicking on the screen never takes control. The frame says what's true (`screen` messages);
- * this only asks. It stays connected for a while when they look at another page, but control goes
- * back the moment they leave: another page, tab or window.
+ * The person's own desktop. Clicking on it takes control; clicking anywhere else gives it back, as
+ * does leaving: another page, tab or window. The button says which it is and does the same. The
+ * frame says what's true (`screen` messages); this only asks. It stays connected for a while when
+ * they look at another page.
  */
 export function Computer({ bot, shown }: { bot: string; shown: boolean }) {
 	const frame = useRef<HTMLIFrameElement>(null)
@@ -50,6 +50,17 @@ export function Computer({ bot, shown }: { bot: string; shown: boolean }) {
 		if (on) viewer?.focus()
 	}, [])
 
+	const button = useRef<HTMLButtonElement>(null)
+	useEffect(() => {
+		if (!screen.control) return
+		// Presses on the screen stay inside the frame; one that arrives here was outside it.
+		const outside = (event: PointerEvent) => {
+			if (!button.current?.contains(event.target as Node)) control(false)
+		}
+		addEventListener("pointerdown", outside, true)
+		return () => removeEventListener("pointerdown", outside, true)
+	}, [screen.control, control])
+
 	useEffect(() => {
 		if (!screen.control) return
 		if (!shown) return control(false)
@@ -79,14 +90,13 @@ export function Computer({ bot, shown }: { bot: string; shown: boolean }) {
 				<h1 className="text-base font-semibold">Computer</h1>
 				<span role="status">
 					{screen.control ? (
-						<Tag tone="bg-success/15 text-success">
-							You have control
-						</Tag>
+						<Tag tone="green">You have control</Tag>
 					) : (
 						screen.connected && <Tag>Watching</Tag>
 					)}
 				</span>
 				<Button
+					ref={button}
 					size="sm"
 					variant={screen.control ? "outline" : "default"}
 					className="ml-auto"
@@ -97,7 +107,7 @@ export function Computer({ bot, shown }: { bot: string; shown: boolean }) {
 					{screen.control ? "Give back" : "Take control"}
 				</Button>
 			</header>
-			<main className="min-h-0 flex-1 p-3 sm:p-4">
+			<main className="relative min-h-0 flex-1 p-3 sm:p-4">
 				<iframe
 					ref={frame}
 					className={`bg-card size-full rounded-xl border transition-shadow duration-200 ${screen.control ? "border-success shadow-[0_0_0_1px_var(--success)]" : ""}`}
@@ -109,6 +119,19 @@ export function Computer({ bot, shown }: { bot: string; shown: boolean }) {
 						setScreen({ connected: false, control: false })
 					}
 				/>
+				{screen.connected && !screen.control && (
+					<button
+						type="button"
+						tabIndex={-1}
+						aria-hidden
+						onClick={() => control(true)}
+						className="group absolute inset-3 grid cursor-pointer place-items-center rounded-xl transition-colors duration-150 hover:bg-black/25 sm:inset-4"
+					>
+						<span className="bg-popover ring-foreground/10 flex items-center gap-2 rounded-full px-3.5 py-2 font-medium opacity-0 shadow-lg ring-1 transition-opacity duration-150 group-hover:opacity-100 [&_svg]:size-4">
+							<HandIcon /> Click to take control
+						</span>
+					</button>
+				)}
 			</main>
 		</div>
 	)

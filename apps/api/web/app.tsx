@@ -18,9 +18,11 @@ import {
 } from "lucide-react"
 import {
 	type MouseEvent,
+	type ReactNode,
 	useCallback,
 	useEffect,
 	useLayoutEffect,
+	useMemo,
 	useRef,
 	useState,
 } from "react"
@@ -29,11 +31,11 @@ import { toast } from "sonner"
 import "./app.css"
 import { Automations } from "./automations"
 import { Computer } from "./computer"
-import { Groups } from "./groups"
+import { Groups, type Targets } from "./groups"
 import { Keys } from "./keys"
-import { prefetch, signIn } from "./lib"
+import { go, prefetch, signIn, useData } from "./lib"
 import { Memory } from "./memory"
-import { Empty, Initials } from "./parts"
+import { Empty, Initials, Pictures } from "./parts"
 import { Settings } from "./settings"
 import { Skills } from "./skills"
 import { Button } from "./ui/button"
@@ -44,7 +46,12 @@ import {
 	DropdownMenuTrigger,
 } from "./ui/dropdown-menu"
 import { Toaster } from "./ui/sonner"
-import { TooltipProvider } from "./ui/tooltip"
+import {
+	Tooltip,
+	TooltipContent,
+	TooltipProvider,
+	TooltipTrigger,
+} from "./ui/tooltip"
 
 type Me = {
 	bot: string
@@ -86,26 +93,30 @@ const PAGES = {
 >
 type Path = keyof typeof PAGES
 
-/** The page in the address bar; links change it without loading the app again. */
-function usePath(): [Path, (event: MouseEvent<HTMLAnchorElement>) => void] {
-	const now = () =>
-		(location.pathname in PAGES ? location.pathname : "/skills") as Path
-	const [path, setPath] = useState(now)
+/** The page in the address bar, and what's after it (/skills/<name>). */
+const here = () => {
+	const [, first = "", rest = ""] = location.pathname.split("/")
+	return {
+		path: (`/${first}` in PAGES ? `/${first}` : "/skills") as Path,
+		rest,
+	}
+}
+
+function usePath() {
+	const [at, setAt] = useState(here)
 	useEffect(() => {
-		const back = () => setPath(now())
-		addEventListener("popstate", back)
-		return () => removeEventListener("popstate", back)
+		const moved = () => setAt(here())
+		addEventListener("popstate", moved)
+		return () => removeEventListener("popstate", moved)
 	}, [])
 	const follow = (event: MouseEvent<HTMLAnchorElement>) => {
 		// New tab, new window: the browser's own business.
 		if (event.metaKey || event.ctrlKey || event.shiftKey || event.button)
 			return
 		event.preventDefault()
-		const to = event.currentTarget.pathname
-		if (to !== location.pathname) history.pushState(null, "", to)
-		setPath(now())
+		go(event.currentTarget.pathname)
 	}
-	return [path, follow]
+	return { ...at, follow }
 }
 
 type Follow = (event: MouseEvent<HTMLAnchorElement>) => void
@@ -169,25 +180,35 @@ function Person({ me }: { me: Me }) {
 		})
 	}
 	return (
-		<div className="flex h-11 items-center gap-2.5 pl-2">
-			<Initials name={me.name} picture={me.picture} />
-			<span className="min-w-0 flex-1 truncate font-medium">
+		<div className="flex items-center gap-2.5 border-t pt-2 pl-2">
+			<Initials name={me.name} picture={me.picture} large />
+			<span
+				className="min-w-0 flex-1 truncate font-medium"
+				title={me.name}
+			>
 				{me.name}
 			</span>
 			{me.canSignOut && (
 				<DropdownMenu>
-					<DropdownMenuTrigger
-						render={
-							<Button
-								variant="ghost"
-								size="icon-sm"
-								aria-label="Sign out"
-								className="text-muted-foreground"
-							/>
-						}
-					>
-						<LogOutIcon />
-					</DropdownMenuTrigger>
+					<Tooltip>
+						<TooltipTrigger
+							render={
+								<DropdownMenuTrigger
+									render={
+										<Button
+											variant="ghost"
+											size="icon-sm"
+											aria-label="Sign out"
+											className="text-muted-foreground"
+										/>
+									}
+								/>
+							}
+						>
+							<LogOutIcon />
+						</TooltipTrigger>
+						<TooltipContent>Sign out</TooltipContent>
+					</Tooltip>
 					<DropdownMenuContent
 						side="top"
 						align="end"
@@ -255,10 +276,20 @@ function Menu(props: { me: Me; path: Path; follow: Follow }) {
 	)
 }
 
+/** Everyone's pictures, for wherever a name is shown. */
+function Known({ children }: { children: ReactNode }) {
+	const { data } = useData<Targets>("/api/skills/targets")
+	const pictures = useMemo(
+		() => new Map(data?.people.map(({ name, picture }) => [name, picture])),
+		[data],
+	)
+	return <Pictures value={pictures}>{children}</Pictures>
+}
+
 function App() {
 	const [me, setMe] = useState<Me | null>(null)
 	const [failed, setFailed] = useState(false)
-	const [path, follow] = usePath()
+	const { path, rest, follow } = usePath()
 
 	const load = useCallback(async () => {
 		setFailed(false)
@@ -281,7 +312,7 @@ function App() {
 		if (!me) return
 		document.title = `${PAGES[path].label} · ${me.bot}`
 		document.getElementById("page")?.scrollTo(0, 0)
-	}, [me, path])
+	}, [me, path, rest])
 
 	if (failed)
 		return (
@@ -298,35 +329,40 @@ function App() {
 	if (!me) return null
 	return (
 		<TooltipProvider delay={400}>
-			<div className="flex h-dvh flex-col lg:grid lg:grid-cols-[240px_minmax(0,1fr)]">
-				<aside className="hidden min-h-0 flex-col border-r px-2 pb-2 lg:flex">
-					<Brand bot={me.bot} />
-					<Nav me={me} path={path} follow={follow} />
-					<div className="mt-auto">
-						<Person me={me} />
-					</div>
-				</aside>
-				<Menu me={me} path={path} follow={follow} />
-				<div
-					id="page"
-					className="min-h-0 min-w-0 flex-1 overflow-y-auto"
-				>
-					{me.computer && (
-						<Computer bot={me.bot} shown={path === "/computer"} />
-					)}
-					{
+			<Known>
+				<div className="flex h-dvh flex-col lg:grid lg:grid-cols-[240px_minmax(0,1fr)]">
+					<aside className="hidden min-h-0 flex-col border-r px-2 pb-2 lg:flex">
+						<Brand bot={me.bot} />
+						<Nav me={me} path={path} follow={follow} />
+						<div className="mt-auto">
+							<Person me={me} />
+						</div>
+					</aside>
+					<Menu me={me} path={path} follow={follow} />
+					<div
+						id="page"
+						className="min-h-0 min-w-0 flex-1 overflow-y-auto"
+					>
+						{me.computer && (
+							<Computer
+								bot={me.bot}
+								shown={path === "/computer"}
+							/>
+						)}
 						{
-							"/computer": null,
-							"/skills": <Skills bot={me.bot} />,
-							"/automations": <Automations bot={me.bot} />,
-							"/keys": <Keys />,
-							"/memory": <Memory bot={me.bot} />,
-							"/groups": <Groups />,
-							"/settings": <Settings />,
-						}[path]
-					}
+							{
+								"/computer": null,
+								"/skills": <Skills bot={me.bot} name={rest} />,
+								"/automations": <Automations bot={me.bot} />,
+								"/keys": <Keys />,
+								"/memory": <Memory bot={me.bot} />,
+								"/groups": <Groups />,
+								"/settings": <Settings />,
+							}[path]
+						}
+					</div>
 				</div>
-			</div>
+			</Known>
 			<Toaster position="bottom-right" />
 		</TooltipProvider>
 	)

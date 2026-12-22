@@ -56,7 +56,7 @@ export function Share({
 	const task = useTask()
 	const people = (data?.people ?? []).map(person => ({
 		...person,
-		icon: <Initials name={person.name} />,
+		icon: <Initials name={person.name} picture={person.picture} />,
 	}))
 	const wide = to.some(id => !people.some(person => person.id === id))
 	const draft = () =>

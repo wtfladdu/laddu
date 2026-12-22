@@ -14,6 +14,7 @@ import { paths, type BotConfig } from "../config"
 import { readJson, writeJsonPrivate } from "../files"
 import { runTool } from "../agent/tools"
 import { refreshHome } from "./home"
+import { siteHost } from "../web/icons"
 import { systemName } from "./system"
 
 type WebClient = App["client"]
@@ -24,6 +25,8 @@ type Request = Asker & {
 	id: string
 	name: string
 	note: string
+	/** The service's website, for its logo. */
+	site?: string
 	ts: string
 	/** Only visible to them (in a channel): edited through the button's response URL, not by ts. */
 	ephemeral: boolean
@@ -72,11 +75,20 @@ export async function saveKey(
 	name: string,
 	note: string,
 	value: string,
+	site = "",
 ): Promise<void> {
 	await runTool(
 		config,
 		person,
-		["connections", "key", "save", name, "--note", note],
+		[
+			"connections",
+			"key",
+			"save",
+			name,
+			"--note",
+			note,
+			...(site ? ["--site", site] : []),
+		],
 		value,
 	)
 	await keySaved(person, name)
@@ -259,7 +271,7 @@ export async function loadKeys(): Promise<void> {
 export async function requestKey(
 	client: WebClient,
 	asker: Asker,
-	input: { name?: unknown; note?: unknown },
+	input: { name?: unknown; note?: unknown; site?: unknown },
 ): Promise<string> {
 	await loadKeys()
 	prune()
@@ -278,6 +290,8 @@ export async function requestKey(
 		id: crypto.randomUUID(),
 		name,
 		note,
+		site:
+			typeof input.site === "string" ? (siteHost(input.site) ?? "") : "",
 		ts: "",
 		// A DM is already private; in a channel, only they see the request.
 		ephemeral: !asker.channel.startsWith("D"),
@@ -393,6 +407,7 @@ export function registerKeys(
 				form.name,
 				form.note,
 				form.value,
+				request.site,
 			)
 		} catch (error) {
 			console.warn("[keys] couldn't save", error)

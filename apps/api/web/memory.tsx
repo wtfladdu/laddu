@@ -17,6 +17,7 @@ import {
 	LoadFailed,
 	Modal,
 	More,
+	NoMatch,
 	Page,
 	Search,
 	SkeletonRows,
@@ -136,7 +137,10 @@ export function Memory({ bot }: { bot: string }) {
 						<Segmented
 							label="Which memories"
 							value={store}
-							onChange={setStore}
+							onChange={next => {
+								setStore(next)
+								setQuery("")
+							}}
 							stretch
 							options={[
 								{
@@ -151,7 +155,7 @@ export function Memory({ bot }: { bot: string }) {
 								},
 							]}
 						/>
-						{(entries.length > 5 || query) && (
+						{!!entries.length && (
 							<Search
 								label="Search memories"
 								value={query}
@@ -169,31 +173,35 @@ export function Memory({ bot }: { bot: string }) {
 									<p className="min-w-0 flex-1 py-1.5 break-words">
 										{entry}
 									</p>
-									<IconButton
-										label="Edit"
-										onClick={() =>
-											setOpen({ is: "edit", was: entry })
-										}
-									>
-										<PencilIcon />
-									</IconButton>
-									<IconButton
-										label="Forget"
-										className="text-destructive/80 hover:bg-destructive/15 hover:text-destructive"
-										onClick={() => forget(entry)}
-									>
-										<Trash2Icon />
-									</IconButton>
+									<div className="flex shrink-0">
+										<IconButton
+											label="Edit"
+											onClick={() =>
+												setOpen({
+													is: "edit",
+													was: entry,
+												})
+											}
+										>
+											<PencilIcon />
+										</IconButton>
+										<IconButton
+											label="Forget"
+											className="text-destructive/80 hover:bg-destructive/15 hover:text-destructive"
+											onClick={() => forget(entry)}
+										>
+											<Trash2Icon />
+										</IconButton>
+									</div>
 								</li>
 							))}
 						</ul>
 					) : entries.length ? (
-						<p
-							role="status"
-							className="text-muted-foreground py-10 text-center"
-						>
-							Nothing matches “{query}”.
-						</p>
+						<NoMatch
+							what="memories"
+							query={query}
+							clear={() => setQuery("")}
+						/>
 					) : store === "user" ? (
 						<Empty
 							icon={<UserRoundIcon />}

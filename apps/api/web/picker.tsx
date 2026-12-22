@@ -16,7 +16,7 @@ import {
 	ComboboxValue,
 } from "@ui-sdk/react/combobox"
 import { CheckIcon, XIcon } from "lucide-react"
-import { type ReactNode } from "react"
+import { type KeyboardEvent, type ReactNode, useState } from "react"
 
 export type Option = { id: string; name: string; icon: ReactNode }
 export type Options = { label: string; options: Option[] }[]
@@ -40,6 +40,35 @@ export function Choose({
 	onOpenChange: (open: boolean) => void
 }) {
 	const all = options.flatMap(group => group.options)
+	/** How many chips, from the last one back, are selected (Shift+Left, or Select all). */
+	const [picked, setPicked] = useState(0)
+	const keys = (event: KeyboardEvent<HTMLInputElement>) => {
+		// While there's text, these keys are about the text.
+		if (event.currentTarget.value || !value.length) return setPicked(0)
+		const all = (event.metaKey || event.ctrlKey) && event.key === "a"
+		if (all) setPicked(value.length)
+		else if (event.shiftKey && event.key === "ArrowLeft")
+			setPicked(Math.min(value.length, picked + 1))
+		else if (event.shiftKey && event.key === "ArrowRight")
+			setPicked(Math.max(0, picked - 1))
+		else if (
+			picked &&
+			(event.key === "Backspace" || event.key === "Delete")
+		) {
+			onChange(value.slice(0, value.length - picked))
+			setPicked(0)
+		} else {
+			if (
+				event.key !== "Shift" &&
+				event.key !== "Meta" &&
+				event.key !== "Control"
+			)
+				setPicked(0)
+			return
+		}
+		event.preventDefault()
+		event.stopPropagation()
+	}
 	const named = (id: string) => all.find(entry => entry.id === id)?.name ?? id
 	return (
 		<Combobox
@@ -57,24 +86,38 @@ export function Choose({
 				<ComboboxChips className="border-input bg-input/30 focus-within:border-ring focus-within:ring-ring/50 flex min-h-9 flex-wrap items-center gap-1.5 rounded-lg border px-1.5 py-1.5 transition-colors focus-within:ring-3">
 					<ComboboxValue>
 						{state =>
-							((state.value as string[] | null) ?? []).map(id => (
-								<ComboboxChip
-									key={id}
-									value={id}
-									className="bg-secondary flex h-6 items-center gap-1 rounded-md pr-0.5 pl-2 text-[13px]"
-								>
-									{named(id)}
-									<ComboboxChipRemove
-										aria-label={`Remove ${named(id)}`}
-										className="text-muted-foreground hover:text-foreground grid size-5 place-items-center rounded [&_svg]:size-3.5"
+							((state.value as string[] | null) ?? []).map(
+								(id, index) => (
+									<ComboboxChip
+										key={id}
+										value={id}
+										data-picked={
+											index >= value.length - picked ||
+											undefined
+										}
+										className="bg-secondary flex h-7 max-w-full items-center gap-1.5 rounded-md pr-1 pl-1 text-[13px] data-picked:bg-blue-800"
 									>
-										<XIcon aria-hidden />
-									</ComboboxChipRemove>
-								</ComboboxChip>
-							))
+										{
+											all.find(entry => entry.id === id)
+												?.icon
+										}
+										<span className="truncate">
+											{named(id)}
+										</span>
+										<ComboboxChipRemove
+											aria-label={`Remove ${named(id)}`}
+											className="text-muted-foreground hover:text-foreground grid size-5 place-items-center rounded [&_svg]:size-3.5"
+										>
+											<XIcon aria-hidden />
+										</ComboboxChipRemove>
+									</ComboboxChip>
+								),
+							)
 						}
 					</ComboboxValue>
 					<ComboboxInput
+						onKeyDownCapture={keys}
+						onBlur={() => setPicked(0)}
 						placeholder={value.length ? "" : placeholder}
 						className="placeholder:text-muted-foreground h-6 min-w-24 flex-1 bg-transparent px-1.5 text-base outline-none focus-visible:shadow-none md:text-sm"
 					/>

@@ -100,6 +100,13 @@
 }
 
 /* shadcn/ui v4 neutral, dark only. Cards are near-black, not gray. */
+/* The live editor names these itself. */
+:root {
+	--font-sans:
+		"Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+	--font-mono: "Geist Mono", ui-monospace, monospace;
+}
+
 :root {
 	color-scheme: dark;
 	--background: #0a0a0a;
@@ -237,58 +244,85 @@
 	[data-slot="slider-control"] {
 		display: flex;
 		align-items: center;
-		height: 28px;
+		height: 36px;
 		cursor: pointer;
 		touch-action: none;
 	}
 	[data-slot="slider-track"] {
 		position: relative;
 		flex: 1;
-		height: 6px;
-		margin: 0 10px;
+		height: 32px;
+		margin: 0 11px;
 	}
-	/* The rail runs under the thumb at both ends, though the thumb's middle stops short of them. */
+	/* The bar runs past the first and last stops, so the thumb stays inside it. */
 	[data-slot="slider-track"]::before {
 		content: "";
 		position: absolute;
-		inset: 0 -10px;
-		border-radius: 999px;
+		inset: 0 -11px;
+		border-radius: 9px;
 		background: var(--secondary);
 	}
 	[data-slot="slider-indicator"] {
 		height: 100%;
 		box-sizing: content-box;
-		margin-left: -10px;
-		padding-left: 10px;
-		border-radius: 999px;
-		background: var(--primary);
-		transition: width 150ms var(--ease-out);
+		margin-left: -11px;
+		padding-right: 11px;
+		padding-left: 11px;
+		border-radius: 9px;
+		background:
+			radial-gradient(
+					circle,
+					rgb(255 255 255 / 45%) 0.8px,
+					transparent 1.1px
+				)
+				0 0 / 5px 5px,
+			linear-gradient(90deg, #2b3fbf, #4c6bff);
+		transition: width 180ms var(--ease-out);
+	}
+	/* The dots thin out towards the left. */
+	[data-slot="slider-indicator"]::after {
+		content: "";
+		position: absolute;
+		inset: 0;
+		border-radius: inherit;
+		background: linear-gradient(90deg, #2b3fbf 10%, transparent 90%);
 	}
 	[data-slot="slider-thumb"] {
 		top: 50%;
-		width: 20px;
-		height: 20px;
+		width: 14px;
+		height: 24px;
 		translate: -50% -50%;
-		border-radius: 999px;
+		border-radius: 5px;
 		background: #fff;
-		box-shadow: 0 1px 4px rgb(0 0 0 / 50%);
+		box-shadow: 0 1px 4px rgb(0 0 0 / 45%);
 		transition:
-			left 150ms var(--ease-out),
+			left 180ms var(--ease-out),
 			box-shadow 150ms ease;
 	}
 	[data-slot="slider-thumb"]:has(:focus-visible) {
-		box-shadow: 0 0 0 4px rgb(115 115 115 / 60%);
+		box-shadow: 0 0 0 3px rgb(255 255 255 / 45%);
 	}
 
-	/* How long a shown key has left before it hides itself. */
-	.hides {
-		transform-origin: left;
-		animation: hides var(--for) linear forwards;
+	/* Waits that end quickly show nothing: a flash of grey is worse than a moment's pause. */
+	.late {
+		animation: late 200ms ease 300ms both;
 	}
-	@keyframes hides {
-		to {
-			transform: scaleX(0);
+	@keyframes late {
+		from {
+			opacity: 0;
 		}
+	}
+
+	[data-slot="segmented-control"].small {
+		height: 32px;
+	}
+	[data-slot="segmented-control"].small [data-slot="segmented-control-item"] {
+		height: 26px;
+	}
+	[data-slot="segmented-control-item"] svg {
+		width: 14px;
+		height: 14px;
+		margin-right: 6px;
 	}
 }
 

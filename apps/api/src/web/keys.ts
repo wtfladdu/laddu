@@ -19,6 +19,7 @@ import { KEY_NAME, saveKey } from "../slack/keys"
 import { mayUse, membership, syncPerson } from "../slack/shares"
 import { reservedKeyName } from "../agent/shared"
 import { answering, type Deps, namesOf, Problem } from "./api"
+import { serviceIcon, siteHost } from "./icons"
 import type { Person } from "./sessions"
 
 const MAX_VALUE = 16 * 1024
@@ -27,7 +28,7 @@ const MAX_NOTE = 200
 async function ownKeys({ config }: Deps, person: Person) {
 	return (
 		JSON.parse(await runTool(config, person, ["connections", "json"])) as {
-			keys: { name: string; note: string }[]
+			keys: { name: string; note: string; site?: string }[]
 		}
 	).keys
 }
@@ -43,9 +44,10 @@ async function overview(deps: Deps, person: Person) {
 	const mine = new Set(own.map(key => key.name))
 	const keys = store.items.filter(item => item.kind === "key")
 	return {
-		own: own.map(({ name, note }) => ({
+		own: own.map(({ name, note, site }) => ({
 			name,
 			note,
+			site: site ?? "",
 			shares: keys
 				.filter(
 					item =>
@@ -122,6 +124,14 @@ async function reveal(
 	}
 }
 
+function siteOf(input: Record<string, unknown>): string {
+	const typed = typeof input.site === "string" ? input.site.trim() : ""
+	const site = typed && siteHost(typed)
+	if (site === null)
+		throw new Problem("Give the website as something like linear.app.")
+	return site
+}
+
 async function save(
 	deps: Deps,
 	person: Person,
@@ -142,6 +152,7 @@ async function save(
 	if (!value) throw new Problem("Paste the key.")
 	if (new TextEncoder().encode(value).length > MAX_VALUE)
 		throw new Problem("That’s too long for a key.")
+	const site = siteOf(input)
 	const existing = (await ownKeys(deps, person)).find(
 		key => key.name === name,
 	)
@@ -153,12 +164,20 @@ async function save(
 		name,
 		(text("note") || existing?.note || "").slice(0, MAX_NOTE),
 		value,
+		site,
 	)
 }
 
 /** Answers the app's /api/keys requests; null for anything else. */
 export const keysApi = answering("keys", {
-	get: { "": overview },
+	get: {
+		"": overview,
+		icon: (_, __, query) =>
+			serviceIcon(
+				String(query.get("name") ?? ""),
+				siteHost(query.get("site") ?? ""),
+			),
+	},
 	post: {
 		reveal,
 		save,
@@ -173,6 +192,7 @@ export const keysApi = answering("keys", {
 				name,
 				note.slice(0, MAX_NOTE),
 				value,
+				siteOf(input),
 			)
 		},
 		async remove(deps, person, input) {

@@ -5,6 +5,14 @@ import { toast } from "sonner"
 export const signIn = () =>
 	location.assign(`/login?next=${encodeURIComponent(location.pathname)}`)
 
+/** Opens another address in the app, without loading it again. */
+export function go(to: string, replace = false) {
+	if (to === location.pathname) return
+	if (replace) history.replaceState(null, "", to)
+	else history.pushState(null, "", to)
+	dispatchEvent(new PopStateEvent("popstate"))
+}
+
 export const count = (n: number, one: string, many = `${one}s`) =>
 	`${n} ${n === 1 ? one : many}`
 
@@ -46,6 +54,9 @@ export function prefetch(path: string) {
 		.catch(() => {})
 		.finally(() => coming.delete(path))
 }
+
+/** Its next read starts afresh, as it was renamed or removed. */
+export const forget = (path: string) => void seen.delete(path)
 
 /** What a page or dialog shows, and a way to read it again. Old answers never replace newer ones. */
 export function useData<T>(

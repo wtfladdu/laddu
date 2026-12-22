@@ -25,6 +25,7 @@ type Person = {
 	realName: string
 	title: string
 	email: string
+	picture?: string
 }
 
 let directory: { people: Person[]; at: number; teamId: string } | null = null
@@ -56,6 +57,7 @@ export async function people(
 				realName: user.real_name ?? "",
 				title: user.profile?.title ?? "",
 				email: user.profile?.email ?? "",
+				picture: user.profile?.image_72,
 			})
 		}
 		cursor = page.response_metadata?.next_cursor || undefined

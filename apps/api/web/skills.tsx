@@ -3,6 +3,8 @@
  * their own access, so its files are shown before it's added, and changes before it's updated.
  */
 import {
+	ArrowLeftIcon,
+	CircleAlertIcon,
 	CircleArrowUpIcon,
 	CopyPlusIcon,
 	FileCode2Icon,
@@ -15,17 +17,18 @@ import {
 	UserPlusIcon,
 	UsersIcon,
 } from "lucide-react"
-import { type ReactNode, useState } from "react"
-import { ask, attempt, count, useData, useTask } from "./lib"
+import { type ReactNode, useEffect, useState } from "react"
+import { ask, attempt, count, forget, go, useData, useTask } from "./lib"
+import { MarkdownEditor } from "./markdown-editor"
 import {
 	Busy,
 	Confirm,
 	Empty,
-	FieldText,
 	Initials,
 	LoadFailed,
-	Modal,
+	Mark,
 	More,
+	NoMatch,
 	Page,
 	Panel,
 	Problem,
@@ -33,13 +36,13 @@ import {
 	Section,
 	SkeletonRows,
 	Tag,
+	toneOf,
 } from "./parts"
 import { Segmented } from "./segmented"
 import { Share } from "./share"
 import { Button } from "./ui/button"
 import { Checkbox } from "./ui/checkbox"
 import { DropdownMenuItem, DropdownMenuSeparator } from "./ui/dropdown-menu"
-import { Input } from "./ui/input"
 import { Label } from "./ui/label"
 import { Skeleton } from "./ui/skeleton"
 
@@ -69,12 +72,13 @@ type Sharing = {
 type Overview = { own: Own[]; shared: Shared[]; sharing: Sharing[] }
 type Open =
 	| { is: "look"; skill: Shared }
-	| { is: "view"; skill: Own }
-	| { is: "edit"; name: string | null }
 	| { is: "share"; name: string }
 	| { is: "remove"; name: string }
 	| { is: "drop"; skill: Shared }
 	| { is: "stop"; share: Sharing }
+
+/** Skills' names start with a letter or digit, so this can't be one. */
+const NEW = "/skills/-new"
 
 /** Skills are named like files; people read "Weekly report", not weekly-report. */
 const titled = (name: string) => {
@@ -106,11 +110,7 @@ function Files({ files }: { files: ShownFile[] }) {
 					<h3 className="[&_svg]:text-muted-foreground flex items-center gap-2 border-b px-3 py-2 text-[13px] font-medium [&_svg]:size-4">
 						{file.script ? <FileCode2Icon /> : <FileTextIcon />}
 						<span className="truncate">{file.path}</span>
-						{file.script && (
-							<Tag tone="bg-warning/15 text-warning">
-								Runs code
-							</Tag>
-						)}
+						{file.script && <Tag tone="amber">Runs code</Tag>}
 						{file.is !== "same" && <Tag>{titled(file.is)}</Tag>}
 					</h3>
 					{file.lines ? (
@@ -259,197 +259,242 @@ function Look({
 	)
 }
 
-/** One of their own, to read. */
-function View({
+type Draft = { title: string; description: string; steps: string }
+/** Unsaved changes by skill, so looking at another page doesn't lose them. */
+const drafts = new Map<string, Draft>()
+const BLANK: Draft = { title: "", description: "", steps: "" }
+
+/** A page for one skill: its name, when it's used, and its steps, all changed in place. */
+function Editor({
+	name,
 	skill,
 	sharing,
-	onClose,
-	go,
-}: {
-	skill: Own
-	sharing: Sharing[]
-	onClose: () => void
-	go: (open: Open) => void
-}) {
-	const { data, error, load } = useData<{ steps: string }>(
-		`/api/skills/own?name=${skill.name}`,
-	)
-	return (
-		<Panel
-			title={titled(skill.name)}
-			about={<span className="font-mono text-xs">{skill.name}</span>}
-			onClose={onClose}
-			footer={
-				<>
-					<Button
-						variant="destructive"
-						className="mr-auto"
-						onClick={() => go({ is: "remove", name: skill.name })}
-					>
-						<Trash2Icon /> Remove
-					</Button>
-					{!skill.linked && (
-						<>
-							<Button
-								variant="outline"
-								onClick={() =>
-									go({ is: "share", name: skill.name })
-								}
-							>
-								<UserPlusIcon /> Share
-							</Button>
-							<Button
-								onClick={() =>
-									go({ is: "edit", name: skill.name })
-								}
-							>
-								<PencilIcon /> Edit
-							</Button>
-						</>
-					)}
-				</>
-			}
-		>
-			<div className="grid min-w-0 gap-6">
-				<section>
-					<h3 className="text-muted-foreground mb-1 text-[13px] font-medium">
-						When it’s used
-					</h3>
-					<p className="text-pretty">{skill.description}</p>
-				</section>
-				{sharing.map(share => (
-					<div
-						key={share.id}
-						className="bg-card flex items-center gap-3 rounded-lg border py-2 pr-2 pl-3"
-					>
-						<UsersIcon
-							className="text-muted-foreground size-4 shrink-0"
-							aria-hidden
-						/>
-						<p className="min-w-0 flex-1 truncate">
-							Shared with {share.to}
-							<span className="text-muted-foreground">
-								{" "}
-								· {count(share.using, "person", "people")} using
-								it
-							</span>
-						</p>
-						<Button
-							variant="ghost"
-							size="sm"
-							onClick={() => go({ is: "stop", share })}
-						>
-							Stop
-						</Button>
-					</div>
-				))}
-				<section className="min-w-0">
-					<h3 className="text-muted-foreground mb-2 text-[13px] font-medium">
-						Steps
-					</h3>
-					{error ? (
-						<LoadFailed retry={load}>{error}</LoadFailed>
-					) : data ? (
-						<p className="bg-card rounded-lg border px-4 py-3 text-[13px] leading-5 break-words whitespace-pre-wrap">
-							{data.steps}
-						</p>
-					) : (
-						<Waiting />
-					)}
-				</section>
-			</div>
-		</Panel>
-	)
-}
-
-function EditForm({
-	name,
-	from,
-	onClose,
 	onDone,
+	open,
 }: {
+	/** Null for a new one. */
 	name: string | null
-	from: { text?: string; description: string; steps: string }
-} & Done) {
-	const [called, setCalled] = useState("")
-	const [description, setDescription] = useState(from.description)
-	const [steps, setSteps] = useState(from.steps)
-	return (
-		<Modal
-			wide
-			title={name ? `Edit ${titled(name)}` : "New skill"}
-			about={
-				name
-					? undefined
-					: "Steps it follows whenever the work fits, so you don’t have to explain twice."
-			}
-			action={name ? "Save" : "Create skill"}
-			ready={
-				!!(name || called.trim()) &&
-				!!description.trim() &&
-				!!steps.trim()
-			}
-			submit={async () => {
-				await ask("/api/skills/save", {
-					name: name ?? called,
-					description,
-					steps,
-					...(name ? { before: from.text } : {}),
-				})
-				await onDone()
-			}}
-			onClose={onClose}
-		>
-			{!name && (
-				<div className="grid gap-2">
-					<Label htmlFor="skill-name">Name</Label>
-					<Input
-						id="skill-name"
-						maxLength={64}
-						placeholder="Weekly sales report"
-						autoComplete="off"
-						value={called}
-						onChange={event => setCalled(event.target.value)}
-					/>
-				</div>
-			)}
-			<FieldText
-				label="When to use it"
-				rows={2}
-				maxLength={1000}
-				placeholder="When someone asks for this week’s sales numbers."
-				value={description}
-				onChange={event => setDescription(event.target.value)}
-			/>
-			<FieldText
-				label="Steps"
-				rows={12}
-				className="max-h-[45dvh] text-[13px]!"
-				placeholder={
-					"1. Open the sales sheet.\n2. Compare this week with last week.\n3. Write three lines on what changed."
-				}
-				value={steps}
-				onChange={event => setSteps(event.target.value)}
-			/>
-		</Modal>
-	)
-}
-
-function Edit({ name, ...done }: { name: string } & Done) {
+	skill?: Own
+	sharing: Sharing[]
+	onDone: () => Promise<void>
+	open: (open: Open) => void
+}) {
+	const path = `/api/skills/own?name=${name}`
 	const { data, error, load } = useData<{
 		text: string
 		description: string
 		steps: string
-	}>(`/api/skills/own?name=${name}`, { fresh: true })
-	if (data) return <EditForm name={name} from={data} {...done} />
+	}>(name ? path : "/api/skills", { fresh: !!name })
+	const id = name ?? ""
+	const [draft, setDraft] = useState<Draft | null>(
+		() => drafts.get(id) ?? (name ? null : BLANK),
+	)
+	const task = useTask()
+	const locked = !!skill?.linked
+	const saved: Draft | null = !name
+		? BLANK
+		: data && {
+				title: titled(name),
+				description: data.description,
+				steps: data.steps,
+			}
+	const now = draft ?? saved
+	const dirty =
+		!!draft &&
+		!!saved &&
+		(draft.title !== saved.title ||
+			draft.description !== saved.description ||
+			draft.steps !== saved.steps)
+	const ready = !!(
+		now?.title.trim() &&
+		now.description.trim() &&
+		now.steps.trim()
+	)
+	const change = (part: Partial<Draft>) => {
+		const next = { ...now!, ...part }
+		setDraft(next)
+		drafts.set(id, next)
+	}
+	const drop = () => {
+		drafts.delete(id)
+		setDraft(name ? null : BLANK)
+	}
+	useEffect(() => {
+		if (!dirty) return
+		const stay = (event: BeforeUnloadEvent) => event.preventDefault()
+		addEventListener("beforeunload", stay)
+		return () => removeEventListener("beforeunload", stay)
+	}, [dirty])
+	const save = () => {
+		if (!dirty || !ready) return
+		void task.run(async () => {
+			// Only a changed title renames it: "Call log" and call-log are the same name.
+			const called =
+				name && now!.title === saved!.title ? name : now!.title.trim()
+			const answer = await ask<{ name: string }>("/api/skills/save", {
+				name: called,
+				description: now!.description,
+				steps: now!.steps,
+				...(name ? { was: name, before: data!.text } : {}),
+			})
+			drafts.delete(id)
+			forget(path)
+			await onDone()
+			if (answer.name === name) {
+				await load()
+				setDraft(null)
+			} else go(`/skills/${answer.name}`, true)
+		})
+	}
 	return (
-		<Panel title={`Edit ${titled(name)}`} onClose={done.onClose}>
-			{error ? (
-				<LoadFailed retry={load}>{error}</LoadFailed>
-			) : (
-				<Waiting />
-			)}
-		</Panel>
+		<>
+			<header className="bg-background/85 sticky top-0 z-30 border-b backdrop-blur">
+				<div className="mx-auto flex h-14 max-w-4xl items-center gap-2 px-4 sm:px-6">
+					<Button
+						variant="ghost"
+						size="sm"
+						className="text-muted-foreground -ml-2"
+						onClick={() => go("/skills")}
+					>
+						<ArrowLeftIcon /> Skills
+					</Button>
+					<div className="ml-auto flex items-center gap-2">
+						{dirty && name && (
+							<>
+								<Tag tone="amber">Unsaved</Tag>
+								<Button
+									variant="ghost"
+									size="sm"
+									disabled={task.busy}
+									onClick={drop}
+								>
+									Undo
+								</Button>
+							</>
+						)}
+						{name && !locked && (
+							<Button
+								variant="outline"
+								size="sm"
+								onClick={() => open({ is: "share", name })}
+							>
+								<UserPlusIcon /> Share
+							</Button>
+						)}
+						{!locked && (
+							<Button
+								size="sm"
+								disabled={!dirty || !ready || task.busy}
+								onClick={save}
+							>
+								<Busy on={task.busy} />
+								{name ? "Save" : "Create"}
+							</Button>
+						)}
+						{name && (
+							<More label={titled(name)}>
+								{sharing.map(share => (
+									<DropdownMenuItem
+										key={share.id}
+										onClick={() =>
+											open({ is: "stop", share })
+										}
+									>
+										<UserMinusIcon />
+										<span className="truncate">
+											Stop sharing with {share.to}…
+										</span>
+									</DropdownMenuItem>
+								))}
+								<DropdownMenuItem
+									variant="destructive"
+									onClick={() => open({ is: "remove", name })}
+								>
+									<Trash2Icon /> Remove…
+								</DropdownMenuItem>
+							</More>
+						)}
+					</div>
+				</div>
+			</header>
+			<main className="mx-auto grid max-w-4xl gap-5 px-4 py-6 sm:px-6">
+				{error && name && <LoadFailed retry={load}>{error}</LoadFailed>}
+				{task.error && (
+					<div
+						role="alert"
+						className="flex items-center gap-2 rounded-lg bg-red-950 px-3 py-2 text-red-200 [&_svg]:size-4 [&_svg]:shrink-0"
+					>
+						<CircleAlertIcon aria-hidden /> {task.error}
+					</div>
+				)}
+				{!now && !error && <Waiting />}
+				{now && (
+					<>
+						<div className="grid gap-2">
+							<input
+								aria-label="Title"
+								maxLength={64}
+								readOnly={locked}
+								autoFocus={!name}
+								placeholder="Name this skill"
+								className="placeholder:text-muted-foreground/60 w-full bg-transparent text-2xl font-semibold tracking-tight outline-none focus-visible:shadow-none"
+								value={now.title}
+								onChange={event =>
+									change({ title: event.target.value })
+								}
+							/>
+							<textarea
+								aria-label="When it’s used"
+								maxLength={1000}
+								readOnly={locked}
+								rows={1}
+								placeholder="When should it be used? Such as: when someone asks for this week’s sales numbers."
+								className="text-muted-foreground placeholder:text-muted-foreground/60 focus:text-foreground field-sizing-content w-full resize-none bg-transparent leading-5 outline-none focus-visible:shadow-none"
+								value={now.description}
+								onChange={event =>
+									change({
+										description: event.target.value.replace(
+											/\n/g,
+											" ",
+										),
+									})
+								}
+							/>
+							{!!sharing.length && (
+								<p className="flex flex-wrap gap-1.5">
+									{sharing.map(share => (
+										<Tag
+											key={share.id}
+											tone="blue"
+											icon={<UsersIcon />}
+										>
+											{share.to} ·{" "}
+											{share.using
+												? `${count(share.using, "person", "people")} using it`
+												: "not added yet"}
+										</Tag>
+									))}
+								</p>
+							)}
+							{locked && (
+								<p className="text-muted-foreground text-[13px]">
+									This one comes from somewhere else, so it
+									can’t be changed here.
+								</p>
+							)}
+						</div>
+						<MarkdownEditor
+							ariaLabel="Steps"
+							placeholder="Write the steps, one after another."
+							readOnly={locked}
+							value={now.steps}
+							onChange={steps => change({ steps })}
+							onSave={save}
+						/>
+					</>
+				)}
+			</main>
+		</>
 	)
 }
 
@@ -486,28 +531,23 @@ function Stop({ share, onClose, onDone }: { share: Sharing } & Done) {
 
 /** A row that opens; its own buttons sit above that. */
 function Row({
-	icon,
+	mark,
 	name,
 	tags,
 	about,
 	onOpen,
 	children,
 }: {
-	icon: ReactNode
+	mark: ReactNode
 	name: string
 	tags?: ReactNode
-	about: ReactNode
+	about: string
 	onOpen: () => void
 	children?: ReactNode
 }) {
 	return (
-		<li className="hover:bg-foreground/[0.03] relative flex items-center gap-4 px-4 py-3 transition-colors sm:px-5">
-			<span
-				aria-hidden
-				className="bg-secondary grid size-10 shrink-0 place-items-center rounded-lg border [&_svg]:size-[18px]"
-			>
-				{icon}
-			</span>
+		<li className="hover:bg-foreground/[0.03] relative flex items-center gap-3.5 p-4 transition-colors">
+			{mark}
 			<div className="min-w-0 flex-1">
 				<div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
 					<h3 className="min-w-0 truncate font-medium">
@@ -521,7 +561,10 @@ function Row({
 					</h3>
 					{tags}
 				</div>
-				<p className="text-muted-foreground truncate text-[13px]">
+				<p
+					className="text-muted-foreground truncate text-[13px] leading-[18px]"
+					title={about}
+				>
 					{about}
 				</p>
 			</div>
@@ -534,7 +577,7 @@ function Row({
 	)
 }
 
-export function Skills({ bot }: { bot: string }) {
+export function Skills({ bot, name }: { bot: string; name: string }) {
 	const { data, error, load } = useData<Overview>("/api/skills")
 	const [open, setOpen] = useState<Open | null>(null)
 	const [which, setWhich] = useState<"own" | "others">("own")
@@ -555,12 +598,81 @@ export function Skills({ bot }: { bot: string }) {
 	const list = (tab === "own" ? own : others).filter(fits)
 	const total = tab === "own" ? own.length : others.length
 	const add = (
-		<Button size="sm" onClick={() => setOpen({ is: "edit", name: null })}>
+		<Button size="sm" onClick={() => go(NEW)}>
 			<PlusIcon /> New skill
 		</Button>
 	)
 	const from = (skill: Shared) =>
 		`${skill.from}${skill.where ? ` in ${skill.where}` : ""}`
+	const dialogs = (
+		<>
+			{open?.is === "look" && (
+				<Look
+					skill={open.skill}
+					onDrop={() => setOpen({ is: "drop", skill: open.skill })}
+					{...done}
+				/>
+			)}
+			{open?.is === "share" && (
+				<Share
+					kind="skill"
+					name={open.name}
+					title={titled(open.name)}
+					about="They see its files first, and choose whether to add it."
+					{...done}
+				/>
+			)}
+			{open?.is === "remove" && (
+				<Confirm
+					title={`Remove ${titled(open.name)}?`}
+					action="Remove"
+					onClose={done.onClose}
+					run={async () => {
+						await ask("/api/skills/remove", { name: open.name })
+						drafts.delete(open.name)
+						forget(`/api/skills/own?name=${open.name}`)
+						await load()
+						if (name === open.name) go("/skills", true)
+					}}
+				>
+					The skill and its files are deleted. This can’t be undone.
+					Copies you’ve shared stay shared.
+				</Confirm>
+			)}
+			{open?.is === "drop" && (
+				<Confirm
+					title={`Remove ${titled(open.skill.name)}?`}
+					action="Remove"
+					onClose={done.onClose}
+					run={async () => {
+						await ask("/api/skills/drop", { id: open.skill.id })
+						await load()
+					}}
+				>
+					{open.skill.stopped
+						? `${open.skill.from} no longer shares it, so you can’t add it again. Make your own copy first if you might need it.`
+						: `You can add it again while ${open.skill.from} shares it.`}
+				</Confirm>
+			)}
+			{open?.is === "stop" && <Stop share={open.share} {...done} />}
+		</>
+	)
+	if (name)
+		return (
+			<>
+				<Editor
+					key={name}
+					name={name === NEW.split("/")[2] ? null : name}
+					skill={own.find(skill => skill.name === name)}
+					sharing={
+						data?.sharing.filter(share => share.name === name) ?? []
+					}
+					onDone={load}
+					open={setOpen}
+				/>
+				{dialogs}
+			</>
+		)
 	return (
 		<Page title="Skills" action={add}>
 			{error && <LoadFailed retry={load}>{error}</LoadFailed>}
@@ -570,13 +682,11 @@ export function Skills({ bot }: { bot: string }) {
 					{offers.map(skill => (
 						<Row
 							key={skill.id}
-							icon={<Initials name={skill.from} />}
+							mark={<Initials name={skill.from} large />}
 							name={skill.name}
 							tags={
 								!!skill.scripts && (
-									<Tag tone="bg-warning/15 text-warning">
-										Runs code
-									</Tag>
+									<Tag tone="amber">Runs code</Tag>
 								)
 							}
 							about={`${from(skill)} · ${skill.note || skill.description}`}
@@ -665,7 +775,17 @@ export function Skills({ bot }: { bot: string }) {
 										return (
 											<Row
 												key={skill.name}
-												icon={<SparklesIcon />}
+												mark={
+													<Mark
+														tone={toneOf(
+															skill.name,
+														)}
+													>
+														{titled(
+															skill.name,
+														).charAt(0)}
+													</Mark>
+												}
 												name={skill.name}
 												tags={
 													!!sharing.length && (
@@ -683,10 +803,7 @@ export function Skills({ bot }: { bot: string }) {
 												}
 												about={skill.description}
 												onOpen={() =>
-													setOpen({
-														is: "view",
-														skill,
-													})
+													go(`/skills/${skill.name}`)
 												}
 											>
 												<More
@@ -696,10 +813,9 @@ export function Skills({ bot }: { bot: string }) {
 														<>
 															<DropdownMenuItem
 																onClick={() =>
-																	setOpen({
-																		is: "edit",
-																		name: skill.name,
-																	})
+																	go(
+																		`/skills/${skill.name}`,
+																	)
 																}
 															>
 																<PencilIcon />{" "}
@@ -758,9 +874,10 @@ export function Skills({ bot }: { bot: string }) {
 										return (
 											<Row
 												key={skill.id}
-												icon={
+												mark={
 													<Initials
 														name={skill.from}
+														large
 													/>
 												}
 												name={skill.name}
@@ -828,86 +945,20 @@ export function Skills({ bot }: { bot: string }) {
 										)
 									})}
 						</ul>
+					) : query ? (
+						<NoMatch
+							what="skills"
+							query={query}
+							clear={() => setQuery("")}
+						/>
 					) : (
-						<p
-							role="status"
-							className="text-muted-foreground py-10 text-center"
-						>
-							{query
-								? `No skills match “${query}”.`
-								: "None of your own yet. Write one with New skill."}
+						<p className="text-muted-foreground py-10 text-center">
+							None of your own yet.
 						</p>
 					)}
 				</div>
 			)}
-			{open?.is === "look" && (
-				<Look
-					skill={open.skill}
-					onDrop={() => setOpen({ is: "drop", skill: open.skill })}
-					{...done}
-				/>
-			)}
-			{open?.is === "view" && (
-				<View
-					skill={open.skill}
-					sharing={
-						data?.sharing.filter(
-							share => share.name === open.skill.name,
-						) ?? []
-					}
-					onClose={done.onClose}
-					go={setOpen}
-				/>
-			)}
-			{open?.is === "edit" &&
-				(open.name ? (
-					<Edit name={open.name} {...done} />
-				) : (
-					<EditForm
-						name={null}
-						from={{ description: "", steps: "" }}
-						{...done}
-					/>
-				))}
-			{open?.is === "share" && (
-				<Share
-					kind="skill"
-					name={open.name}
-					title={titled(open.name)}
-					about="They see its files first, and choose whether to add it."
-					{...done}
-				/>
-			)}
-			{open?.is === "remove" && (
-				<Confirm
-					title={`Remove ${titled(open.name)}?`}
-					action="Remove"
-					onClose={done.onClose}
-					run={async () => {
-						await ask("/api/skills/remove", { name: open.name })
-						await load()
-					}}
-				>
-					The skill and its files are deleted. This can’t be undone.
-					Copies you’ve shared stay shared.
-				</Confirm>
-			)}
-			{open?.is === "drop" && (
-				<Confirm
-					title={`Remove ${titled(open.skill.name)}?`}
-					action="Remove"
-					onClose={done.onClose}
-					run={async () => {
-						await ask("/api/skills/drop", { id: open.skill.id })
-						await load()
-					}}
-				>
-					{open.skill.stopped
-						? `${open.skill.from} no longer shares it, so you can’t add it again. Make your own copy first if you might need it.`
-						: `You can add it again while ${open.skill.from} shares it.`}
-				</Confirm>
-			)}
-			{open?.is === "stop" && <Stop share={open.share} {...done} />}
+			{dialogs}
 		</Page>
 	)
 }

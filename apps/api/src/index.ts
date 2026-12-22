@@ -96,7 +96,7 @@ if (config.desktop || slackSignIn || picturesWork()) {
 				const { user } = await app.client.users.info({ user: userId })
 				return {
 					active: !!user && !user.deleted,
-					name: user?.profile?.first_name || user?.real_name || "",
+					name: user?.real_name || user?.profile?.first_name || "",
 					picture: user?.profile?.image_72,
 				}
 			} catch (error) {

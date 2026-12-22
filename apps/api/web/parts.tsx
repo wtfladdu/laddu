@@ -9,7 +9,15 @@ import {
 	SearchIcon,
 	XIcon,
 } from "lucide-react"
-import { type ReactNode, useEffect, useId, useRef, useState } from "react"
+import {
+	type ReactNode,
+	useEffect,
+	useId,
+	useRef,
+	useState,
+	createContext,
+	use,
+} from "react"
 import { toast } from "sonner"
 import {
 	AlertDialog,
@@ -98,7 +106,7 @@ export function Section({
 
 /** The page's shape while it's first read; later visits show what was there and refresh quietly. */
 export const SkeletonRows = ({ rows = 3 }: { rows?: number }) => (
-	<div role="status" aria-label="Loading">
+	<div role="status" aria-label="Loading" className="late">
 		<Skeleton className="mb-3 h-5 w-20" />
 		<div className="bg-card divide-y rounded-xl border">
 			{Array.from({ length: rows }, (_, index) => (
@@ -478,21 +486,74 @@ export function More({
 	)
 }
 
+const TONES = {
+	plain: "bg-secondary text-secondary-foreground",
+	green: "bg-green-950 text-green-300",
+	amber: "bg-amber-950 text-amber-300",
+	red: "bg-red-950 text-red-300",
+	blue: "bg-blue-950 text-blue-300",
+	purple: "bg-purple-950 text-purple-300",
+}
+export type Tone = keyof typeof TONES
+
 export const Tag = ({
 	icon,
-	tone = "bg-secondary text-muted-foreground",
+	tone = "plain",
 	children,
 }: {
 	icon?: ReactNode
-	tone?: string
+	tone?: Tone
 	children: ReactNode
 }) => (
 	<span
-		className={`inline-flex h-5 max-w-full items-center gap-1 rounded-full px-2 text-xs [&_svg]:size-3 [&_svg]:shrink-0 ${tone}`}
+		className={`inline-flex h-5 max-w-full items-center gap-1 rounded-full px-2 text-xs font-medium whitespace-nowrap [&_svg]:size-3 [&_svg]:shrink-0 ${TONES[tone]}`}
 	>
 		{icon}
 		<span className="truncate">{children}</span>
 	</span>
+)
+
+/** A small coloured square that says what kind of thing a row is. */
+export const Mark = ({
+	tone,
+	children,
+}: {
+	tone: Tone
+	children: ReactNode
+}) => (
+	<span
+		aria-hidden
+		className={`grid size-9 shrink-0 place-items-center rounded-lg text-sm font-semibold [&_svg]:size-[18px] ${TONES[tone]}`}
+	>
+		{children}
+	</span>
+)
+
+/** Always the same colour for the same name. */
+export const toneOf = (name: string): Tone => {
+	const tones = ["blue", "purple", "green", "amber", "red"] as const
+	let sum = 0
+	for (const letter of name) sum = (sum * 31 + letter.charCodeAt(0)) >>> 0
+	return tones[sum % tones.length]!
+}
+
+export const NoMatch = ({
+	what,
+	query,
+	clear,
+}: {
+	what: string
+	query: string
+	clear: () => void
+}) => (
+	<div className="grid justify-items-center gap-3 rounded-xl border border-dashed px-6 py-12">
+		<p role="status" className="max-w-full text-center break-words">
+			No {what} match “{query}”
+		</p>
+		<Button variant="outline" size="sm" onClick={clear}>
+			Clear search
+		</Button>
+	</div>
 )
 
 export function Search({
@@ -603,8 +664,11 @@ export function Confirm({
 	)
 }
 
-/** Someone, as their picture or initials. */
-export const Initials = ({
+/** People's pictures by name, once they're known (app.tsx). */
+export const Pictures = createContext<Map<string, string | null>>(new Map())
+
+/** Someone, as their picture from Slack, or their initials. */
+export function Initials({
 	name,
 	picture,
 	large,
@@ -612,17 +676,24 @@ export const Initials = ({
 	name: string
 	picture?: string | null
 	large?: boolean
-}) =>
-	picture ? (
-		<img
-			src={picture}
-			alt=""
-			className="size-7 shrink-0 rounded-full object-cover"
-		/>
-	) : (
+}) {
+	const known = use(Pictures).get(name)
+	const [failed, setFailed] = useState(false)
+	const src = picture ?? known
+	const size = large ? "size-8 text-xs" : "size-6 text-[11px]"
+	if (src && !failed)
+		return (
+			<img
+				src={src}
+				alt=""
+				onError={() => setFailed(true)}
+				className={`shrink-0 rounded-md object-cover ${size}`}
+			/>
+		)
+	return (
 		<span
 			aria-hidden
-			className={`bg-secondary text-muted-foreground grid shrink-0 place-items-center rounded-full font-medium ${large ? "size-8 text-xs" : "size-6 text-[11px]"}`}
+			className={`bg-secondary text-muted-foreground grid shrink-0 place-items-center rounded-md font-medium ${size}`}
 		>
 			{name
 				.split(/\s+/)
@@ -631,3 +702,4 @@ export const Initials = ({
 				.join("")}
 		</span>
 	)
+}

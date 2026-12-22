@@ -7,13 +7,14 @@ import {
 	SliderTrack,
 } from "@ui-sdk/react/slider"
 import {
-	CheckIcon,
+	CircleAlertIcon,
 	ExternalLinkIcon,
 	ImageUpIcon,
 	KeyRoundIcon,
 	MailIcon,
 	MonitorIcon,
 	PlugIcon,
+	PlusIcon,
 	RotateCcwIcon,
 	Trash2Icon,
 	UnplugIcon,
@@ -37,11 +38,14 @@ import {
 	Busy,
 	Confirm,
 	CopyButton,
+	Empty,
 	LoadFailed,
+	Mark,
 	Modal,
 	More,
 	Page,
 	Problem,
+	Tag,
 } from "./parts"
 import { Button } from "./ui/button"
 import {
@@ -109,14 +113,31 @@ const LOGOS: Record<string, string> = {
 	graph: microsoft,
 	devops: microsoft,
 }
-const Logo = ({ id, small }: { id: string; small?: boolean }) =>
-	LOGOS[id] ? (
-		<img
-			src={LOGOS[id]}
-			alt=""
-			className={`shrink-0 rounded-[4px] object-contain ${small ? "size-4" : "size-5"} ${id === "codex" ? "scale-140" : ""}`}
-		/>
-	) : null
+/** OpenAI's and OpenCode's have a wide margin inside the picture. */
+const TIGHT = new Set(["codex"])
+function Logo({
+	id,
+	small,
+	big,
+}: {
+	id: string
+	small?: boolean
+	big?: boolean
+}) {
+	if (!LOGOS[id]) return null
+	return (
+		<span
+			aria-hidden
+			className={`grid shrink-0 place-items-center overflow-hidden ${small ? "size-4" : big ? "size-9 p-0.5" : "size-7"}`}
+		>
+			<img
+				src={LOGOS[id]}
+				alt=""
+				className={`size-full rounded-[4px] object-contain ${TIGHT.has(id) ? "scale-135" : ""}`}
+			/>
+		</span>
+	)
+}
 
 function Group({
 	title,
@@ -161,15 +182,8 @@ function Setting({
 	children: ReactNode
 }) {
 	return (
-		<div className="flex min-h-14 flex-wrap items-center gap-x-4 gap-y-3 px-4 py-3.5 sm:px-5">
-			{icon && (
-				<span
-					aria-hidden
-					className="bg-secondary grid size-10 shrink-0 place-items-center rounded-lg border [&_svg]:size-[18px]"
-				>
-					{icon}
-				</span>
-			)}
+		<div className="flex min-h-14 flex-wrap items-center gap-x-4 gap-y-3 p-4">
+			{icon}
 			<div className="grid min-w-0 flex-1 basis-40">
 				{htmlFor ? (
 					<Label htmlFor={htmlFor} className="leading-5">
@@ -215,10 +229,13 @@ function Reasoning({
 			?.setAttribute("aria-valuetext", options[at]?.name ?? "")
 	})
 	return (
-		<div ref={field} className="px-4 py-3.5 sm:px-5">
-			<div className="flex items-baseline justify-between gap-3">
-				<span className="font-medium">Reasoning</span>
-				<span className="text-muted-foreground">
+		<div
+			ref={field}
+			className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 p-4"
+		>
+			<div className="grid">
+				<span className="leading-5 font-medium">Reasoning</span>
+				<span className="text-muted-foreground text-[13px] leading-[18px]">
 					{options[at]?.name}
 				</span>
 			</div>
@@ -237,7 +254,7 @@ function Reasoning({
 							onChange(options[index]!.id)
 					}, 400)
 				}}
-				className="mt-2"
+				className="w-full sm:w-[55%]"
 			>
 				<SliderControl>
 					<SliderTrack>
@@ -246,7 +263,7 @@ function Reasoning({
 							<span
 								key={option.id}
 								aria-hidden
-								className={`absolute top-1/2 size-1 -translate-1/2 rounded-full ${index <= at ? "bg-background/50" : "bg-foreground/30"}`}
+								className={`absolute top-1/2 size-1 -translate-1/2 rounded-full ${index <= at ? "bg-white/0" : "bg-foreground/25"}`}
 								style={{
 									left: `${(index / (options.length - 1)) * 100}%`,
 								}}
@@ -256,15 +273,17 @@ function Reasoning({
 					</SliderTrack>
 				</SliderControl>
 			</Slider>
-			<div className="text-muted-foreground mt-0.5 flex justify-between text-[13px]">
-				<span>Faster</span>
-				<span>Thinks longer</span>
-			</div>
 		</div>
 	)
 }
 
-function AgentSettings({ connected }: { connected?: Connection[] }) {
+function AgentSettings({
+	connected,
+	connect,
+}: {
+	connected?: Connection[]
+	connect: (one: Connection) => void
+}) {
 	const { data, error, load, show } = useData<Agent>("/api/settings/agent")
 	const [picking, setPicking] = useState<string | null>(null)
 	const fast = useId()
@@ -292,10 +311,9 @@ function AgentSettings({ connected }: { connected?: Connection[] }) {
 		)
 		await load()
 	}
-	const state = (id: string) => {
-		const one = connected?.find(entry => entry.id === id)
-		return one ? (one.connected ? "Connected" : "Not connected") : null
-	}
+	const missing = connected?.find(
+		entry => entry.id === (picking ?? data?.agent) && !entry.connected,
+	)
 	const current = picking ?? data?.agent
 	return (
 		<Group
@@ -327,14 +345,14 @@ function AgentSettings({ connected }: { connected?: Connection[] }) {
 					<div
 						role="radiogroup"
 						aria-label="AI"
-						className="grid grid-cols-2 gap-3 lg:grid-cols-4"
+						className="grid grid-cols-[repeat(auto-fill,minmax(190px,1fr))] gap-2.5"
 					>
 						{data.agents.map(one => {
 							const on = one.id === current
 							return (
 								<label
 									key={one.id}
-									className={`bg-card hover:border-input relative grid cursor-pointer gap-3 rounded-xl border p-3.5 transition-colors has-focus-visible:shadow-[0_0_0_3px_rgb(115_115_115/50%)] ${on ? "border-primary/70! bg-secondary/40" : ""}`}
+									className={`flex min-w-0 cursor-pointer items-center gap-3 rounded-xl border p-3 transition-colors has-focus-visible:shadow-[0_0_0_3px_rgb(115_115_115/50%)] ${on ? "border-primary bg-secondary/40" : "bg-card hover:border-input"}`}
 								>
 									<input
 										type="radio"
@@ -344,33 +362,34 @@ function AgentSettings({ connected }: { connected?: Connection[] }) {
 										onChange={() => void pick(one.id)}
 										className="sr-only"
 									/>
-									<span className="flex h-5 items-center justify-between">
-										<Logo id={one.id} />
-										{picking === one.id ? (
-											<Busy on />
-										) : (
-											on && (
-												<span className="bg-primary text-primary-foreground grid size-4 place-items-center rounded-full">
-													<CheckIcon
-														className="size-3"
-														aria-hidden
-													/>
-												</span>
-											)
-										)}
-									</span>
-									<span className="grid min-w-0">
-										<span className="truncate font-medium">
+									<Logo id={one.id} />
+									<span className="grid min-w-0 flex-1">
+										<span className="truncate leading-5 font-medium">
 											{one.name}
 										</span>
-										<span className="text-muted-foreground truncate text-[13px]">
-											{state(one.id) ?? one.plan}
+										<span className="text-muted-foreground truncate text-[13px] leading-[18px]">
+											{one.plan}
 										</span>
 									</span>
+									<Busy on={picking === one.id} />
 								</label>
 							)
 						})}
 					</div>
+					{missing && !picking && (
+						<div className="bg-card flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border py-3 pr-4 pl-4">
+							<CircleAlertIcon
+								className="size-4 shrink-0 text-amber-300"
+								aria-hidden
+							/>
+							<p className="min-w-0 flex-1 basis-52">
+								Connect {missing.name} so it can work for you.
+							</p>
+							<Button size="sm" onClick={() => connect(missing)}>
+								<PlugIcon /> Connect
+							</Button>
+						</div>
+					)}
 					<div
 						className={`transition-opacity duration-150 ${picking ? "pointer-events-none opacity-50" : ""}`}
 					>
@@ -525,11 +544,30 @@ function LookEdit({
 			onClose={onClose}
 		>
 			<div className="flex items-center gap-4">
-				<img
-					src={preview ?? look.picture ?? "/_laddu/bot-picture"}
-					alt=""
-					className="size-16 shrink-0 rounded-xl border object-cover"
-				/>
+				<button
+					type="button"
+					aria-label="Choose a picture"
+					disabled={!look.canUpload}
+					onClick={() => picker.current?.click()}
+					className="group relative size-16 shrink-0 cursor-pointer overflow-hidden rounded-xl border disabled:cursor-default"
+				>
+					<img
+						src={preview ?? look.picture ?? "/_laddu/bot-picture"}
+						alt=""
+						className="size-full object-cover"
+					/>
+					{look.canUpload && (
+						<span className="absolute inset-0 grid place-items-center bg-black/55 opacity-0 transition-opacity group-hover:opacity-100 [&_svg]:size-5">
+							<ImageUpIcon />
+						</span>
+					)}
+				</button>
+				{!look.canUpload && (
+					<p className="text-muted-foreground text-[13px]">
+						The picture can’t be changed here: this bot has no
+						public address for Slack to load it from.
+					</p>
+				)}
 				{look.canUpload && (
 					<>
 						<input
@@ -576,12 +614,22 @@ function LookSettings() {
 			{error && <LoadFailed retry={load}>{error}</LoadFailed>}
 			{!data && !error && <Skeleton className="h-[74px] rounded-xl" />}
 			{data && (
-				<div className="bg-card flex flex-wrap items-center gap-4 rounded-xl border px-4 py-3.5 sm:px-5">
-					<img
-						src={data.picture ?? "/_laddu/bot-picture"}
-						alt=""
-						className="size-10 shrink-0 rounded-lg object-cover"
-					/>
+				<div className="bg-card flex flex-wrap items-center gap-4 rounded-xl border p-4">
+					<button
+						type="button"
+						aria-label="Change its picture"
+						onClick={() => setEditing(true)}
+						className="group relative size-10 shrink-0 cursor-pointer overflow-hidden rounded-lg"
+					>
+						<img
+							src={data.picture ?? "/_laddu/bot-picture"}
+							alt=""
+							className="size-full object-cover"
+						/>
+						<span className="absolute inset-0 grid place-items-center bg-black/55 opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 [&_svg]:size-4">
+							<ImageUpIcon />
+						</span>
+					</button>
 					<div className="min-w-0 flex-1 basis-40">
 						<p className="truncate font-medium">
 							{data.name || data.bot}
@@ -653,7 +701,8 @@ function Connect({
 	connected,
 	onClose,
 	onDone,
-}: Done & { connected: boolean }) {
+	useKey,
+}: Done & { connected: boolean; useKey: () => void }) {
 	const [open, setOpen] = useState(true)
 	const [code, setCode] = useState("")
 	const [started, setStarted] = useState<{
@@ -794,6 +843,15 @@ function Connect({
 				)}
 				<Problem>{paste.error}</Problem>
 				<DialogFooter>
+					{one.key && (
+						<Button
+							variant="ghost"
+							className="text-muted-foreground sm:mr-auto"
+							onClick={useKey}
+						>
+							<KeyRoundIcon /> Use an API key
+						</Button>
+					)}
 					<DialogClose render={<Button variant="outline" />}>
 						{one.how === "dm" ? "Done" : "Cancel"}
 					</DialogClose>
@@ -841,107 +899,185 @@ function UseKey({ one, onClose, onDone }: Done) {
 	)
 }
 
+type Doing =
+	{ is: "add" } | { is: "connect" | "key" | "disconnect"; one: Connection }
+
+/** Everything that isn't connected yet; choosing one starts its sign-in. */
+function AddAccount({
+	options,
+	onPick,
+	onClose,
+}: {
+	options: Connection[]
+	onPick: (one: Connection) => void
+	onClose: () => void
+}) {
+	const [open, setOpen] = useState(true)
+	const [query, setQuery] = useState("")
+	const picked = useRef<Connection | null>(null)
+	const shown = options.filter(one =>
+		`${one.name} ${one.about}`.toLowerCase().includes(query.toLowerCase()),
+	)
+	return (
+		<Dialog
+			open={open}
+			onOpenChange={setOpen}
+			onOpenChangeComplete={next => {
+				if (next) return
+				if (picked.current) onPick(picked.current)
+				else onClose()
+			}}
+		>
+			<DialogContent className="sm:max-w-lg">
+				<DialogHeader>
+					<DialogTitle>Add an account</DialogTitle>
+					<DialogDescription>
+						You sign in on its own page. Only you can use it.
+					</DialogDescription>
+				</DialogHeader>
+				{options.length > 8 && (
+					<Input
+						aria-label="Search accounts"
+						placeholder="Search"
+						value={query}
+						onChange={event => setQuery(event.target.value)}
+					/>
+				)}
+				<div className="grid max-h-[50dvh] gap-2 overflow-y-auto sm:grid-cols-2">
+					{shown.map(one => (
+						<button
+							key={one.id}
+							type="button"
+							onClick={() => {
+								picked.current = one
+								setOpen(false)
+							}}
+							className="bg-card hover:border-input hover:bg-secondary/40 flex min-w-0 cursor-pointer items-center gap-3 rounded-lg border p-3 text-left transition-colors"
+						>
+							<Logo id={one.id} />
+							<span className="grid min-w-0">
+								<span className="truncate leading-5 font-medium">
+									{one.name}
+								</span>
+								<span className="text-muted-foreground line-clamp-2 text-[13px] leading-[18px]">
+									{one.about}
+								</span>
+							</span>
+						</button>
+					))}
+				</div>
+			</DialogContent>
+		</Dialog>
+	)
+}
+
 function Connections({
 	data,
 	error,
 	load,
+	doing,
+	setDoing,
 }: {
 	data: { connections: Connection[] } | null
 	error: string
 	load: () => Promise<void>
+	doing: Doing | null
+	setDoing: (doing: Doing | null) => void
 }) {
-	const [open, setOpen] = useState<{
-		is: "connect" | "key" | "disconnect"
-		one: Connection
-	} | null>(null)
-	const close = useCallback(() => setOpen(null), [])
+	const close = useCallback(() => setDoing(null), [setDoing])
 	const done = { onClose: close, onDone: load }
+	const connected = data?.connections.filter(one => one.connected) ?? []
+	const others = data?.connections.filter(one => !one.connected) ?? []
 	return (
-		<Group title="Accounts">
+		<Group
+			title="Accounts"
+			action={
+				!!others.length &&
+				!!connected.length && (
+					<Button
+						variant="outline"
+						size="sm"
+						onClick={() => setDoing({ is: "add" })}
+					>
+						<PlusIcon /> Add account
+					</Button>
+				)
+			}
+		>
 			{error && <LoadFailed retry={load}>{error}</LoadFailed>}
-			{!data && !error && <Skeleton className="h-52 rounded-xl" />}
-			{data && (
+			{!data && !error && (
+				<Skeleton className="late h-[70px] rounded-xl" />
+			)}
+			{data && !connected.length && (
+				<Empty
+					icon={<PlugIcon />}
+					title="No accounts connected"
+					action={
+						<Button
+							size="sm"
+							onClick={() => setDoing({ is: "add" })}
+						>
+							<PlusIcon /> Add account
+						</Button>
+					}
+				>
+					Connect the AI plan you already pay for, and the services it
+					should use for you.
+				</Empty>
+			)}
+			{!!connected.length && (
 				<Rows>
-					{data.connections.map(one => (
+					{connected.map(one => (
 						<Setting
 							key={one.id}
 							title={one.name}
-							icon={<Logo id={one.id} />}
-							about={
-								one.connected ? (
-									<>
-										<span
-											aria-hidden
-											className="bg-success mr-1.5 inline-block size-1.5 rounded-full align-middle"
-										/>
-										{one.connected}
-									</>
-								) : (
-									one.about
-								)
-							}
+							icon={<Logo id={one.id} big />}
+							about={one.connected}
 						>
-							<div className="flex items-center gap-1">
-								{!one.connected && (
-									<Button
-										variant="outline"
-										size="sm"
+							<div className="flex items-center gap-2">
+								<Tag tone="green">Connected</Tag>
+								<More label={one.name}>
+									<DropdownMenuItem
+										variant="destructive"
 										onClick={() =>
-											setOpen({ is: "connect", one })
+											setDoing({ is: "disconnect", one })
 										}
 									>
-										<PlugIcon /> Connect
-									</Button>
-								)}
-								{(one.connected || one.key) && (
-									<More label={one.name}>
-										{one.connected ? (
-											<DropdownMenuItem
-												variant="destructive"
-												onClick={() =>
-													setOpen({
-														is: "disconnect",
-														one,
-													})
-												}
-											>
-												<UnplugIcon /> Disconnect…
-											</DropdownMenuItem>
-										) : (
-											<DropdownMenuItem
-												onClick={() =>
-													setOpen({ is: "key", one })
-												}
-											>
-												<KeyRoundIcon /> Use an API key…
-											</DropdownMenuItem>
-										)}
-									</More>
-								)}
+										<UnplugIcon /> Disconnect…
+									</DropdownMenuItem>
+								</More>
 							</div>
 						</Setting>
 					))}
 				</Rows>
 			)}
-			{open?.is === "connect" && (
+			{doing?.is === "add" && (
+				<AddAccount
+					options={others}
+					onPick={one => setDoing({ is: "connect", one })}
+					onClose={close}
+				/>
+			)}
+			{doing?.is === "connect" && (
 				<Connect
-					one={open.one}
+					one={doing.one}
 					connected={
-						!!data?.connections.find(one => one.id === open.one.id)
+						!!data?.connections.find(one => one.id === doing.one.id)
 							?.connected
 					}
+					useKey={() => setDoing({ is: "key", one: doing.one })}
 					{...done}
 				/>
 			)}
-			{open?.is === "key" && <UseKey one={open.one} {...done} />}
-			{open?.is === "disconnect" && (
+			{doing?.is === "key" && <UseKey one={doing.one} {...done} />}
+			{doing?.is === "disconnect" && (
 				<Confirm
-					title={`Disconnect ${open.one.name}?`}
+					title={`Disconnect ${doing.one.name}?`}
 					action="Disconnect"
 					onClose={close}
 					run={async () => {
 						await ask("/api/settings/disconnect", {
-							id: open.one.id,
+							id: doing.one.id,
 						})
 						await load()
 					}}
@@ -966,7 +1102,11 @@ function ToolList() {
 						<Setting
 							key={server.name}
 							title={server.name}
-							icon={<PlugIcon />}
+							icon={
+								<Mark tone="plain">
+									<PlugIcon />
+								</Mark>
+							}
 							about={server.note || server.target}
 						>
 							<More label={server.name}>
@@ -983,7 +1123,11 @@ function ToolList() {
 						<Setting
 							key={account.name}
 							title={account.name}
-							icon={<MonitorIcon />}
+							icon={
+								<Mark tone="plain">
+									<MonitorIcon />
+								</Mark>
+							}
 							about={account.detail}
 						>
 							<span className="text-muted-foreground text-[13px]">
@@ -1017,10 +1161,14 @@ export function Settings() {
 	const accounts = useData<{ connections: Connection[] }>(
 		"/api/settings/connections",
 	)
+	const [doing, setDoing] = useState<Doing | null>(null)
 	return (
 		<Page title="Settings">
-			<AgentSettings connected={accounts.data?.connections} />
-			<Connections {...accounts} />
+			<AgentSettings
+				connected={accounts.data?.connections}
+				connect={one => setDoing({ is: "connect", one })}
+			/>
+			<Connections {...accounts} doing={doing} setDoing={setDoing} />
 			<LookSettings />
 			<ToolList />
 		</Page>

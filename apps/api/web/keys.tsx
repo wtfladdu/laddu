@@ -23,6 +23,7 @@ import {
 	IconButton,
 	LoadFailed,
 	More,
+	NoMatch,
 	Page,
 	Problem,
 	Search,
@@ -31,7 +32,7 @@ import {
 	Swap,
 	Tag,
 } from "./parts"
-import { service, ServiceTile } from "./services"
+import { service, ServiceLogo } from "./services"
 import { Share } from "./share"
 import { Button } from "./ui/button"
 import {
@@ -47,7 +48,12 @@ import { DropdownMenuItem, DropdownMenuSeparator } from "./ui/dropdown-menu"
 import { Input } from "./ui/input"
 import { Label } from "./ui/label"
 
-type Own = { name: string; note: string; shares: { id: string; to: string }[] }
+type Own = {
+	site: string
+	name: string
+	note: string
+	shares: { id: string; to: string }[]
+}
 type Shared = {
 	id: string
 	name: string
@@ -103,7 +109,7 @@ function Value({
 	}
 	const shown = value !== null
 	return (
-		<div className="bg-background relative flex h-9 w-full items-center overflow-hidden rounded-lg border pr-0.5 pl-3 sm:w-60">
+		<div className="bg-background flex h-9 w-full items-center overflow-hidden rounded-lg border pr-0.5 pl-3 sm:w-60">
 			<code
 				className={`no-scrollbar min-w-0 flex-1 overflow-x-auto font-mono text-[13px] whitespace-nowrap ${shown ? "select-all" : "text-muted-foreground select-none"}`}
 			>
@@ -133,44 +139,36 @@ function Value({
 				label={`Copy ${label}`}
 				read={async () => value ?? (await read(which))}
 			/>
-			{shown && (
-				<span
-					aria-hidden
-					className="hides bg-foreground/60 absolute inset-x-0 bottom-0 h-px"
-					style={{ "--for": `${SHOWN_MS}ms` } as React.CSSProperties}
-				/>
-			)}
 		</div>
 	)
 }
 
 function Row({
 	name,
+	site,
 	note,
 	details,
 	children,
 }: {
 	name: string
+	site?: string
 	note: string
 	details?: ReactNode
 	children: ReactNode
 }) {
 	return (
-		<li className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-4 gap-y-3 px-4 py-3.5 sm:grid-cols-[auto_minmax(0,1fr)_auto] sm:px-5">
-			<ServiceTile name={name} />
+		<li className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3.5 gap-y-3 p-4 sm:grid-cols-[auto_minmax(0,1fr)_auto]">
+			<ServiceLogo name={name} site={site} />
 			<div className="min-w-0">
 				<div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-					<h3 className="truncate font-medium">
-						{service(name).name}
+					<h3 className="truncate font-medium" title={name}>
+						{service(name)}
 					</h3>
-					<span className="text-muted-foreground truncate font-mono text-xs">
-						{name}
-					</span>
 					{details}
 				</div>
 				{note && (
 					<p
-						className="text-muted-foreground line-clamp-2 text-[13px] leading-[18px]"
+						className="text-muted-foreground line-clamp-2 text-[13px] leading-[18px] break-words"
 						title={note}
 					>
 						{note}
@@ -197,11 +195,14 @@ function Save({
 	const [name, setName] = useState(replace?.name ?? "")
 	const [value, setValue] = useState("")
 	const [note, setNote] = useState(replace?.note ?? "")
+	/** The logo is looked up once they finish typing the site, not at every letter. */
+	const [site, setSite] = useState(replace?.site ?? "")
+	const [typed, setTyped] = useState(site)
 	const [seen, setSeen] = useState(false)
 	const [missing, setMissing] = useState<{ name?: string; value?: string }>(
 		{},
 	)
-	const called = service(replace?.name ?? name).name
+	const called = service(replace?.name ?? name)
 	const submit = () => {
 		const next: typeof missing = {}
 		if (is === "add" && !/^[A-Z][A-Z0-9_]*$/.test(name))
@@ -216,7 +217,7 @@ function Save({
 				?.focus()
 		void task.run(async () => {
 			await (is === "describe"
-				? ask("/api/keys/describe", { name, note })
+				? ask("/api/keys/describe", { name, note, site: typed })
 				: ask("/api/keys/save", {
 						name,
 						note,
@@ -262,7 +263,9 @@ function Save({
 						<div className="grid gap-2">
 							<Label htmlFor="key-name">Name</Label>
 							<div className="flex items-center gap-2">
-								{name && <ServiceTile name={name} />}
+								{name && (
+									<ServiceLogo name={name} site={site} />
+								)}
 								<Input
 									id="key-name"
 									maxLength={64}
@@ -360,6 +363,27 @@ function Save({
 							onChange={event => setNote(event.target.value)}
 						/>
 					</div>
+					{is !== "replace" && (
+						<div className="grid gap-2">
+							<Label htmlFor="key-site">
+								Website
+								<span className="text-muted-foreground font-normal">
+									optional, for its logo
+								</span>
+							</Label>
+							<Input
+								id="key-site"
+								maxLength={200}
+								inputMode="url"
+								autoCapitalize="none"
+								spellCheck={false}
+								placeholder="linear.app"
+								value={typed}
+								onChange={event => setTyped(event.target.value)}
+								onBlur={() => setSite(typed.trim())}
+							/>
+						</div>
+					)}
 					<Problem>{task.error}</Problem>
 				</form>
 				<DialogFooter>
@@ -399,7 +423,7 @@ export function Keys() {
 				await load()
 			} catch (problem) {
 				toast.error(
-					`Couldn’t ${add ? "add" : "remove"} ${service(key.name).name}`,
+					`Couldn’t ${add ? "add" : "remove"} ${service(key.name)}`,
 					{
 						description: (problem as Error).message,
 					},
@@ -407,7 +431,7 @@ export function Keys() {
 			}
 		})
 	const matches = (key: { name: string; note: string }) =>
-		`${key.name} ${service(key.name).name} ${key.note}`
+		`${key.name} ${service(key.name)} ${key.note}`
 			.toLowerCase()
 			.includes(query.trim().toLowerCase())
 	const total = (data?.own.length ?? 0) + (data?.shared.length ?? 0)
@@ -439,11 +463,12 @@ export function Keys() {
 			{!!own.length && (
 				<Section title="Yours" count={own.length}>
 					{own.map(key => {
-						const label = service(key.name).name
+						const label = service(key.name)
 						return (
 							<Row
 								key={key.name}
 								name={key.name}
+								site={key.site}
 								note={key.note}
 								details={
 									!!key.shares.length && (
@@ -472,7 +497,7 @@ export function Keys() {
 											setOpen({ is: "describe", key })
 										}
 									>
-										<PencilIcon /> Edit what it’s for…
+										<PencilIcon /> Edit…
 									</DropdownMenuItem>
 									<DropdownMenuItem
 										onClick={() =>
@@ -516,7 +541,7 @@ export function Keys() {
 			{!!shared.length && (
 				<Section title="Shared with you" count={shared.length}>
 					{shared.map(key => {
-						const label = service(key.name).name
+						const label = service(key.name)
 						return (
 							<Row
 								key={key.id}
@@ -573,12 +598,7 @@ export function Keys() {
 				</Section>
 			)}
 			{!!total && !own.length && !shared.length && !removed.length && (
-				<p
-					role="status"
-					className="text-muted-foreground py-10 text-center"
-				>
-					No keys match “{query}”.
-				</p>
+				<NoMatch what="keys" query={query} clear={() => setQuery("")} />
 			)}
 
 			{open?.is === "add" && <Save is="add" {...done} />}
@@ -589,7 +609,7 @@ export function Keys() {
 				<Share
 					kind="key"
 					name={open.key.name}
-					title={service(open.key.name).name}
+					title={service(open.key.name)}
 					about="They can see, copy and use it. If you replace it, they get the new one."
 					note={open.key.note}
 					{...done}
@@ -597,7 +617,7 @@ export function Keys() {
 			)}
 			{open?.is === "remove" && (
 				<Confirm
-					title={`Remove ${service(open.key.name).name}?`}
+					title={`Remove ${service(open.key.name)}?`}
 					action="Remove"
 					onClose={done.onClose}
 					run={async () => {
@@ -614,7 +634,7 @@ export function Keys() {
 			)}
 			{open?.is === "stop" && (
 				<Confirm
-					title={`Stop sharing ${service(open.key.name).name}?`}
+					title={`Stop sharing ${service(open.key.name)}?`}
 					action="Stop sharing"
 					onClose={done.onClose}
 					run={async () => {

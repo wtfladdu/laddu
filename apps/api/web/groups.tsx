@@ -22,7 +22,7 @@ import { Label } from "./ui/label"
 export type Targets = {
 	everyone: boolean
 	groups: { id: string; name: string; members: string[] }[]
-	people: { id: string; name: string }[]
+	people: { id: string; name: string; picture: string | null }[]
 	channels: { id: string; name: string }[]
 }
 type Group = Targets["groups"][number]
@@ -86,7 +86,12 @@ function Edit({
 						label: "People",
 						options: people.map(person => ({
 							...person,
-							icon: <Initials name={person.name} />,
+							icon: (
+								<Initials
+									name={person.name}
+									picture={person.picture}
+								/>
+							),
 						})),
 					},
 				]}
@@ -142,7 +147,7 @@ export function Groups() {
 									{names.slice(0, 3).map((name, index) => (
 										<span
 											key={`${name}${index}`}
-											className="ring-card rounded-full ring-2"
+											className="ring-card rounded-md ring-2"
 										>
 											<Initials name={name} large />
 										</span>

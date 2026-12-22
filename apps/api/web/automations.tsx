@@ -24,6 +24,7 @@ import {
 	FieldText,
 	Initials,
 	LoadFailed,
+	Mark,
 	Modal,
 	More,
 	Page,
@@ -31,6 +32,7 @@ import {
 	Problem,
 	SkeletonRows,
 	Tag,
+	type Tone,
 } from "./parts"
 import { Choose } from "./picker"
 import { Segmented } from "./segmented"
@@ -75,18 +77,19 @@ const when = new Intl.DateTimeFormat(undefined, {
 	hour: "numeric",
 	minute: "2-digit",
 })
-const ICONS: Record<string, ComponentType> = {
-	message: MessageSquareIcon,
-	reaction_added: SmileIcon,
-	reaction_removed: SmileIcon,
-	member_joined_channel: UserPlusIcon,
-	member_left_channel: UserMinusIcon,
-	team_join: UserPlusIcon,
-	file_shared: FileIcon,
-	link_shared: LinkIcon,
-	channel_created: HashIcon,
-	channel_rename: HashIcon,
-	channel_archive: HashIcon,
+/** What sets it off, as an icon and colour: the same kind always looks the same. */
+const KINDS: Record<string, [ComponentType, Tone]> = {
+	message: [MessageSquareIcon, "blue"],
+	reaction_added: [SmileIcon, "amber"],
+	reaction_removed: [SmileIcon, "amber"],
+	member_joined_channel: [UserPlusIcon, "green"],
+	member_left_channel: [UserMinusIcon, "red"],
+	team_join: [UserPlusIcon, "green"],
+	file_shared: [FileIcon, "blue"],
+	link_shared: [LinkIcon, "blue"],
+	channel_created: [HashIcon, "green"],
+	channel_rename: [HashIcon, "amber"],
+	channel_archive: [HashIcon, "red"],
 }
 
 function Edit({ item, onClose, onDone }: Done) {
@@ -245,48 +248,47 @@ export function Automations({ bot }: { bot: string }) {
 
 	const row = (item: Item) => {
 		const show = (is: Open["is"]) => () => setOpen({ is, item })
-		const Icon =
+		const [Icon, tone] =
 			item.kind === "job"
-				? CalendarClockIcon
-				: (ICONS[item.event ?? ""] ?? ZapIcon)
+				? ([CalendarClockIcon, "purple"] as const)
+				: (KINDS[item.event ?? ""] ?? ([ZapIcon, "plain"] as const))
 		const editable = item.canEdit && item.text !== null
 		const shareable = item.shared ? item.canEdit : item.shareable
 		return (
 			<li
 				key={item.id}
-				className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-4 gap-y-3 px-4 py-3.5 sm:px-5"
+				className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-x-3.5 p-4"
 			>
 				<span
-					aria-hidden
-					className={`bg-secondary grid size-10 place-items-center rounded-lg border transition-opacity [&_svg]:size-[18px] ${item.on ? "" : "opacity-50"}`}
+					className={`transition-opacity ${item.on ? "" : "opacity-40"}`}
 				>
-					<Icon />
+					<Mark tone={tone}>
+						<Icon />
+					</Mark>
 				</span>
-				<div className="min-w-0">
+				<div
+					className={`grid min-w-0 gap-1 transition-opacity ${item.on ? "" : "opacity-60"}`}
+				>
 					<div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-						<h3
-							className={`truncate font-medium ${item.on ? "" : "text-muted-foreground"}`}
-						>
-							{item.name}
-						</h3>
-						{!item.on && <Tag>Off</Tag>}
+						<h3 className="truncate font-medium">{item.name}</h3>
 						{item.shared && (
 							<Tag icon={<UsersIcon />}>
 								Runs as {item.runsAsMe ? "you" : item.runner}
 							</Tag>
 						)}
 						{item.pending && !item.pending.mine && (
-							<Tag tone="bg-warning/15 text-warning">
-								Waiting for {item.runner}
-							</Tag>
+							<Tag tone="amber">Waiting for {item.runner}</Tag>
 						)}
 					</div>
 					{item.text && (
-						<p className="line-clamp-2 text-[13px] leading-[18px]">
+						<p
+							className="line-clamp-2 leading-5 break-words"
+							title={item.text}
+						>
 							{item.text}
 						</p>
 					)}
-					<p className="text-muted-foreground mt-0.5 line-clamp-2 text-[13px] leading-[18px]">
+					<p className="text-muted-foreground line-clamp-2 text-[13px] leading-[18px]">
 						{item.when}
 						{item.next &&
 							item.on &&
@@ -295,7 +297,7 @@ export function Automations({ bot }: { bot: string }) {
 							` · ${item.editorNames.join(", ")} can edit`}
 					</p>
 				</div>
-				<div className="flex items-center gap-2">
+				<div className="flex h-9 items-center gap-2">
 					{item.pending?.mine && (
 						<Button size="sm" onClick={show("review")}>
 							Review change
@@ -310,7 +312,7 @@ export function Automations({ bot }: { bot: string }) {
 						<More label={item.name}>
 							{editable && (
 								<DropdownMenuItem onClick={show("edit")}>
-									<PencilIcon /> Edit…
+									<PencilIcon /> Edit instructions…
 								</DropdownMenuItem>
 							)}
 							{shareable && (

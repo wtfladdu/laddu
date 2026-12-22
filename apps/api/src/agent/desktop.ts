@@ -505,14 +505,23 @@ const VIEWER_CONTROL = `<script>addEventListener("DOMContentLoaded", () => {
 	new ResizeObserver(refit).observe(box)
 })</script>`
 
+/** Pages are written for "laddu"; people see the name their workspace gave it. */
+const named = (html: string) =>
+	html.replace(
+		/laddu(?=[’']s (?:computer|Home tab))/g,
+		Bun.escapeHTML(systemName()).replaceAll("$", "$$$$"),
+	)
+
 function viewerPage(html: string): string {
-	return html
-		.replace(/<title>[^<]*<\/title>/, "<title>laddu's computer</title>")
-		.replace(/<link[^>]*kasm_logo[^>]*>/g, "")
-		.replace(
-			"</head>",
-			`<link rel="icon" href="${VIEWER_ICON}">${VIEWER_FONT}<style>${VIEWER_STYLE}</style>${VIEWER_ERRORS}${VIEWER_SETTINGS}${VIEWER_TITLE}${VIEWER_CONTROL}</head>`,
-		)
+	return named(
+		html
+			.replace(/<title>[^<]*<\/title>/, "<title>laddu's computer</title>")
+			.replace(/<link[^>]*kasm_logo[^>]*>/g, "")
+			.replace(
+				"</head>",
+				`<link rel="icon" href="${VIEWER_ICON}">${VIEWER_FONT}<style>${VIEWER_STYLE}</style>${VIEWER_ERRORS}${VIEWER_SETTINGS}${VIEWER_TITLE}${VIEWER_CONTROL}</head>`,
+			),
+	)
 }
 
 /** runtime/desktop in the container; a function, as containers.ts imports this module indirectly. */
@@ -807,7 +816,9 @@ const page = (
 	action?: { href: string; label: string; post?: boolean },
 ) =>
 	new Response(
-		`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>laddu</title><link rel="icon" href="${VIEWER_ICON}">${VIEWER_FONT}<style>body{margin:0}${NOTE_STYLE}</style><main class="laddu_screen"><div class="laddu_note"><img src="/_laddu/bot-picture" alt=""><div><h1>${title}</h1><p>${text}</p>${!action ? "" : action.post ? `<form method="post" action="${action.href}" target="_top"><button class="laddu_button">${action.label}</button></form>` : `<a class="laddu_button" href="${action.href}" target="${action.href ? "_top" : "_self"}">${action.label}</a>`}</div></div></main></html>`,
+		named(
+			`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${Bun.escapeHTML(systemName())}</title><link rel="icon" href="${VIEWER_ICON}">${VIEWER_FONT}<style>body{margin:0}${NOTE_STYLE}</style><main class="laddu_screen"><div class="laddu_note"><img src="/_laddu/bot-picture" alt=""><div><h1>${title}</h1><p>${text}</p>${!action ? "" : action.post ? `<form method="post" action="${action.href}" target="_top"><button class="laddu_button">${action.label}</button></form>` : `<a class="laddu_button" href="${action.href}" target="${action.href ? "_top" : "_self"}">${action.label}</a>`}</div></div></main></html>`,
+		),
 		{
 			status,
 			headers: HTML,
@@ -833,9 +844,11 @@ export function startDesktopGateway(
 	slackOAuth?: (request: Request) => Promise<Response>,
 	slackHome?: string,
 	teamId?: string,
-	about: (
-		userId: string,
-	) => Promise<{ active: boolean; name: string; picture?: string }> = async () => ({
+	about: (userId: string) => Promise<{
+		active: boolean
+		name: string
+		picture?: string
+	}> = async () => ({
 		active: true,
 		name: "",
 	}),
@@ -1060,7 +1073,10 @@ export function startDesktopGateway(
 					(url.pathname === "/computer" && !config.desktop)
 				)
 					return Response.redirect(first, 303)
-				if (APP_PAGES.has(url.pathname))
+				if (
+					APP_PAGES.has(url.pathname) ||
+					/^\/skills\/[a-z0-9-]+$/.test(url.pathname)
+				)
 					return new Response(await appPage(), {
 						headers: {
 							...HTML,
