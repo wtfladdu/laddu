@@ -20,7 +20,7 @@ laddu is a personal AI assistant that lives in Slack. You tag it in a channel, t
 - Self-hosted: it runs on the admin's own Linux server, not a vendor cloud.
 - Every person who tags it gets their own private computer (a container with a desktop, a browser, files that persist, internet only). laddu clicks and types through things no API reaches, and the person can watch, take over and hand back from laddu's Home tab in Slack.
 - It works _as_ the person in Azure DevOps and Microsoft 365, seeing only what they can, and ships code as pull requests on Azure Repos or AWS CodeCommit.
-- Brains are each person's pick: Codex on their own ChatGPT plan or OpenAI key, Claude Code on their own Claude plan or Anthropic key, or OpenCode's free models.
+- Brains are each person's pick: Codex on their own ChatGPT plan or OpenAI key, Claude Code on their own Claude plan or Anthropic key, or OpenCode on their own OpenCode plan or key (it also has free models).
 - Open source (MIT) and free forever: laddu never charges anyone. Each person pays their AI provider directly.
 
 ## Operating Context
@@ -33,7 +33,7 @@ laddu is a personal AI assistant that lives in Slack. You tag it in a channel, t
 
 - Each person signs in to their own AI provider; the login lives only in their own container.
 - Containers have internet only: no way into the host's servers, network, or anyone else's computer.
-- **Licence and price:** MIT licensed, so the site may say "open source". laddu is free forever and never charges; each person uses their own ChatGPT or Claude plan (or API key) and pays that provider, and OpenCode's models are free. No pricing tiers, credits or paid plans, ever. No user counts, stars, customers or testimonials exist to cite.
+- **Licence and price:** MIT licensed, so the site may say "open source". laddu is free forever and never charges; each person uses their own ChatGPT, Claude or OpenCode plan (or API key) and pays that provider. No pricing tiers, credits or paid plans, ever. No user counts, stars, customers or testimonials exist to cite.
 
 ## Brand Commitments
 
