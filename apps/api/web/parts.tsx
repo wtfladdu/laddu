@@ -714,6 +714,15 @@ const named = (node: ReactElement, name: string) => (
 	</Tooltip>
 )
 
+/** More about something small, on hover. */
+export const Hint = ({
+	text,
+	children,
+}: {
+	text: string
+	children: ReactNode
+}) => named(<span className="inline-flex">{children}</span>, text)
+
 /** Someone's picture, with their name on hover. */
 export const Face = ({ name, large }: { name: string; large?: boolean }) =>
 	named(
