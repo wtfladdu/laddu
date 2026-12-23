@@ -1065,7 +1065,7 @@ function UseKey({ one, onClose, onDone }: Done) {
 				<Input
 					id="api-key"
 					type="password"
-					className="font-mono"
+					className="masked font-mono"
 					autoComplete="new-password"
 					value={value}
 					onChange={event => setValue(event.target.value)}
