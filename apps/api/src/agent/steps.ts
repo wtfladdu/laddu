@@ -99,6 +99,7 @@ export function commandTitle(command: string): string {
 				mail: "Checking Outlook",
 				calendar: "Checking the calendar",
 				files: "Working with OneDrive and SharePoint",
+				workbook: "Updating a workbook",
 				teams: "Checking Teams",
 				planner: "Checking Planner",
 			}[area] ?? "Checking Microsoft 365"

@@ -90,6 +90,19 @@ function reason(text: string): string {
 	return text.slice(0, 500)
 }
 
+function lockHint(status: number, text: string, path = ""): string {
+	if (!/(?:\/workbook(?:\/|$)|\.xlsx(?:\/|$))/i.test(path)) return ""
+	if (
+		status !== 423 &&
+		!(
+			status === 409 &&
+			/lock|locked|checkout|resourcebusy|resource.?locked/i.test(text)
+		)
+	)
+		return ""
+	return " The workbook is locked by another editor. Close it in Excel or SharePoint and retry the prepared update."
+}
+
 function retryDelayMs(response: Response, retryIndex: number): number {
 	const retryAfter = response.headers.get("retry-after")?.trim()
 	if (retryAfter && /^\d+(\.\d+)?$/.test(retryAfter)) {
@@ -174,7 +187,7 @@ export async function request(
 			const hint =
 				response.status === 403
 					? ". They may not have approved this permission yet: run `ms connect` so they sign in again and approve it. If it keeps failing, the app lacks this Microsoft Graph permission (the person running laddu adds it in Entra) or they don't have access."
-					: ""
+					: lockHint(response.status, text, url.pathname)
 			return {
 				status: response.status,
 				text: `Microsoft Graph refused it (HTTP ${response.status}): ${reason(text)}${hint}`,
@@ -209,14 +222,16 @@ export async function download(
 	const response = await fetch(url, {
 		headers: { authorization: `Bearer ${accessToken}` },
 	})
-	if (!response.ok)
+	if (!response.ok) {
+		const text = await response.text()
 		return Response.json(
 			{
 				ok: false,
-				text: `Microsoft Graph refused it (HTTP ${response.status}): ${reason(await response.text())}`,
+				text: `Microsoft Graph refused it (HTTP ${response.status}): ${reason(text)}${lockHint(response.status, text, url.pathname)}`,
 			},
 			{ status: response.status },
 		)
+	}
 	const size = Number(response.headers.get("content-length") ?? 0)
 	if (size > MAX_FILE_BYTES)
 		return Response.json(
@@ -267,7 +282,7 @@ export async function upload(
 			? { status: 200, text }
 			: {
 					status: response.status,
-					text: `Upload refused (HTTP ${response.status}): ${reason(text)}`,
+					text: `Upload refused (HTTP ${response.status}): ${reason(text)}${lockHint(response.status, text, url.pathname)}`,
 				}
 	}
 	const sessionUrl = new URL(
@@ -283,11 +298,13 @@ export async function upload(
 			item: { "@microsoft.graph.conflictBehavior": "replace" },
 		}),
 	})
-	if (!created.ok)
+	if (!created.ok) {
+		const text = await created.text()
 		return {
 			status: created.status,
-			text: `Upload refused (HTTP ${created.status}): ${reason(await created.text())}`,
+			text: `Upload refused (HTTP ${created.status}): ${reason(text)}${lockHint(created.status, text, sessionUrl.pathname)}`,
 		}
+	}
 	const { uploadUrl } = (await created.json()) as { uploadUrl: string }
 	const chunk = 5 * 320 * 1024 * 4 // 6.25 MiB, a multiple of 320 KiB as Graph requires
 	let last: Response | null = null
@@ -301,11 +318,13 @@ export async function upload(
 			},
 			body: data.slice(start, end),
 		})
-		if (!last.ok && last.status !== 202)
+		if (!last.ok && last.status !== 202) {
+			const text = await last.text()
 			return {
 				status: last.status,
-				text: `Upload failed at byte ${start} (HTTP ${last.status}): ${reason(await last.text())}`,
+				text: `Upload failed at byte ${start} (HTTP ${last.status}): ${reason(text)}${lockHint(last.status, text, url.pathname)}`,
 			}
+		}
 	}
 	console.log(
 		`[graph] ${person.teamId}-${person.userId}: upload ${url.pathname} (${data.byteLength} bytes) → ${last?.status}`,

@@ -604,9 +604,18 @@ one Microsoft sign-in with `ado`.
   not, run `ms connect` (it sends them a sign-in link) and tell them you'll pick up their request
   once they connect.
 - Helpers cover the common jobs (`ms mail list/read/send/reply`, `ms calendar list/create/free`,
-  `ms files search/ls/get/put/sites`, `ms teams chats/read/send/list/channel/post`,
-  `ms planner plans/tasks/create/done`); `ms get`/`ms post`/`ms patch`/`ms delete` reach anything
-  else in Graph v1.0. Times are in their time zone.
+  `ms files search/ls/get/put/sites`, `ms workbook append/retry`,
+  `ms teams chats/read/send/list/channel/post`, `ms planner plans/tasks/create/done`); `ms get`/
+  `ms post`/`ms patch`/`ms delete` reach anything else in Graph v1.0. Times are in their time zone.
+- For shared Excel or SharePoint workbooks, use `ms workbook append` with the exact workbook item or
+  path, exact worksheet name and a JSON rows file. It opens a persistent Excel session, copies the
+  existing row's formats, borders, row heights, formulas and validation, writes only the supplied
+  value columns, and reads back the worksheet, rows, structure and count before reporting success.
+  Never replace a shared workbook with `ms files put` for a row update.
+- If the workbook is locked, `ms workbook append` preserves the prepared rows in the printed queue
+  file. Tell the person to close the workbook in Excel or SharePoint, then run the printed
+  `ms workbook retry <queue-file>` command. Keep the exact worksheet and workbook target from the
+  queued request.
 - Downloaded files land in your workspace: read or convert them there, and attach results via the
   outbox. To share a file, upload it with `ms files put` and give the link.
 - Changes happen straight away, as them. Sending email or Teams messages, sharing and deleting
