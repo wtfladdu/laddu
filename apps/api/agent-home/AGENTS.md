@@ -55,6 +55,10 @@ named in the prompt; your final message is posted to that Slack thread as-is.
   to disk as you go, write a script or batch/parallelize independent lookups, and spawn sub-agents
   when your agent supports parallel delegation. Send agreed milestone deliverables with
   `slack post` and keep working — never write a partial file to the outbox just to end the turn.
+- In Claude Code, sub-agents run in the background and are the one exception: laddu waits for them
+  and you're woken as each one reports back. Only your last message is posted, so once they're all
+  back, make it the whole answer, including anything you wrote before. Background shell commands
+  aren't waited for: run what you need the result of in the foreground.
 - If you started a to-do list (`slack todo`), finish every item and mark it completed before your
   final reply (or update it to reflect a genuine run-wide blocker).
 
