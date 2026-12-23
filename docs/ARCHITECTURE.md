@@ -287,6 +287,10 @@ memory when it's first opened (`src/web/app.ts`), so there's no build step.
   presses Reveal or Copy, hides itself after 30 s, and is never logged. Replies in Slack hide exact
   key values too (`slack/key-mask.ts`): the answer and the steps' commands, once the person's keys
   have been read. That catches accidents; it isn't a boundary, as their agent can read their keys.
+  Sharing starts from who has the key (`changeKeyShares`): a share that only loses people is changed
+  in place, so nobody who keeps it is told again and a key they removed stays removed. Ending it and
+  sharing it anew would do both. A key's logo comes from its website, else its name
+  (`src/web/icons.ts`).
 - **Automations, Memory and Settings** (`src/web/automations.ts`, `memory.ts`, `settings.ts`): what the
   Home tab offers, through the same functions, so the same rules decide who may do what. Sharing an
   automation means sharing editing: it keeps running as one person, who approves new instructions

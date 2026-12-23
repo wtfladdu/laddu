@@ -156,12 +156,12 @@ test("replacing the key replaces it for everyone it's shared with", async () => 
 	const save = { name: NAME, value: second, note: "" }
 	expect((await call(owner, "/api/keys/save", save)).status).toBe(400)
 	expect((await reveal(friend, { id })).body.value).toBe(first)
-	await call(owner, "/api/keys/save", { ...save, replace: true })
+	await call(owner, "/api/keys/save", { ...save, was: NAME })
 	expect((await reveal(friend, { id })).body.value).toBe(second)
 	expect((await shares()).items).toMatchObject([{ id, version: 2 }])
 	// Saving the same value again tells nobody anything.
 	const before = told.length
-	await call(owner, "/api/keys/save", { ...save, replace: true })
+	await call(owner, "/api/keys/save", { ...save, was: NAME })
 	expect(told).toHaveLength(before)
 })
 
@@ -229,4 +229,83 @@ test("who a key reaches shows before saying what it's for, but sharing it needs 
 	const without = await draft({ note: " " })
 	expect(without.status).toBeGreaterThanOrEqual(400)
 	expect(without.body.error).not.toContain("--")
+})
+
+const change = (more: object) =>
+	call(owner, "/api/keys/share", { name: NAME, note: "For it", ...more })
+/** As the page does it: looks at who it reaches, then agrees to exactly that. */
+const agree = async (more: object) =>
+	change({ ...more, agreed: (await change(more)).body.ids })
+
+test("taking someone off a shared key leaves the others as they were", async () => {
+	const both = [friend.userId, stranger.userId]
+	expect((await agree({ to: both })).body.done).toBe(true)
+	const { id } = (await shares()).items[0]!
+	// One of the two had removed it themselves.
+	await call(stranger, "/api/keys/choose", { id, add: false })
+	const before = told.length
+	const look = await change({ to: [stranger.userId] })
+	expect(look.body).toMatchObject({ done: false, lost: [friend.userId] })
+	expect((await reveal(friend, { id })).body.value).toBe(first)
+
+	expect((await agree({ to: [stranger.userId] })).body.done).toBe(true)
+	expect((await reveal(friend, { id })).status).toBe(404)
+	expect((await shares()).items).toMatchObject([{ id, version: 1 }])
+	expect((await call(stranger, "/api/keys")).body.shared).toMatchObject([
+		{ id, removed: true },
+	])
+	expect(told).toHaveLength(before)
+
+	// Back again: they're told, and have it.
+	await agree({ to: both })
+	expect(told).toHaveLength(before + 1)
+	expect((await call(friend, "/api/keys")).body.shared).toHaveLength(1)
+	await agree({ to: [] })
+	expect((await shares()).items).toEqual([])
+})
+
+test("the Share dialog starts from who has the key, and only applies what they agreed to", async () => {
+	await share()
+	expect((await call(owner, "/api/keys")).body.own).toMatchObject([
+		{ to: [{ id: friend.userId, is: "person" }], except: [] },
+	])
+	const stale = await change({ to: [stranger.userId], agreed: [] })
+	expect(stale.body.done).toBe(false)
+	expect((await change({ to: ["everyone"] })).status).toBe(400)
+	expect((await call(friend, "/api/keys")).body.shared).toHaveLength(1)
+	expect((await call(stranger, "/api/keys")).body.shared).toEqual([])
+})
+
+test("a key can be edited without saying its value, and renamed unless it's shared", async () => {
+	const edit = (more: object) =>
+		call(owner, "/api/keys/save", { was: NAME, name: NAME, ...more })
+	expect((await edit({ note: "New" })).status).toBe(200)
+	expect((await reveal(owner, { name: NAME })).body.value).toBe(first)
+	expect((await edit({ name: "OTHER_TOKEN" })).status).toBe(200)
+	expect((await reveal(owner, { name: "OTHER_TOKEN" })).body.value).toBe(
+		first,
+	)
+	expect((await reveal(owner, { name: NAME })).status).toBe(404)
+	await call(owner, "/api/keys/save", { name: NAME, value: first })
+	await share()
+	expect((await edit({ name: "THIRD" })).status).toBe(400)
+	expect((await edit({ name: "OTHER_TOKEN" })).status).toBe(400)
+})
+
+test("a new key keeps its website, and an edit can take it away", async () => {
+	const saved = () =>
+		(
+			tools.runTool as unknown as { mock: { calls: unknown[][] } }
+		).mock.calls
+			.map(call => call[2] as string[])
+			.filter(args => args[2] === "save")
+			.at(-1)!
+	const key = { name: "NEW_KEY", value: "x" }
+	await call(owner, "/api/keys/save", { ...key, site: "https://github.com/" })
+	expect(saved().slice(-2)).toEqual(["--site", "github.com"])
+	await call(owner, "/api/keys/save", { ...key, was: "NEW_KEY", site: "" })
+	expect(saved().slice(-2)).toEqual(["--site", ""])
+	expect(
+		(await call(owner, "/api/keys/save", { ...key, site: "nope" })).status,
+	).toBe(400)
 })

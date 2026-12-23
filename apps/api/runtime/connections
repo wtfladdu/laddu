@@ -369,7 +369,7 @@ def main():
     key_save = key.add_parser("save")
     key_save.add_argument("name")
     key_save.add_argument("--note", default="")
-    key_save.add_argument("--site", default="")
+    key_save.add_argument("--site")
     key.add_parser("remove").add_argument("name")
     key.add_parser("export").add_argument("name")
     key.add_parser("list")
@@ -422,8 +422,8 @@ def main():
             path = KEYS / args.name
             path.touch(mode=0o600)
             path.write_text(value)
-            # The service's website, for its logo; a new value for the same key keeps it.
-            site = args.site.strip()[:200] or state["keys"].get(args.name, {}).get("site", "")
+            # The service's website, for its logo. Not said: a new value for the same key keeps it. Empty: none.
+            site = state["keys"].get(args.name, {}).get("site", "") if args.site is None else args.site.strip()[:200]
             state["keys"][args.name] = {"note": args.note.strip()[:200], "added": now(), **({"site": site} if site else {})}
             save(state)
             return print(f"Saved {args.name}.")

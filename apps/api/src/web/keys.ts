@@ -11,33 +11,74 @@ import {
 	eligible,
 	personKey,
 	personState,
+	placesOf,
 	saveShares,
 	scopeLabel,
+	type SharedItem,
 	shares,
 	subscriptionFor,
 } from "../shares"
 import { KEY_NAME, saveKey } from "../slack/keys"
-import { mayUse, membership, syncPerson } from "../slack/shares"
+import {
+	changeKeyShares,
+	keyShares,
+	mayUse,
+	membership,
+	syncPerson,
+	targetOf,
+	unpublish,
+} from "../slack/shares"
 import { reservedKeyName } from "../agent/shared"
-import { answering, type Deps, namesOf, Problem } from "./api"
+import { answering, type Deps, namesOf, Problem, strings } from "./api"
 import { serviceIcon, siteHost } from "./icons"
 import type { Person } from "./sessions"
 
 const MAX_VALUE = 16 * 1024
 const MAX_NOTE = 200
 
-async function ownKeys({ config }: Deps, person: Person) {
-	return (
-		JSON.parse(await runTool(config, person, ["connections", "json"])) as {
-			keys: { name: string; note: string; site?: string }[]
-		}
-	).keys
+async function connections({ config }: Deps, person: Person) {
+	return JSON.parse(
+		await runTool(config, person, ["connections", "json"]),
+	) as {
+		keys: { name: string; note: string; site?: string }[]
+		mcp?: { name: string; keys: string[] }[]
+	}
 }
+
+/** Who has a key, over all its shares, for the Share dialog to start from. */
+const audienceOf = (items: SharedItem[], nameOf: (id: string) => string) => ({
+	to: [
+		...new Map(
+			items
+				.flatMap(item => placesOf(item.scope))
+				.map(place => [
+					targetOf(place),
+					{
+						id: targetOf(place),
+						is: place.type,
+						name:
+							place.type === "everyone"
+								? "Everyone"
+								: place.type === "person"
+									? nameOf(place.userId)
+									: place.name,
+					},
+				]),
+		).values(),
+	],
+	except: [
+		...new Set(
+			items.flatMap(({ scope }) =>
+				scope.type === "audience" ? scope.except : [],
+			),
+		),
+	].map(id => ({ id, name: nameOf(id) })),
+})
 
 async function overview(deps: Deps, person: Person) {
 	const store = await shares()
 	const [own, isMember, nameOf] = await Promise.all([
-		ownKeys(deps, person),
+		connections(deps, person).then(found => found.keys),
 		membership(deps.client, store, person),
 		namesOf(deps, person),
 	])
@@ -60,6 +101,7 @@ async function overview(deps: Deps, person: Person) {
 					id: item.id,
 					to: scopeLabel(item.scope, nameOf),
 				})),
+			...audienceOf(keyShares(store, person, name), nameOf),
 		})),
 		shared: keys
 			.filter(item => eligible(item, person, isMember))
@@ -125,14 +167,17 @@ async function reveal(
 	}
 }
 
-function siteOf(input: Record<string, unknown>): string {
-	const typed = typeof input.site === "string" ? input.site.trim() : ""
+/** Undefined when they didn't say, so the key keeps what it has. */
+function siteOf(input: Record<string, unknown>): string | undefined {
+	if (typeof input.site !== "string") return undefined
+	const typed = input.site.trim()
 	const site = typed && siteHost(typed)
 	if (site === null)
 		throw new Problem("Give the website as something like linear.app.")
 	return site
 }
 
+/** Adds a key, or changes the one called `was`: only what's given, so its value can stay unsaid. */
 async function save(
 	deps: Deps,
 	person: Person,
@@ -141,7 +186,8 @@ async function save(
 	const text = (key: string) =>
 		typeof input[key] === "string" ? (input[key] as string).trim() : ""
 	const name = text("name")
-	const value = text("value")
+	const was = text("was")
+	const typed = text("value")
 	if (!KEY_NAME.test(name))
 		throw new Problem(
 			"Name it with capitals, digits and _, such as GITHUB_TOKEN.",
@@ -150,23 +196,62 @@ async function save(
 		throw new Problem(
 			`${name} is a name the computer itself uses. Pick another.`,
 		)
-	if (!value) throw new Problem("Paste the key.")
-	if (new TextEncoder().encode(value).length > MAX_VALUE)
+	if (!was && !typed) throw new Problem("Paste the key.")
+	if (new TextEncoder().encode(typed).length > MAX_VALUE)
 		throw new Problem("That’s too long for a key.")
 	const site = siteOf(input)
-	const existing = (await ownKeys(deps, person)).find(
-		key => key.name === name,
-	)
-	if (existing && input.replace !== true)
-		throw new Problem(`You already have ${name}. Replace that one instead.`)
+	const { keys, mcp = [] } = await connections(deps, person)
+	const existing = keys.find(key => key.name === was)
+	if (was && !existing) throw new Problem("This key was removed.", 409)
+	if (name !== was && keys.some(key => key.name === name))
+		throw new Problem(`You already have ${name}. Edit that one instead.`)
+	if (was && name !== was) {
+		// Whoever has it, and what's connected with it, know it by its name.
+		const shared = (await shares()).items.some(
+			item =>
+				item.kind === "key" &&
+				item.name === was &&
+				item.teamId === person.teamId &&
+				item.publisher === person.userId,
+		)
+		if (shared)
+			throw new Problem(
+				"People you share this with use it by its name. Stop sharing it before you rename it.",
+			)
+		const using = mcp.filter(server => server.keys.includes(was))
+		if (using.length)
+			throw new Problem(
+				`${using.map(server => server.name).join(", ")} uses it by its name, so it can’t be renamed.`,
+			)
+	}
+	const value =
+		typed || (await reveal(deps, person, { name: was })).value.trim()
 	await saveKey(
 		deps.config,
 		person,
 		name,
-		(text("note") || existing?.note || "").slice(0, MAX_NOTE),
+		(typeof input.note === "string"
+			? text("note")
+			: (existing?.note ?? "")
+		).slice(0, MAX_NOTE),
 		value,
-		site,
+		site ?? existing?.site,
 	)
+	// Only once the new one is there.
+	if (was && was !== name) await remove(deps, person, { name: was })
+}
+
+async function remove(
+	deps: Deps,
+	person: Person,
+	input: Record<string, unknown>,
+) {
+	const name = String(input.name ?? "")
+	if (!KEY_NAME.test(name)) throw new Problem("No such key.", 404)
+	for (const item of keyShares(await shares(), person, name))
+		await unpublish(deps.client, item)
+	await runTool(deps.config, person, ["connections", "key", "remove", name])
+	if (name === OPENCODE_KEY) forgetOpenCode(person)
 }
 
 /** Answers the app's /api/keys requests; null for anything else. */
@@ -182,30 +267,34 @@ export const keysApi = answering("keys", {
 	post: {
 		reveal,
 		save,
-		/** Changes only what it's for. Everyone it's shared with keeps the note it was shared with. */
-		async describe(deps, person, input) {
-			const name = String(input.name ?? "")
-			const { value } = await reveal(deps, person, { name })
-			const note = typeof input.note === "string" ? input.note.trim() : ""
-			await saveKey(
-				deps.config,
-				person,
-				name,
-				note.slice(0, MAX_NOTE),
-				value,
-				siteOf(input),
-			)
-		},
-		async remove(deps, person, input) {
+		remove,
+		/** Who has it from now on. Without `agreed`, only who that would be. */
+		async share(deps, person, input) {
 			const name = String(input.name ?? "")
 			if (!KEY_NAME.test(name)) throw new Problem("No such key.", 404)
-			await runTool(deps.config, person, [
-				"connections",
-				"key",
-				"remove",
-				name,
+			const [found, nameOf] = await Promise.all([
+				changeKeyShares(
+					deps.client,
+					deps.config,
+					person,
+					{
+						name,
+						to: strings(input.to),
+						except: strings(input.except),
+						note: String(input.note ?? ""),
+					},
+					Array.isArray(input.agreed)
+						? strings(input.agreed)
+						: undefined,
+				),
+				namesOf(deps, person),
 			])
-			if (name === OPENCODE_KEY) forgetOpenCode(person)
+			return {
+				done: found.done,
+				ids: found.people,
+				people: found.people.map(nameOf).sort(),
+				lost: found.lost.map(nameOf).sort(),
+			}
 		},
 		async choose(deps, person, input) {
 			const { store, item } = await sharedKey(

@@ -75,7 +75,8 @@ export async function saveKey(
 	name: string,
 	note: string,
 	value: string,
-	site = "",
+	/** Left out, a key keeps the website it has; empty takes it away. */
+	site?: string,
 ): Promise<void> {
 	await runTool(
 		config,
@@ -87,7 +88,7 @@ export async function saveKey(
 			name,
 			"--note",
 			note,
-			...(site ? ["--site", site] : []),
+			...(site === undefined ? [] : ["--site", site]),
 		],
 		value,
 	)
@@ -407,7 +408,7 @@ export function registerKeys(
 				form.name,
 				form.note,
 				form.value,
-				request.site,
+				request.site || undefined,
 			)
 		} catch (error) {
 			console.warn("[keys] couldn't save", error)

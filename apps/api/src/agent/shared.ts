@@ -605,10 +605,16 @@ export function noteLoaded(
 export function stopTurnsLoading(
 	itemId: string,
 	reason: SharedKeyRevoked,
+	/** Only theirs, when others still have it. */
+	whose: (userId: string) => boolean = () => true,
 ): { teamId: string; userId: string }[] {
 	const stopped = []
 	for (const turn of running)
-		if (turn.loaded.has(itemId) && !turn.controller.signal.aborted) {
+		if (
+			turn.loaded.has(itemId) &&
+			whose(turn.userId) &&
+			!turn.controller.signal.aborted
+		) {
 			turn.controller.abort(reason)
 			stopped.push({ teamId: turn.teamId, userId: turn.userId })
 		}

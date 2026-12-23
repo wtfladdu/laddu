@@ -615,6 +615,28 @@ export function revoke(store: Store, itemId: string): SharedItem | undefined {
 	return item
 }
 
+/**
+ * Changes who an item is for, leaving everyone who still has it exactly as they were. `lost` can't
+ * have it any more: they're told again if they ever get it back, unless they had removed it.
+ */
+export function rescope(
+	store: Store,
+	item: SharedItem,
+	scope: Scope,
+	qualifier: string,
+	lost: string[],
+): void {
+	bump(store, item)
+	Object.assign(item, { scope, qualifier })
+	bump(store, item)
+	for (const userId of lost) {
+		const state = store.people[personKey({ teamId: item.teamId, userId })]
+		if (!state) continue
+		if (state.subs[item.id]?.mode !== "off") delete state.subs[item.id]
+		forgetPreference(state, item)
+	}
+}
+
 /** Pending cards for the same thing shared the same way (to close when one of them is decided). */
 export const sameShare = (
 	a: Pick<PendingShare, "teamId" | "kind" | "name" | "scope"> & {

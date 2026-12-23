@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { iconIn, isPublic, serviceNames, siteHost } from "./icons"
+import { iconIn, logosIn, isPublic, serviceNames, siteHost } from "./icons"
 
 test("a key's name gives its service, the most exact name first", () => {
 	expect(serviceNames("CLAY_API_KEY")).toEqual(["clay"])
@@ -47,4 +47,21 @@ test("the biggest icon a site offers is used", () => {
 		"https://example.com/x.svg",
 	)
 	expect(iconIn("", at)).toBe("https://example.com/favicon.ico")
+})
+
+test("a website finds its official logo, but a page on a site or a shared one doesn't", () => {
+	const logos = logosIn([
+		{
+			title: "GitHub",
+			route: { dark: "dark.svg" },
+			url: "https://www.github.com/",
+		},
+		{ title: "Chrome", route: "c.svg", url: "https://google.com/chrome" },
+		{ title: "One", route: "1.svg", url: "https://both.com" },
+		{ title: "Two", route: "2.svg", url: "https://both.com" },
+	])
+	expect(logos.get("github.com")).toBe("dark.svg")
+	expect(logos.get("github")).toBe("dark.svg")
+	expect(logos.has("google.com")).toBe(false)
+	expect(logos.has("both.com")).toBe(false)
 })
