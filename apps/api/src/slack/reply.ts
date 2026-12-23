@@ -21,6 +21,10 @@ type Chunk = NonNullable<
 type TaskChunk = Extract<Chunk, { type: "task_update" }>
 
 export type ReplyTarget = {
+	/** Only acknowledged stream chunks count as already delivered. */
+	onStreamed?: (text: string) => Promise<void>
+	onTodos?: (todos: Todos) => void
+	onStep?: (step: Step) => void
 	channel: string
 	threadTs: string
 	userId: string
@@ -298,6 +302,7 @@ export async function openReply(
 	const todos = (list: Todos) => {
 		if (closed) return
 		currentTodos = list
+		target.onTodos?.(list)
 		board ??= todoBoard(client, target, remember, restack)
 		board.show(list)
 	}
@@ -306,8 +311,9 @@ export async function openReply(
 		todos,
 		latestTodos: () => currentTodos,
 		step(step) {
-			steps.set(step.id, step)
 			if (closed) return
+			steps.set(step.id, step)
+			if (!step.notice) target.onStep?.(step)
 			// The native agent status covers the time before the first real action.
 			if (!posted) {
 				posted = show({ step })
@@ -611,6 +617,7 @@ async function openStream(
 		ts = await beginText(piece)
 		streamedChars = piece.length
 		streamedSegment = piece
+		await target.onStreamed?.(piece)
 	}
 	let opened = Date.now()
 
@@ -812,6 +819,7 @@ async function openStream(
 			if (sentPiece) {
 				streamedChars += sentPiece.length + (sentSep ? 2 : 0)
 				streamedSegment += sentPiece
+				await target.onStreamed?.((sentSep ? "\n\n" : "") + sentPiece)
 				if (sentSep) separatorPending = false
 			}
 		} catch (error) {

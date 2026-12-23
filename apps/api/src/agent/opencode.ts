@@ -282,6 +282,7 @@ export async function runOpenCodeTurn(
 		container,
 		turnId,
 	)
+	options.onOutbox?.(outbox)
 	options.signal?.throwIfAborted()
 	const seesImages =
 		models.find(model => model.id === config.model)?.images ?? false
@@ -394,6 +395,7 @@ export async function runOpenCodeTurn(
 		},
 		{
 			sessionId: options.threadId,
+			onThread: options.onThread,
 			prompt: [
 				text(
 					[

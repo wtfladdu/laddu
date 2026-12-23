@@ -85,6 +85,9 @@ export type TurnOptions = {
 		credential?: string
 		keyChoice?: KeyChoice
 	}
+	/** Saved before the first answer, even if the provider never returns a result. */
+	onThread?: (threadId: string) => void
+	onOutbox?: (path: string) => void
 	onStep?: (step: Step) => void
 	/** Incremental text of the agent's reply, as tokens arrive. */
 	onText?: (delta: string) => void

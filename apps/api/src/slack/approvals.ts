@@ -307,6 +307,32 @@ async function postApproval(
 	return approval
 }
 
+/** Only facts already on the cards in this thread. Never expose the action or its payload. */
+export function pendingApprovalsInThread(
+	target: Pick<Asker, "teamId" | "channel" | "threadTs">,
+	visible?: Set<string>,
+) {
+	if (prune()) void persist()
+	const counts = new Map<string, number>()
+	for (const approval of approvals.values()) {
+		if (
+			approval.teamId !== target.teamId ||
+			approval.channel !== target.channel ||
+			approval.threadTs !== target.threadTs ||
+			!approval.ts ||
+			(visible && !visible.has(approval.ts))
+		)
+			continue
+		counts.set(approval.userId, (counts.get(approval.userId) ?? 0) + 1)
+	}
+	return [...counts]
+		.map(
+			([userId, count]) =>
+				`${count} ${count === 1 ? "request is" : "requests are"} waiting for <@${userId}>. Only <@${userId}> can choose Allow or Don’t allow on ${count === 1 ? "that card" : "those cards"} in this thread.`,
+		)
+		.join("\n")
+}
+
 /** Whether any approval request opened during or after `since` is still open for this session. */
 export function hasOpenApproval(key: string, since = 0): boolean {
 	if (prune()) void persist()

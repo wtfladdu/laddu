@@ -65,6 +65,13 @@ import {
 	postMarkdownMessage,
 	type Reply,
 } from "./reply"
+import {
+	blockedReason,
+	cannotResume,
+	continuationMention,
+	continueHint,
+	missingText,
+} from "./recovery"
 import { readReaction } from "./reaction"
 import { AgentSessions } from "./agent-sessions"
 import {
@@ -109,17 +116,26 @@ import {
 } from "./continuations"
 import type { Step } from "../agent/steps"
 import {
+	beginCheckpoint,
+	cancelInterrupted,
+	currentTurn,
+	interruptedFor,
+	updateCheckpoint,
+	type Interruption,
 	markDone,
 	markReply,
 	markRunning,
 	markStarted,
 	recordedNoActions,
+	recordedEffects,
+	unsentFiles,
 	takeInterrupted,
 	watchScheduled,
 } from "../inflight"
 import {
 	forgetWords,
 	hasOpenApproval,
+	pendingApprovalsInThread,
 	hearWords,
 	registerApprovals,
 	withdrawApprovals,
@@ -135,8 +151,6 @@ import {
 
 type WebClient = App["client"]
 
-/** Interrupted turns younger than this are retried after a restart; older ones just get a note. */
-const RESUME_WITHIN_MS = 30 * 60 * 1000
 const DEDUPE_MS = 10 * 60 * 1000
 /** A turn is tried at most this many times when its failure is worth retrying (see errors.ts). */
 const MAX_ATTEMPTS = 2
@@ -383,6 +397,7 @@ async function handle(
 		// Also what's waiting on them here: requests for their OK, questions, and pending sign-ins.
 		const withdrawn = [
 			withdrawApprovals(client, key),
+			cancelInterrupted(trigger.teamId, key),
 			withdrawQuestions(client, key),
 			cancelSignInContinuations(key),
 			cancelEngineRetry(key),
@@ -405,8 +420,10 @@ async function handle(
 		"This retry is no longer available. Send a new message to try again."
 	// laddu asked them something here (`slack ask`): a typed reply answers it, as their next message.
 	// For quiet group replies, defer closing until the model accepts the message (doesn't [SKIP]).
+	const nudge = !retry && continuationMention(trigger, botUserId)
 	const hasTypedWords = Boolean(ownWords(trigger))
-	if (!retry && !quiet && hasTypedWords) closeWithMessage(client, key)
+	if (!retry && !quiet && !nudge && hasTypedWords)
+		closeWithMessage(client, key)
 	// laddu is already working on something of theirs here: this message goes into that turn.
 	if (
 		!retry &&
@@ -427,11 +444,33 @@ async function handle(
 		userId: trigger.userId,
 		teamId: trigger.teamId,
 	})
-	await (
+	const accepted = await (
 		retry
 			? markStarted(inflightKey, trigger, false)
 			: markStarted(inflightKey, trigger)
-	).catch(() => {})
+	).catch(async () => {
+		if (!quiet)
+			await sendNotice(
+				client,
+				trigger,
+				{ channel: trigger.channel, threadTs },
+				{
+					title: "Couldn’t save this request",
+					text: "Please try again later.",
+				},
+			).catch(() => {})
+		return false
+	})
+	if (accepted === false) {
+		await agent.finish()
+		finishEngineRetryRequest(retryRequest)
+		return
+	}
+	agent.signal.addEventListener(
+		"abort",
+		() => cancelInterrupted(trigger.teamId, key),
+		{ once: true },
+	)
 
 	await serialize(key, async () => {
 		await markRunning(inflightKey).catch(() => {})
@@ -443,6 +482,18 @@ async function handle(
 		let agentName: BotConfig["agent"] | undefined
 		let replaySafe = true
 		let sourceVersion: string | undefined
+		let interruption: Interruption | undefined
+		let checkpointed = false
+		const saveProgress = (update: Parameters<typeof updateCheckpoint>[1]) =>
+			updateCheckpoint(inflightKey, update).catch(() => {})
+		const onOutbox = (path: string) =>
+			void saveProgress(point => {
+				point.outboxes = [...(point.outboxes ?? []), path].slice(-6)
+			})
+		const onThread = (threadId: string) =>
+			void saveProgress(point => {
+				point.threadId = threadId
+			})
 		const user = { teamId: trigger.teamId, userId: trigger.userId }
 		const turnTarget = {
 			...user,
@@ -451,6 +502,7 @@ async function handle(
 			scheduled: false,
 		}
 		try {
+			agent.signal.throwIfAborted()
 			if (retry && !isCurrentRetryRequest(retryRequest))
 				return await retry.explain(staleRetry)
 			if (
@@ -465,6 +517,22 @@ async function handle(
 				return await retry.explain(
 					"That engine is unavailable. Send a new message to try again.",
 				)
+			const interrupted = nudge
+				? await interruptedFor(trigger)
+				: undefined
+			if (interrupted) replaySafe = false
+			// A scheduled runner’s card can outlive the bot and the provider session.
+			// A tag from a colleague must never transfer that session or authorize the action.
+			if (nudge && (!interrupted || hasOpenApproval(key))) {
+				const pending = pendingApprovalsInThread(turnTarget)
+				if (pending) {
+					await sendNotice(client, user, turnTarget, {
+						title: "Waiting for approval",
+						text: pending,
+					})
+					return
+				}
+			}
 			const personal = await configFor(config, user, retry?.engine)
 			agentName = personal.agent
 			// Their agent's own conversation; one from another agent (they switched) starts over.
@@ -480,11 +548,13 @@ async function handle(
 				Number(trigger.ts) <= Number(session.lastSeenTs)
 			)
 				return
+			const recovery = interrupted?.checkpoint
 			const readInput = () =>
 				buildTurnInput({
 					client,
 					trigger,
-					session,
+					session: interrupted ? undefined : session,
+					recovery,
 					botUserId,
 					contextMessages: config.contextMessages,
 				})
@@ -501,6 +571,7 @@ async function handle(
 				await agent.start(as)
 				started = true
 			}
+			const masking = keyMask(config, user)
 			reply = maskReply(
 				await openReply(
 					client,
@@ -509,10 +580,30 @@ async function handle(
 						threadTs,
 						...user,
 						as,
+						onStreamed: text =>
+							saveProgress(point => {
+								point.shown = (
+									(point.shown ?? "") + text
+								).slice(-24000)
+							}),
+						onTodos: todos =>
+							void saveProgress(point => {
+								point.todos = todos
+							}),
+						onStep: ({ id, title, status }) =>
+							void saveProgress(point => {
+								const steps = (point.steps ?? []).filter(
+									step => step.id !== id,
+								)
+								point.steps = [
+									...steps,
+									{ id, title, status },
+								].slice(-20)
+							}),
 					},
 					message => markReply(inflightKey, message).catch(() => {}),
 				),
-				keyMask(config, user),
+				masking,
 			)
 			// The first time this turn uses laddu's computer: a fresh link in their Home tab (and, the very
 			// first time ever, a note saying where it is).
@@ -623,7 +714,9 @@ async function handle(
 					suppressedNotices.clear()
 					agent.start(as).catch(() => {})
 				}
-				reply!.text?.(delta)
+				// Recovered providers may replay the entire answer in arbitrarily split deltas.
+				// Compare the final masked answer before showing any of it.
+				if (!recovery) reply!.text?.(delta)
 			}
 			const showAttribution = await attributionEnabled(user)
 			let currentAttribution: Attribution = {
@@ -666,6 +759,24 @@ async function handle(
 					resetTextGuard()
 					// Rebuilt each attempt: after a thread reset the fresh thread needs the whole conversation.
 					turn = retryInput ?? (await readInput())
+					if (interrupted) {
+						const blocked = blockedReason(interrupted)
+						if (
+							blocked ||
+							!recovery ||
+							recovery.audience !== turn.audience ||
+							!turn.recoveryVerified ||
+							!turn.sourceVersion ||
+							turn.empty ||
+							hasOpenApproval(key) ||
+							hasOpenQuestion(key) ||
+							hasPendingSignIn(key) ||
+							askedForKey(turnTarget, interrupted.startedAt)
+						) {
+							await reply.fail(blocked ?? cannotResume)
+							return
+						}
+					}
 					if (isPlainMessageTrigger(trigger) && turn.empty) {
 						await reply.discard()
 						return
@@ -683,12 +794,29 @@ async function handle(
 						return await retry.explain(staleRetry)
 					}
 					sourceVersion = turn.sourceVersion
+					const threadId = recovery
+						? recovery.agent === personal.agent
+							? recovery.threadId
+							: undefined
+						: session?.threadId
+					await beginCheckpoint(inflightKey, {
+						sourceTs: trigger.ts,
+						sourceVersion,
+						...recovery,
+						agent: personal.agent,
+						audience: turn.audience ?? "unknown",
+						threadId,
+					})
+					checkpointed = true
+					agent.signal.throwIfAborted()
 					result = await runTurn({
 						signal: agent.signal,
 						config: personal,
 						user,
 						audience: turn.audience,
-						threadId: session?.threadId,
+						threadId,
+						onThread,
+						onOutbox,
 						input,
 						files,
 						slack: {
@@ -721,7 +849,15 @@ async function handle(
 						session = undefined
 						steered.seen = trigger.ts
 					}
-					if (retry || !failure.retry || attempt >= MAX_ATTEMPTS)
+					if (
+						retry ||
+						!replaySafe ||
+						(await recordedEffects(inflightKey)) ||
+						!failure.retry ||
+						attempt >= MAX_ATTEMPTS ||
+						hasOpenApproval(key) ||
+						hasOpenQuestion(key)
+					)
 						throw new TurnFailed(failure)
 					const retryId = `turn-retry-${attempt}`
 					const waitingTitle = retryStepTitle(failure)
@@ -783,6 +919,10 @@ async function handle(
 					status: "in_progress",
 				})
 				const previous = result
+				await saveProgress(point => {
+					point.threadId = previous.threadId
+					point.files = previous.files.map(file => file.name)
+				})
 				let next: TurnResult
 				let resumeId: string | undefined = previous.threadId
 				for (let attempt = 1; ; attempt++) {
@@ -796,6 +936,8 @@ async function handle(
 							user,
 							audience: turn.audience,
 							threadId: resumeId,
+							onThread,
+							onOutbox,
 							input: nudge.prompt,
 							slack: {
 								channel: trigger.channel,
@@ -825,7 +967,17 @@ async function handle(
 							session = undefined
 							resumeId = undefined
 						}
-						if (retry || !failure.retry || attempt >= MAX_ATTEMPTS)
+						if (
+							retry ||
+							interrupted ||
+							subturnSteps ||
+							textGuardPassed ||
+							!failure.retry ||
+							attempt >= MAX_ATTEMPTS ||
+							hasOpenApproval(key) ||
+							hasOpenQuestion(key) ||
+							!(await recordedNoActions(inflightKey))
+						)
 							throw new TurnFailed(failure)
 						const retryId = `continue-${continuations + 1}-retry-${attempt}`
 						const waitingTitle = retryStepTitle(failure)
@@ -871,6 +1023,34 @@ async function handle(
 				result = { ...next, ...resolved }
 			}
 			agent.signal.throwIfAborted()
+			if (recovery) {
+				const mask = await masking
+				let text = missingText(recovery.shown, mask(result.text))
+				const latest =
+					(await currentTurn(inflightKey))?.checkpoint ?? recovery
+				for (const prior of [
+					...(latest.postedText ?? []),
+					...(turn.priorReplies ?? []),
+				])
+					text = missingText(prior, text)
+				const files = unsentFiles(result.files, latest)
+				result = {
+					...result,
+					files,
+					text:
+						text ||
+						(files.length
+							? ""
+							: "I have no new results to add. What’s still missing?"),
+				}
+			}
+			// Fence final delivery before saving the session cursor or writing to Slack. A
+			// restart between posting text and uploading files must never replay either.
+			await updateCheckpoint(inflightKey, point => {
+				point.threadId = result.threadId
+				point.files = result.files.map(file => file.name)
+				point.delivery = "sending"
+			})
 			if (!retry)
 				await saveSession(key, {
 					agent: personal.agent,
@@ -977,6 +1157,10 @@ async function handle(
 				problems.push(
 					`Not uploaded (empty, over 50 MB, or past 10 files): ${result.skipped.join(", ")}`,
 				)
+			if (!problems.length)
+				await saveProgress(point => {
+					point.delivery = "sent"
+				})
 			for (const problem of problems) {
 				await client.chat.postMessage({
 					channel: trigger.channel,
@@ -1024,6 +1208,8 @@ async function handle(
 			// saved agent (and OpenCode free-limit hits) get a picker for all three plans.
 			if (
 				!retry &&
+				replaySafe &&
+				!(await recordedEffects(inflightKey)) &&
 				(failure.kind === "auth" ||
 					failure.kind === "claude_auth" ||
 					failure.kind === "agy_auth" ||
@@ -1135,10 +1321,20 @@ async function handle(
 				await reply?.discard().catch(() => {})
 				return
 			}
+			if (checkpointed && !retry && !trigger.via && !quiet) {
+				interruption = failure.kind
+				if (failure.resetThread)
+					await saveProgress(point => {
+						point.threadId = undefined
+					})
+			}
+			const saved = interruption && (await currentTurn(inflightKey))
 			const message =
-				!retry && failure.resetThread
-					? `${failure.message} It starts fresh now; send your message again.`
-					: failure.message
+				saved && failure.kind !== "safety"
+					? `${failure.message.replace(/ Send your message again\.$/, "")} ${blockedReason(saved) ?? continueHint}`
+					: !retry && failure.resetThread
+						? `${failure.message} It starts fresh now; send your message again.`
+						: failure.message
 			if (reply)
 				await reply
 					.fail(message)
@@ -1185,7 +1381,10 @@ async function handle(
 				cancelSignInContinuations(key)
 			}
 			await agent.finish()
-			await markDone(inflightKey).catch(() => {})
+			await markDone(
+				inflightKey,
+				agent.signal.aborted ? undefined : interruption,
+			).catch(() => {})
 			finishEngineRetryRequest(retryRequest)
 		}
 	})
@@ -1264,59 +1463,50 @@ async function notifyDirectly(
 			.catch(() => {})
 }
 
-/**
- * Picks up turns a previous bot process didn't finish (it was restarted or crashed mid-answer):
- * closes their half-done reply and answers again. Call after stopping orphaned Codex runs.
- */
+/** Close orphaned streams once. Never start an interrupted request over on the user's behalf. */
 export async function resumeInterrupted(
 	client: WebClient,
 	config: BotConfig,
 	botUserId: string,
 ): Promise<void> {
-	for (const {
-		trigger,
-		startedAt,
-		reply,
-		list,
-		actions,
-		retryOnRestart,
-	} of await takeInterrupted()) {
-		// Starting over would do these again (a second DM, a second PR…), so it's left to them.
-		const retry =
-			retryOnRestart !== false &&
-			Date.now() - startedAt < RESUME_WITHIN_MS &&
-			!actions?.length
-		const note = actions?.length
-			? `_${systemName()} restarted mid-answer, after it had already:_\n${actions.map(action => `• ${action}`).join("\n")}\n_It didn't start over, so none of that happens twice. Send your message again for the rest._`
-			: retry
-				? `_${systemName()} restarted mid-answer; starting over below._`
-				: `_${systemName()} restarted mid-answer. Send your message again._`
-		if (reply)
-			await closeInterrupted(
-				client,
-				{
-					channel: trigger.channel,
-					threadTs: trigger.threadTs ?? trigger.ts,
-				},
-				reply,
-				note,
-			).catch(error =>
-				console.warn("[resume] couldn't close reply:", error),
-			)
-		// The list stays as it was; the retried turn updates it.
-		if (list)
-			keepList(
-				{
-					channel: trigger.channel,
-					threadTs: trigger.threadTs ?? trigger.ts,
-				},
-				list,
-			)
-		console.log(
-			`[resume] ${retry ? "retrying" : "dropping"} ${trigger.channel}:${trigger.ts}`,
+	for (const entry of await takeInterrupted()) {
+		const { trigger, reply, list, checkpoint } = entry
+		if (
+			trigger.userId === botUserId ||
+			(config.allowedUsers !== "*" &&
+				!config.allowedUsers.has(trigger.userId))
 		)
-		if (retry) void handle(client, config, botUserId, trigger)
-		else await react(client, trigger.channel, trigger.ts, "x")
+			continue
+		const target = {
+			channel: trigger.channel,
+			threadTs: trigger.threadTs ?? trigger.ts,
+		}
+		if (list) keepList(target, list)
+		if (
+			checkpoint?.delivery === "sent" ||
+			(trigger.untagged === "group" && !reply)
+		)
+			continue
+		const note = `_${systemName()} restarted mid-answer. ${blockedReason(entry) ?? (entry.interrupted ? continueHint : cannotResume)}_`
+		// A non-stream reply may already contain the final result. Never edit it away.
+		if (reply && (!checkpoint?.delivery || reply.streaming)) {
+			await closeInterrupted(client, target, reply, "\n\n" + note).catch(
+				error => console.warn("[resume] couldn't close reply:", error),
+			)
+		} else {
+			await client.chat
+				.postMessage({
+					channel: target.channel,
+					thread_ts: target.threadTs,
+					markdown_text: note,
+				})
+				.catch(error =>
+					console.warn(
+						"[resume] couldn't report interruption:",
+						error,
+					),
+				)
+		}
 	}
 }
 
@@ -1446,13 +1636,14 @@ export function registerHandlers(
 	// Slack ends the progress message on any click (a reply carries on in a new one on its next
 	// update) and shows "Stopping…" until the status changes: it goes back to working for anyone
 	// else's, and a click that stopped nothing tells the clicker whose work it is.
-	app.event("agent_session_stopped", async ({ event, client }) => {
+	app.event("agent_session_stopped", async ({ event, client, context }) => {
 		if (!isAllowed(event.user)) return
 		// Without one, it was the Stop of a code channel.
 		const threadTs = event.thread_ts ?? WHOLE_CHANNEL
 		const stopped = agentSessions.stop(event.channel, threadTs, event.user)
 		const key = sessionKey(event.channel, threadTs, event.user)
 		const cancelled = [
+			context?.teamId && cancelInterrupted(context.teamId, key),
 			cancelSignInContinuations(key),
 			cancelEngineRetry(key),
 		].some(Boolean)
@@ -1858,9 +2049,9 @@ export function scheduledRunner(
 		].join("\n")
 		let agentName: BotConfig["agent"] | undefined
 		// What this run does outside: a usage pause after any of it means it can't simply run again.
-		const watched = watchScheduled(
-			sessionKey(job.channel, job.threadTs, user.userId),
-		)
+		const scheduledKey = sessionKey(job.channel, job.threadTs, user.userId)
+		const startedAt = Date.now()
+		const watched = watchScheduled(scheduledKey)
 		// Whether the agent took any step (a command, a tool, an edit), in any attempt: it could have
 		// changed something the bot never saw, so the run only counts as having done nothing outside
 		// while this stays false and nothing outside was recorded.
@@ -1948,7 +2139,12 @@ export function scheduledRunner(
 					} catch (error) {
 						const failure = classify(error)
 						if (failure.resetThread) resumeId = undefined
-						if (!failure.retry || attempt >= SCHEDULED_MAX_ATTEMPTS)
+						if (
+							hasOpenApproval(scheduledKey, startedAt) ||
+							watched.actions.length ||
+							!failure.retry ||
+							attempt >= SCHEDULED_MAX_ATTEMPTS
+						)
 							throw new TurnFailed(failure)
 						const delayMs = failure.retryAfterMs * attempt
 						console.warn(
@@ -1968,7 +2164,7 @@ export function scheduledRunner(
 					text: result.text,
 					steps: subturnSteps,
 					requests: [job.task],
-					waitingOnUser: false,
+					waitingOnUser: hasOpenApproval(scheduledKey, startedAt),
 					continuations,
 					withheldFiles: result.files.map(file => file.name),
 				})
@@ -1987,8 +2183,13 @@ export function scheduledRunner(
 				})
 				result = { ...next, ...resolved }
 			}
+			// The card is the reply while approval is outstanding. Do not post a
+			// provider's premature completion or ask again on a retry.
 			const silent =
-				result.text.trim() === "[SILENT]" && !result.files.length
+				!result.files.length &&
+				(result.text.trim() === "[SILENT]" ||
+					(job.post === "thread" &&
+						hasOpenApproval(scheduledKey, startedAt)))
 			console.log(
 				`[scheduler] ${job.id} "${job.name}" ran${silent ? " (silent)" : ""}`,
 			)
@@ -2027,6 +2228,7 @@ export function scheduledRunner(
 				`[scheduler] ${job.id} "${job.name}" failed (${failure.kind}):`,
 				error,
 			)
+			if (hasOpenApproval(scheduledKey, startedAt)) return "partial"
 			const pauseable =
 				failure.kind === "usage_limit" ||
 				failure.kind === "free_limit" ||

@@ -50,13 +50,17 @@ import {
 	wordsFor,
 	type ApprovalPayload,
 } from "../slack/approvals"
-import { markAction, markScheduledAction } from "../inflight"
+import {
+	beginPost,
+	unsentFiles,
+	markAction,
+	markScheduledAction,
+} from "../inflight"
 import { sessionKey } from "../sessions"
 import {
 	askedFor,
 	changedOutside,
 	needsOk,
-	outsideAction,
 	targetsOf,
 	type ApiRequest,
 	type Known,
@@ -899,7 +903,16 @@ async function handlePost(
 	const person = { teamId: caller.teamId, userId: caller.userId }
 	try {
 		const as = await postAs(person)
-		const parts = text ? chunkMarkdown(text) : []
+		const post = caller.scheduled ? undefined : await beginPost(caller)
+		const freshText = post?.point?.postedText?.includes(text) ? "" : text
+		const freshFiles = unsentFiles(
+			(files as { name: string; data: string }[]).map(file => ({
+				name: file.name,
+				data: Uint8Array.fromBase64(file.data),
+			})),
+			post?.point,
+		)
+		const parts = freshText ? chunkMarkdown(freshText) : []
 		for (let i = 0; i < parts.length; i++)
 			await postMarkdownMessage(deps.client, {
 				channel: caller.channel,
@@ -912,12 +925,10 @@ async function handlePost(
 			deps.client,
 			caller.channel,
 			caller.threadTs,
-			(files as { name: string; data: string }[]).map(file => ({
-				name: file.name,
-				data: Uint8Array.fromBase64(file.data),
-			})),
+			freshFiles,
 			as,
 		)
+		await post?.confirm(freshText, freshFiles)
 		return reply(
 			200,
 			"Posted in the thread. Carry on; don't repeat it in your final reply.",
@@ -1225,11 +1236,13 @@ async function guarded(
 		} catch (error) {
 			return failed(error, "Slack (asking for their OK)")
 		}
-	const response = await dispatch(fresh(), caller, deps, attribution)
-	const done = response.ok ? outsideAction(described) : null
-	if (done && !caller.scheduled)
-		await markAction(session, done).catch(() => {})
-	return response
+	// Record the intent before dispatch. A crash or lost response cannot prove a write failed.
+	const actionTaken =
+		!caller.scheduled &&
+		!(resource === "slack" && action === "post") &&
+		changedOutside(described)
+	if (actionTaken) await markAction(session, actionTaken)
+	return dispatch(fresh(), caller, deps, attribution)
 }
 
 /**

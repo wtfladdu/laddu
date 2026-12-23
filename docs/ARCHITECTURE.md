@@ -789,12 +789,14 @@ Adapted from [Hermes Agent](https://github.com/nousresearch/hermes-agent) (MIT, 
   connection (one retry after 15 s; Codex already retried), Docker trouble (one retry), not signed
   in (connect it under Settings on the Home tab), anything else (the error's first line). Retries
   show as a failed step in the reply.
-- **Restarts mid-answer.** Every turn is recorded in `.data/inflight.json` until it ends. On startup
-  (after stopping orphaned Codex runs) the bot closes replies it left open, marking spinning steps
-  failed, and answers turns younger than 30 minutes again; older ones get "please ask again".
-  A turn that already changed something outside (a DM, a post, a push, a scheduled task: each
-  successful bot API request that does, per src/agent/actions.ts) isn't started over, so nothing
-  happens twice; its reply lists what it did and asks them to send the message again.
+- **Interrupted answers.** The bot keeps the active turn and its progress in the private
+  `.data/inflight.json` file. After a restart it closes the orphaned reply once. After a provider
+  failure or restart, the requester can tag the bot again in the same thread for up to 24 hours.
+  The bot checks the workspace, audience and original Slack message before using the saved provider
+  conversation, steps, to-dos and outbox paths. It filters text already posted and checks file
+  contents against confirmed uploads. An uncertain delivery or outside action requires clarification.
+  Stop clears the checkpoint. An explicit new request supersedes it. Pending approval cards keep
+  their original owner, including on scheduled runs. A tag never approves an action.
 
 ## The brain: Codex on each person's ChatGPT plan
 

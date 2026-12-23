@@ -149,9 +149,9 @@ await Promise.all([
 	loadCodeChannels(),
 ])
 
-await app.start()
-// Turns the previous process was in the middle of: close their replies and answer again.
+// Park the previous process’s turns before a reconnect can deliver new messages.
 await resumeInterrupted(app.client, config, auth.user_id!)
+await app.start()
 startScheduler(
 	sharedScheduleRunner(
 		app.client,
