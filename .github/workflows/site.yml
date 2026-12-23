@@ -62,7 +62,12 @@ jobs:
       - name: laddu.wtf has this version
         # The old one can still be cached for a few seconds, so look again for up to a minute.
         run: |
-          same() { curl -fsS "https://laddu.wtf/$1" -o /tmp/live && cmp /tmp/live "$2"; }
+          # Bypass an edge response cached before this deployment. The query is ignored by the
+          # static routes but gives the CDN a fresh cache key for the version being checked.
+          same() {
+            curl -fsS "https://laddu.wtf/$1?laddu_deploy=$GITHUB_SHA" -o /tmp/live &&
+              cmp /tmp/live "$2"
+          }
           for _ in $(seq 12); do
             same "" .vercel/output/static/index.html && same i apps/cli/install.sh && exit 0
             sleep 5

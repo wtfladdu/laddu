@@ -62,9 +62,11 @@ jobs:
         if: github.event_name != 'pull_request' && env.DONE != '1'
         # The registry sometimes loses a layer it said it had; pushing again sends it.
         run: |
-          for try in 1 2 3; do
+          for try in 1 2 3 4 5; do
             docker push "$PART" && exit 0
-            sleep 20
+            # GHCR can briefly report an uploaded layer as unknown while its backing store
+            # catches up. Retry with a longer delay instead of failing the whole matrix job.
+            sleep $((try * 20))
           done
           exit 1
 

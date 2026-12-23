@@ -53,6 +53,10 @@ bun run typecheck   # every app
 bun run test        # every app's tests
 ```
 
+`bun install` enables the repository pre-push hook. It runs both commands above before allowing a
+push, so type errors and test failures are found locally instead of after a remote PR update. If
+hooks were disabled in an existing checkout, enable them with `git config core.hooksPath .githooks`.
+
 Run tests with `bun run test`, from the root or inside an app. Don't run `bun test` from the root:
 apps/api's test preload (`apps/api/test-setup.ts`) gives tests their own data directory, and the
 root run skips it, so tests could write into a running bot's data.
