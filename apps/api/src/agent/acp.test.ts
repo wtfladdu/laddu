@@ -316,3 +316,68 @@ for await (const chunk of Bun.stdin.stream().pipeThrough(new TextDecoderStream()
 	expect(deltas).toEqual(["Hello ", "world!"])
 	expect(result.text).toBe("Hello world!")
 })
+const lifecycleAcp = (mode: string) => ({
+	command: [Bun.argv[0]!, "-e", LIFECYCLE_ACP],
+	env: { FIXTURE_MODE: mode },
+	cwd: "/tmp",
+	mcpServers: [],
+	stop: async () => {},
+})
+
+test.each(["agy", "opencode"] as const)(
+	"%s ACP fixture returns a stable answer and handles an empty reply",
+	async provider => {
+		for (const [mode, expected] of [
+			["answer", "fixture answer"],
+			["empty", ""],
+		] as const) {
+			const result = await runAcpTurn(lifecycleAcp(mode), {
+				prompt: [{ type: "text", text: `${provider} fixture` }],
+				onItem: () => {},
+			})
+			expect(result).toMatchObject({
+				sessionId: "fixture-session",
+				text: expected,
+			})
+		}
+	},
+)
+
+test("ACP fixture cancels the current prompt before accepting a follow-up", async () => {
+	let steerable: ((prompt: AcpContentBlock[]) => boolean) | null = null
+	const pending = runAcpTurn(lifecycleAcp("steer"), {
+		prompt: [{ type: "text", text: "start" }],
+		onItem: () => {},
+		onSteerable: steer => {
+			steerable = steer
+		},
+	})
+	await Bun.sleep(30)
+	// The fixture leaves the first prompt open until the harness asks it to steer.
+	expect(steerable).not.toBeNull()
+	// This callback is installed synchronously before session/prompt is sent, so the real
+	// cancellation path is exercised without a provider account.
+	expect(steerable!([{ type: "text", text: "follow up" }])).toBe(true)
+	const result = await pending
+	expect(result.text).toBe("steered answer")
+})
+
+test("ACP fixture aborts a running prompt and does not turn Stop into an answer", async () => {
+	const controller = new AbortController()
+	let stopped = false
+	const agent = {
+		...lifecycleAcp("steer"),
+		stop: async () => {
+			stopped = true
+		},
+	}
+	const pending = runAcpTurn(agent, {
+		prompt: [{ type: "text", text: "start" }],
+		signal: controller.signal,
+		onItem: () => {},
+	})
+	await Bun.sleep(30)
+	controller.abort(new Error("stopped"))
+	await expect(pending).rejects.toThrow("stopped")
+	expect(stopped).toBe(true)
+})

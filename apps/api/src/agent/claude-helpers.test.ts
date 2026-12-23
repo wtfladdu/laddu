@@ -146,3 +146,31 @@ test("a background command doesn't hold the turn open", async () => {
 	])
 	expect(text).toBe("The site is up.")
 })
+
+test("an empty Claude result has a deterministic user-facing fallback", async () => {
+	const { text, steps } = await turn([result("")])
+	expect(text).toBe("_(Claude Code finished without a reply.)_")
+	expect(steps).toEqual([])
+})
+
+test("Claude auth and usage fixtures become typed failures", async () => {
+	await expect(
+		turn([
+			{ type: "assistant", error: "authentication_failed" },
+			{
+				...result("Authentication failed"),
+				is_error: true,
+			},
+		]),
+	).rejects.toThrow("Not signed in to Claude")
+
+	await expect(
+		turn([
+			{ type: "assistant", error: "rate_limit" },
+			{
+				...result("Try again in 10 minutes."),
+				is_error: true,
+			},
+		]),
+	).rejects.toThrow("Try again in 10 minutes.")
+})
