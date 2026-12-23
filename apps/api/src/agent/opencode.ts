@@ -133,7 +133,7 @@ type Listed = ModelOption & { offer: Offer }
 const catalog = new ModelCache<Listed[]>()
 
 /** Forgets the cached OpenCode model catalog (e.g. on manual refresh). */
-export const forgetOpenCodeModels = (_user: TurnUser) => {
+export function forgetOpenCodeModels(_user: TurnUser) {
 	catalog.forget()
 }
 

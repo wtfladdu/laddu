@@ -193,7 +193,7 @@ export function listCodexModels(
 }
 
 /** Forgets their model list (after they sign in or out, or on manual refresh). */
-export const forgetCodexModels = (user: TurnUser) => {
+export function forgetCodexModels(user: TurnUser) {
 	models.forget(`${user.teamId}-${user.userId}`)
 }
 
