@@ -54,6 +54,7 @@ export type Inflight = {
 const file = `${paths.dataDir}/inflight.json`
 let entries: Record<string, Inflight> | null = null
 let chain: Promise<unknown> = Promise.resolve()
+const scheduledPosts = new Map<string, string[]>()
 
 /** Applies a change and saves, one at a time so concurrent turns don't lose each other's writes. */
 function change(apply: (all: Record<string, Inflight>) => void): Promise<void> {
@@ -81,6 +82,24 @@ const destination = (trigger: Trigger) => ({
 	...trigger,
 	threadTs: trigger.threadTs ?? trigger.ts,
 })
+
+/** Records a direct Slack post made by a scheduled turn so its final answer cannot repeat it. */
+export function recordScheduledPost(target: Destination, text: string) {
+	if (!text.trim()) return
+	const key = sessionKey(target.channel, target.threadTs, target.userId)
+	scheduledPosts.set(
+		key,
+		[...(scheduledPosts.get(key) ?? []), text.slice(0, 12_000)].slice(-10),
+	)
+}
+
+/** Takes direct posts made by this scheduled turn before the scheduler publishes its final reply. */
+export function takeScheduledPosts(target: Destination) {
+	const key = sessionKey(target.channel, target.threadTs, target.userId)
+	const posts = scheduledPosts.get(key) ?? []
+	scheduledPosts.delete(key)
+	return posts
+}
 
 const RETENTION_MS = 24 * 60 * 60_000
 

@@ -1,6 +1,9 @@
 /** Someone's own logo for a key, skill or automation: showing it, and picking one. */
 import { ImageUpIcon, Loader2Icon, XIcon } from "lucide-react"
 import { type ReactNode, useEffect, useRef, useState } from "react"
+import { Button } from "./ui/button"
+import { Input } from "./ui/input"
+import { Label } from "./ui/label"
 
 export type Logo = { picture?: string; site?: string }
 
@@ -219,19 +222,20 @@ export function usePicture(was: Logo = {}) {
 export function LogoButton({
 	picture,
 	name = "",
+	site = picture.site,
 	large,
 	children,
 }: {
 	picture: ReturnType<typeof usePicture>
 	name?: string
+	site?: string
 	large?: boolean
 	/** Until there's a logo. */
 	children: ReactNode
 }) {
 	const picker = useRef<HTMLInputElement>(null)
 	const over = useDropped(true, picture.take)
-	const src =
-		picture.src || (name || picture.site ? iconAt(name, picture.site) : "")
+	const src = picture.src || (name || site ? iconAt(name, site) : "")
 	const [settled, setSettled] = useState(src)
 	const [found, setFound] = useState<{ src: string; ok: boolean } | null>(
 		null,
@@ -300,5 +304,61 @@ export function LogoButton({
 				}}
 			/>
 		</span>
+	)
+}
+
+/** Where the logo comes from when there is no uploaded picture. */
+export function LogoSite({
+	picture,
+	site,
+	onChange,
+	readOnly = false,
+}: {
+	picture: ReturnType<typeof usePicture>
+	site: string
+	onChange: (site: string) => void
+	readOnly?: boolean
+}) {
+	return (
+		<div className="grid gap-2">
+			<Label htmlFor="logo-site">
+				Website
+				<span className="text-muted-foreground font-normal">
+					optional, for its logo
+				</span>
+			</Label>
+			<Input
+				id="logo-site"
+				maxLength={200}
+				inputMode="url"
+				autoCapitalize="none"
+				autoComplete="off"
+				spellCheck={false}
+				placeholder="linear.app"
+				readOnly={readOnly}
+				value={site}
+				onChange={event => onChange(event.target.value)}
+			/>
+			{picture.src && (
+				<p className="text-muted-foreground flex flex-wrap items-center gap-x-2 text-[13px]">
+					Your picture is used instead.
+					{!readOnly && (
+						<Button
+							variant="link"
+							size="sm"
+							className="h-auto p-0 text-[13px]"
+							onClick={picture.clear}
+						>
+							Remove picture
+						</Button>
+					)}
+				</p>
+			)}
+			{picture.problem && (
+				<p role="alert" className="text-destructive text-[13px]">
+					{picture.problem}
+				</p>
+			)}
+		</div>
 	)
 }

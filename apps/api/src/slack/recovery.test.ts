@@ -187,7 +187,10 @@ test("a bare re-mention resumes the failed request and posts only missing text",
 	const f = setup()
 	try {
 		await f.send(first, "<@UBOT> Check the report")
-		await f.send("100.003", "<@UBOT>")
+		await f.send(
+			"100.003",
+			"<@UBOT> Continue the message which would have needed the approval.",
+		)
 		expect(f.calls[1]?.threadId).toBe("first-provider-thread")
 		expect(f.calls[1]?.input).toContain("/workspace/slack-outbox/prior")
 		expect(f.calls[1]?.input).toContain("Verify remaining rows")
@@ -416,9 +419,13 @@ test("scheduled approvals survive restart and a colleague’s tag uses the poste
 		resetApprovalsCache()
 		await loadApprovals()
 		await f.restart()
-		await f.send("100.003", "<@UBOT>")
+		await f.send(
+			"100.003",
+			"<@UBOT> Continue the message which would have needed the approval.",
+		)
 		expect(f.run).toHaveBeenCalledTimes(1)
 		expect(f.notices[0]).toContain("6 requests are waiting for <@URUNNER>")
+		expect(f.notices[0]).toContain("This request belongs to <@URUNNER>")
 		expect(f.notices[0]).not.toContain("private payload")
 		expect(pendingApprovalsInThread({ ...runner, teamId: "T2" })).toBe("")
 		expect(
@@ -441,6 +448,11 @@ test("bare and simple mentions resume, new instructions and other addressees do 
 	for (const [text, expected] of [
 		["<@UBOT|dot>?", true],
 		["<@UBOT> keep going", true],
+		[
+			"<@UBOT> Continue the message which would have needed the approval.",
+			true,
+		],
+		["<@UBOT> resume what you were doing", true],
 		["<@UBOT> continue with a different request", false],
 		["<@UBOT> <@U2>", false],
 		["<@UBOT> STOP", false],

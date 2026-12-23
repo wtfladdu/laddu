@@ -5,6 +5,7 @@ import * as tools from "../agent/tools"
 import { paths, type BotConfig } from "../config"
 import { resetShares, shares } from "../shares"
 import { resetMembers } from "../slack/shares"
+import { logosApi } from "./logos"
 import { skillsApi } from "./skills"
 
 const teamId = "TWEB11111"
@@ -112,6 +113,18 @@ async function call(
 	)
 	return { status: response!.status, body: await response!.json() }
 }
+async function saveLogo(person: typeof owner, body: object) {
+	const response = await logosApi(
+		new Request("http://laddu/api/logos/save", {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+		"/api/logos/save",
+		person,
+		{ config, client, isAllowed: () => true },
+	)
+	return { status: response!.status, body: await response!.json() }
+}
 /** The owner shares `research`; returns the share's ID. */
 async function share(to = "CSALES111") {
 	const draft = await call(owner, "/share", { name: "research", to })
@@ -126,6 +139,35 @@ const readable = (path: string) =>
 	)
 const file = readable
 const added = () => file("skills/channel-csales111-uowner111/research/SKILL.md")
+
+test("a skill can use a validated website logo and clear it", async () => {
+	expect(
+		(
+			await saveLogo(owner, {
+				kind: "skill",
+				id: "research",
+				site: "https://linear.app/docs",
+			})
+		).status,
+	).toBe(200)
+	expect((await call(owner, "")).body.own[0].logo).toEqual({
+		site: "linear.app",
+	})
+	expect(
+		(
+			await saveLogo(owner, {
+				kind: "skill",
+				id: "research",
+				site: "not a website",
+			})
+		).status,
+	).toBe(400)
+	expect(
+		(await saveLogo(owner, { kind: "skill", id: "research", site: "" }))
+			.status,
+	).toBe(200)
+	expect((await call(owner, "")).body.own[0].logo).toEqual({})
+})
 
 test("sharing shows exactly who it reaches, and nothing is shared until it's confirmed", async () => {
 	const draft = await call(owner, "/share", {

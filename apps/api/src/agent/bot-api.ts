@@ -55,6 +55,7 @@ import {
 	unsentFiles,
 	markAction,
 	markScheduledAction,
+	recordScheduledPost,
 } from "../inflight"
 import { sessionKey } from "../sessions"
 import {
@@ -660,14 +661,22 @@ async function handleSlack(
 						400,
 						"Give a method and optional identity (auto, user, laddu).",
 					)
-				const result = JSON.stringify(
-					await callSlack(deps.client, person, {
-						method: input.method,
-						args: input.args,
-						as: input.as as string | undefined,
-						footer: attribution,
-					}),
+				const slackResult = await callSlack(deps.client, person, {
+					method: input.method,
+					args: input.args,
+					as: input.as as string | undefined,
+					scheduled: caller.scheduled,
+					footer: attribution,
+				})
+				if (
+					caller.scheduled &&
+					input.as !== "user" &&
+					input.method === "chat.postMessage" &&
+					object(input.args) &&
+					typeof input.args.text === "string"
 				)
+					recordScheduledPost(caller, input.args.text)
+				const result = JSON.stringify(slackResult)
 				if (result.length > 400_000)
 					return reply(
 						413,
@@ -1173,7 +1182,14 @@ async function guarded(
 		method: request.method,
 		path: url.pathname,
 		body,
-		asPerson: await goesOutAsPerson(resource, action, body, person, deps),
+		asPerson: await goesOutAsPerson(
+			resource,
+			action,
+			body,
+			person,
+			deps,
+			caller.scheduled,
+		),
 		slackWrite:
 			resource === "slack" &&
 			action === "api" &&
@@ -1302,6 +1318,7 @@ async function goesOutAsPerson(
 	body: Record<string, unknown> | null,
 	person: { teamId: string; userId: string },
 	deps: Deps,
+	scheduled = false,
 ): Promise<boolean> {
 	if (resource !== "slack") return false
 	if (action === "dm") {
@@ -1328,6 +1345,8 @@ async function goesOutAsPerson(
 				spec,
 				as,
 				Boolean(await slackSignIn.userToken(person)),
+				scheduled,
+				spec.write,
 			) === "user"
 		)
 	}

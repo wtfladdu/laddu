@@ -15,6 +15,12 @@ export function continuationMention(trigger: Trigger, botUserId: string) {
 		!words ||
 		/^(?:(?:can|could|would) you )?(?:please )?(?:continue|resume|keep going|go on|finish(?: it| this)?|try again|retry|pick (?:it |this )?up)(?: (?:from )?where you (?:left off|stopped))?(?: please)?$/i.test(
 			words,
+		) ||
+		/^(?:(?:can|could|would) you )?(?:please )?(?:continue|resume|pick up|finish) the (?:message|request|answer|work|task)(?: (?:that|which|where)\b.*)?(?: please)?$/i.test(
+			words,
+		) ||
+		/^(?:(?:can|could|would) you )?(?:please )?(?:continue|resume|pick up) what you were doing(?: please)?$/i.test(
+			words,
 		)
 	)
 }

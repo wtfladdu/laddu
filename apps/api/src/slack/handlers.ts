@@ -130,6 +130,7 @@ import {
 	recordedEffects,
 	unsentFiles,
 	takeInterrupted,
+	takeScheduledPosts,
 	watchScheduled,
 } from "../inflight"
 import {
@@ -2045,7 +2046,7 @@ export function scheduledRunner(
 			"",
 			`Task: ${job.task}`,
 			"",
-			`Do it now. Your reply is posted ${where} as-is${job.post === "dm" ? "" : `; mention <@${job.userId}> if it's a reminder or needs their attention`}. If there's nothing worth posting this time (e.g. nothing changed), reply exactly [SILENT].`,
+			`Do it now. Your reply is posted ${where} as-is${job.post === "dm" ? "" : `; mention <@${job.userId}> if it's a reminder or needs their attention`}. Do not call slack send or chat.postMessage to publish the report; return the report as your final reply so laddu posts it once. If there's nothing worth posting this time (e.g. nothing changed), reply exactly [SILENT].`,
 		].join("\n")
 		let agentName: BotConfig["agent"] | undefined
 		// What this run does outside: a usage pause after any of it means it can't simply run again.
@@ -2155,9 +2156,24 @@ export function scheduledRunner(
 					}
 				}
 			}
+			const suppressDirectPosts = (turn: TurnResult): TurnResult => {
+				const posted = takeScheduledPosts({
+					...user,
+					channel: job.channel,
+					threadTs: job.threadTs,
+				})
+				if (!posted.length) return turn
+				let text = turn.text
+				for (const prior of posted) text = missingText(prior, text)
+				return {
+					...turn,
+					text: text.trim() || (turn.files.length ? "" : "[SILENT]"),
+				}
+			}
 			let result = await runScheduledTurn(
 				[await nameNote(user), input].filter(Boolean).join("\n\n"),
 			)
+			result = suppressDirectPosts(result)
 			clearUsagePause(user, personal.agent)
 			for (let continuations = 0; ; continuations++) {
 				const nudge = earlyStopContinuation({
@@ -2173,9 +2189,8 @@ export function scheduledRunner(
 					`[scheduler] ${job.id} auto-continuing (${continuations + 1}/${MAX_CONTINUATIONS}): ${nudge.reason}`,
 				)
 				const previous = result
-				const next = await runScheduledTurn(
-					nudge.prompt,
-					previous.threadId,
+				const next = suppressDirectPosts(
+					await runScheduledTurn(nudge.prompt, previous.threadId),
 				)
 				const resolved = resolveContinuationFiles(previous, next, {
 					reason: nudge.reason,
@@ -2222,6 +2237,12 @@ export function scheduledRunner(
 			}).catch(() => {})
 			return "done"
 		} catch (error) {
+			// A failed scheduled turn must not leak a direct post into the next run.
+			takeScheduledPosts({
+				...user,
+				channel: job.channel,
+				threadTs: job.threadTs,
+			})
 			const failure =
 				error instanceof TurnFailed ? error.failure : classify(error)
 			console.error(

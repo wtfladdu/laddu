@@ -431,8 +431,11 @@ export function identityFor(
 	spec: Pick<Method, "identity">,
 	as: string | undefined,
 	connected: boolean,
+	scheduled = false,
+	write = false,
 ): "user" | "laddu" {
 	if (as === "laddu" || as === "user") return as
+	if (scheduled && write && spec.identity === "either") return "laddu"
 	if (spec.identity === "laddu") return "laddu"
 	return connected || spec.identity === "user" ? "user" : "laddu"
 }
@@ -443,7 +446,13 @@ const ATTRIBUTED_POSTS = new Set(["chat.postMessage", "chat.scheduleMessage"])
 export async function callSlack(
 	client: SlackClient,
 	person: Person,
-	input: { method: string; args?: unknown; as?: string; footer?: string },
+	input: {
+		method: string
+		args?: unknown
+		as?: string
+		footer?: string
+		scheduled?: boolean
+	},
 ) {
 	const spec = methods[input.method]
 	if (!Object.hasOwn(methods, input.method) || !spec)
@@ -464,7 +473,13 @@ export async function callSlack(
 		if (args[key] === undefined || args[key] === null || args[key] === "")
 			throw new SlackToolError(`Missing ${key} for ${input.method}.`)
 	const saved = await connection(person)
-	const identity = identityFor(spec, input.as, Boolean(saved))
+	const identity = identityFor(
+		spec,
+		input.as,
+		Boolean(saved),
+		input.scheduled,
+		spec.write,
+	)
 	if (
 		(spec.identity === "user" && identity !== "user") ||
 		(spec.identity === "laddu" && identity !== "laddu")
