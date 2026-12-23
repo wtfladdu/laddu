@@ -29,6 +29,7 @@ import {
 	useState,
 } from "react"
 import { ask, attempt, forget, known, prefetch, useData, useTask } from "./lib"
+import { squarePicture, useDropped } from "./logo"
 import antigravity from "./logos/antigravity.svg"
 import claude from "./logos/claude.svg"
 import microsoft from "./logos/microsoft.svg"
@@ -547,34 +548,6 @@ function AgentSettings({
 	)
 }
 
-/** Slack shows it small and square, so it's made small and square here before it's sent. */
-async function squarePicture(file: File): Promise<string> {
-	const image = await createImageBitmap(file).catch(() => {
-		throw new Error("Couldn’t read that picture. Try a PNG or JPEG.")
-	})
-	const side = Math.min(image.width, image.height)
-	const canvas = new OffscreenCanvas(512, 512)
-	canvas
-		.getContext("2d")!
-		.drawImage(
-			image,
-			(image.width - side) / 2,
-			(image.height - side) / 2,
-			side,
-			side,
-			0,
-			0,
-			512,
-			512,
-		)
-	const bytes = new Uint8Array(
-		await (await canvas.convertToBlob({ type: "image/png" })).arrayBuffer(),
-	)
-	let text = ""
-	for (const byte of bytes) text += String.fromCharCode(byte)
-	return btoa(text)
-}
-
 function LookEdit({
 	look,
 	onClose,
@@ -587,7 +560,6 @@ function LookEdit({
 	const [name, setName] = useState(look.name)
 	const [file, setFile] = useState<File | null>(null)
 	const [problem, setProblem] = useState<string | null>(null)
-	const [over, setOver] = useState(false)
 	const [preview, setPreview] = useState<string | null>(null)
 	const picker = useRef<HTMLInputElement>(null)
 	useEffect(() => {
@@ -596,47 +568,10 @@ function LookEdit({
 		setPreview(url)
 		return () => URL.revokeObjectURL(url)
 	}, [file])
-	// Dropped anywhere on the page or pasted. One that misses must not make the browser open it.
-	useEffect(() => {
-		if (!look.canUpload) return
-		const take = (files: FileList | undefined) => {
-			const picture = [...(files ?? [])].find(one =>
-				one.type.startsWith("image/"),
-			)
-			if (picture) setFile(picture)
-			setProblem(picture ? null : "That isn’t a picture.")
-		}
-		const hasFiles = (event: DragEvent) =>
-			!!event.dataTransfer?.types.includes("Files")
-		const drag = (event: DragEvent) => {
-			if (!hasFiles(event)) return
-			event.preventDefault()
-			setOver(true)
-		}
-		// Leaving the page has nowhere it's going to; moving between elements does.
-		const leave = (event: DragEvent) =>
-			!event.relatedTarget && setOver(false)
-		const drop = (event: DragEvent) => {
-			setOver(false)
-			if (!hasFiles(event)) return
-			event.preventDefault()
-			take(event.dataTransfer?.files)
-		}
-		const paste = (event: ClipboardEvent) => {
-			if (event.clipboardData?.files.length)
-				take(event.clipboardData.files)
-		}
-		addEventListener("dragover", drag)
-		addEventListener("dragleave", leave)
-		addEventListener("drop", drop)
-		addEventListener("paste", paste)
-		return () => {
-			removeEventListener("dragover", drag)
-			removeEventListener("dragleave", leave)
-			removeEventListener("drop", drop)
-			removeEventListener("paste", paste)
-		}
-	}, [look.canUpload])
+	const over = useDropped(look.canUpload, picture => {
+		if (picture) setFile(picture)
+		setProblem(picture ? null : "That isn’t a picture.")
+	})
 	const picture = (
 		<img
 			src={preview ?? look.picture ?? "/_laddu/bot-picture"}
@@ -653,7 +588,9 @@ function LookEdit({
 			submit={async () => {
 				await ask("/api/settings/look", {
 					name,
-					...(file ? { picture: await squarePicture(file) } : {}),
+					...(file
+						? { picture: await squarePicture(file, 512) }
+						: {}),
 				})
 				await onDone()
 			}}

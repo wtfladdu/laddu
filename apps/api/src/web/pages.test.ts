@@ -7,6 +7,7 @@ import { type BotConfig, paths } from "../config"
 import { SlackAutomations } from "../slack/automations"
 import { resetMembers } from "../slack/shares"
 import { inWords, automationsApi } from "./automations"
+import { logosApi } from "./logos"
 import { memoryApi } from "./memory"
 import { settingsApi } from "./settings"
 
@@ -84,7 +85,7 @@ async function call(
 		`http://laddu${path}`,
 		body && { method: "POST", body: JSON.stringify(body) },
 	)
-	for (const api of [automationsApi, memoryApi, settingsApi]) {
+	for (const api of [automationsApi, logosApi, memoryApi, settingsApi]) {
 		const answer = await api(request, path.split("?")[0]!, person, deps())
 		if (answer) return { status: answer.status, body: await answer.json() }
 	}
@@ -248,4 +249,23 @@ test("Settings and new replies remember each agent's model across switches until
 		models.mockRestore()
 		await call(sam, path, { reset: true })
 	}
+})
+
+test("only people who can edit a shared automation change its logo, for everyone", async () => {
+	const [mine] = await list(sam)
+	const save = (person: typeof sam, more: object) =>
+		call(person, "/api/logos/save", {
+			kind: "automation",
+			id: mine.id,
+			...more,
+		})
+	await call(sam, "/api/automations/share", { ...mine, editors: [] })
+	expect((await save(priya, { site: "linear.app" })).status).toBe(403)
+	expect((await save(leo, { site: "linear.app" })).status).toBe(403)
+	expect((await save(sam, { site: "https://linear.app/x" })).status).toBe(200)
+	expect((await list(priya))[0].logo).toEqual({ site: "linear.app" })
+	expect((await save(sam, { site: "nope" })).status).toBe(400)
+	expect((await save(sam, { picture: btoa("no") })).status).toBe(400)
+	expect((await save(sam, { site: "" })).status).toBe(200)
+	expect((await list(priya))[0].logo).toEqual({})
 })

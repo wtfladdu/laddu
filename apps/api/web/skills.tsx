@@ -9,6 +9,7 @@ import {
 	CopyPlusIcon,
 	FileCode2Icon,
 	FileTextIcon,
+	ImageIcon,
 	PencilIcon,
 	PlusIcon,
 	SparklesIcon,
@@ -38,6 +39,7 @@ import {
 	Tag,
 	toneOf,
 } from "./parts"
+import { type Logo, LogoEdit, OwnLogo } from "./logo"
 import { Segmented } from "./segmented"
 import { Share } from "./share"
 import { Button } from "./ui/button"
@@ -46,7 +48,12 @@ import { DropdownMenuItem, DropdownMenuSeparator } from "./ui/dropdown-menu"
 import { Label } from "./ui/label"
 import { Skeleton } from "./ui/skeleton"
 
-type Own = { name: string; description: string; linked: boolean }
+type Own = {
+	name: string
+	description: string
+	linked: boolean
+	logo?: Logo
+}
 type Shared = {
 	id: string
 	name: string
@@ -73,6 +80,7 @@ type Overview = { own: Own[]; shared: Shared[]; sharing: Sharing[] }
 type Open =
 	| { is: "look"; skill: Shared }
 	| { is: "share"; name: string }
+	| { is: "logo"; skill: Own }
 	| { is: "remove"; name: string }
 	| { is: "drop"; skill: Shared }
 	| { is: "stop"; share: Sharing }
@@ -639,6 +647,18 @@ export function Skills({ bot, name }: { bot: string; name: string }) {
 					Copies you’ve shared stay shared.
 				</Confirm>
 			)}
+			{open?.is === "logo" && (
+				<LogoEdit
+					of={{ kind: "skill", id: open.skill.name }}
+					title={titled(open.skill.name)}
+					logo={open.skill.logo}
+					{...done}
+				>
+					<span className="font-semibold">
+						{titled(open.skill.name).charAt(0)}
+					</span>
+				</LogoEdit>
+			)}
 			{open?.is === "drop" && (
 				<Confirm
 					title={`Remove ${titled(open.skill.name)}?`}
@@ -776,15 +796,17 @@ export function Skills({ bot, name }: { bot: string; name: string }) {
 											<Row
 												key={skill.name}
 												mark={
-													<Mark
-														tone={toneOf(
-															skill.name,
-														)}
-													>
-														{titled(
-															skill.name,
-														).charAt(0)}
-													</Mark>
+													<OwnLogo logo={skill.logo}>
+														<Mark
+															tone={toneOf(
+																skill.name,
+															)}
+														>
+															{titled(
+																skill.name,
+															).charAt(0)}
+														</Mark>
+													</OwnLogo>
 												}
 												name={skill.name}
 												tags={
@@ -834,6 +856,17 @@ export function Skills({ bot, name }: { bot: string; name: string }) {
 															</DropdownMenuItem>
 														</>
 													)}
+													<DropdownMenuItem
+														onClick={() =>
+															setOpen({
+																is: "logo",
+																skill,
+															})
+														}
+													>
+														<ImageIcon /> Change
+														logo…
+													</DropdownMenuItem>
 													{sharing.map(share => (
 														<DropdownMenuItem
 															key={share.id}
