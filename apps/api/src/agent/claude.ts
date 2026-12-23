@@ -608,11 +608,12 @@ export async function runClaudeTurn(options: TurnOptions): Promise<TurnResult> {
 			}),
 		}
 	}
-	// Reload on every turn so saved preferences and instructions changed in Slack take effect
-	// without requiring a new provider conversation.
-	const memory = await loadMemory(() =>
-		runTool(config, user, ["memory", "show"]),
-	)
+const memory =
+		options.audience === "public"
+			? null
+			: await loadMemory(() =>
+				runTool(config, user, ["memory", "show"]),
+			)
 	const { note, images } = await attach(options.files ?? [])
 
 	const mcp = [`${CONTAINER_HOME}/.laddu/claude-mcp.json`]
@@ -639,7 +640,7 @@ export async function runClaudeTurn(options: TurnOptions): Promise<TurnResult> {
 		...(options.threadId ? ["--resume", options.threadId] : []),
 	]
 	const { proc, stderr } = await startClaude(config, user, args, {
-		...turnEnv(turnId, user, options.slack),
+		...turnEnv(turnId, user, options.slack, options.audience),
 	})
 	const send = async (message: object) => {
 		proc.stdin.write(`${JSON.stringify(message)}\n`)

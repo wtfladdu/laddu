@@ -41,6 +41,7 @@ import {
 } from "../sessions"
 import {
 	buildTurnInput,
+	destinationAudience,
 	SKIP,
 	steerInput,
 	threadMembers,
@@ -686,6 +687,7 @@ async function handle(
 						signal: agent.signal,
 						config: personal,
 						user,
+						audience: turn.audience,
 						threadId: session?.threadId,
 						input,
 						files,
@@ -792,6 +794,7 @@ async function handle(
 							signal: agent.signal,
 							config: personal,
 							user,
+							audience: turn.audience,
 							threadId: resumeId,
 							input: nudge.prompt,
 							slack: {
@@ -911,6 +914,9 @@ async function handle(
 				: (result.reaction?.name ?? answer.reaction)
 			const only =
 				keyRequested || !!answer.reaction || !!result.reaction?.only
+			const boundaryNote = trigger.handoff
+				? `I'm working for ${await userName(client, trigger.userId).catch(() => `<@${trigger.userId}>`)} in this thread. I can use their private memory and files, not anyone else's.`
+				: ""
 			if (reaction) {
 				if (
 					!(await react(
@@ -929,18 +935,24 @@ async function handle(
 							result.attribution ?? currentAttribution,
 						)
 					: undefined
-				await reply.finish(answer.text, footer)
+				await reply.finish(
+					[boundaryNote, answer.text].filter(Boolean).join("\n\n"),
+					footer,
+				)
 			}
 			void afterTurn(
 				config,
 				{ teamId: trigger.teamId, userId: trigger.userId },
 				{
 					place: turn.place,
+					audience: turn.audience,
 					thread: `${trigger.channel}:${threadTs}`,
 					messages: [turn.transcript, ...steered.lines].join("\n"),
 					reply: only
 						? `(reacted :${reaction}:)`
-						: answer.text ||
+						: [boundaryNote, answer.text]
+								.filter(Boolean)
+								.join("\n\n") ||
 							`(sent files: ${result.files.map(file => file.name).join(", ")})`,
 				},
 			).catch(error =>
@@ -994,8 +1006,19 @@ async function handle(
 				agentName
 			)
 				pauseForUsageLimit(user, failure, agentName)
-			// Nobody asked laddu, so it doesn't post a failure about it.
-			if (quiet && !started) return
+			// A quiet group reply may be for someone else. Keep ordinary failures quiet, while still
+			// giving the requester a private recovery path for failures they can act on.
+			const quietActionable =
+				failure.kind === "auth" ||
+				failure.kind === "claude_auth" ||
+				failure.kind === "agy_auth" ||
+				failure.kind === "opencode_auth" ||
+				failure.kind === "usage_limit" ||
+				failure.kind === "free_limit" ||
+				failure.kind === "workspace" ||
+				failure.kind === "context_full" ||
+				failure.kind === "lost_thread"
+			if (quiet && !started && !quietActionable) return
 			// Not signed in to ChatGPT, Claude or Antigravity, or hit OpenCode's free-tier limit:
 			// bring the sign-in to them privately where they asked. First-time users without a
 			// saved agent (and OpenCode free-limit hits) get a picker for all three plans.
@@ -1085,6 +1108,32 @@ async function handle(
 					await reply?.discard().catch(() => {})
 					return
 				}
+			}
+			if (quiet && !started) {
+				await sendNotice(
+					client,
+					user,
+					{
+						channel: trigger.channel,
+						threadTs,
+					},
+					{
+						icon: ":warning:",
+						title:
+							failure.kind === "usage_limit"
+								? "Usage limit reached"
+								: "Your agent needs attention",
+						text: failure.message,
+						footer: "Only you can see this. Send the message again after fixing it.",
+					},
+				).catch(error =>
+					console.warn(
+						`[${key}] couldn't send private failure notice`,
+						error,
+					),
+				)
+				await reply?.discard().catch(() => {})
+				return
 			}
 			const message =
 				!retry && failure.resetThread
@@ -1467,6 +1516,21 @@ export function registerHandlers(
 		isTheirCodeChannel(channel, { teamId, userId })
 			? WHOLE_CHANNEL
 			: undefined
+	const handoffFor = async (
+		client: WebClient,
+		channel: string,
+		threadTs: string | undefined,
+		userId: string,
+	): Promise<boolean> => {
+		if (!threadTs) return false
+		const thread = await threadFor(client, channel, threadTs).catch(
+			() => null,
+		)
+		if (!thread) return false
+		const handoff = thread.people.size > 0 && !thread.people.has(userId)
+		thread.people.add(userId)
+		return handoff
+	}
 	onCodeChannel((client, person, channel, ts, request) => {
 		void handle(client, config, botUserId, {
 			...person,
@@ -1492,6 +1556,12 @@ export function registerHandlers(
 			teamId: context.teamId!,
 			userId: event.user,
 			text: event.text,
+			handoff: await handoffFor(
+				client,
+				event.channel,
+				event.thread_ts,
+				event.user,
+			),
 		})
 	})
 
@@ -1543,6 +1613,8 @@ export function registerHandlers(
 				return null
 			})
 			if (!thread?.laddu) return
+			const handoff =
+				thread.people.size > 0 && !thread.people.has(message.user)
 			thread.people.add(message.user)
 			// Once laddu is in the thread, never drop untagged replies up front: let the model
 			// decide when other people are in the thread or mentioned in the message.
@@ -1555,6 +1627,7 @@ export function registerHandlers(
 				teamId: context.teamId!,
 				userId: message.user,
 				text,
+				handoff,
 				untagged:
 					thread.people.size > 1 || mentionsOther ? "group" : "alone",
 			})
@@ -1768,6 +1841,13 @@ export function scheduledRunner(
 		const user = { teamId: job.teamId, userId: runnerOf(job) }
 		const label = `_:alarm_clock: ${job.name}_`
 		const target = await jobTarget(client, job)
+		const audience = await destinationAudience(client, {
+			channel: target.channel,
+			ts: job.threadTs,
+			isDm: target.channel.startsWith("D"),
+			teamId: job.teamId,
+			userId: user.userId,
+		})
 		const where =
 			job.post === "dm"
 				? "to them in a direct message"
@@ -1855,6 +1935,7 @@ export function scheduledRunner(
 						return await runTurn({
 							config: personal,
 							user,
+							audience,
 							threadId: resumeId,
 							input: turnInput,
 							slack: {
@@ -1939,6 +2020,7 @@ export function scheduledRunner(
 			)
 			void afterTurn(config, user, {
 				place: `scheduled task "${job.name}"`,
+				audience,
 				thread: `${job.channel}:${job.threadTs}`,
 				messages: `[scheduled] ${job.task}`,
 				reply: result.text,

@@ -69,6 +69,8 @@ export type Steer = (input: string, files?: TurnFile[]) => Promise<boolean>
 export type TurnOptions = {
 	config: BotConfig
 	user: TurnUser
+	/** Stable Slack destination audience for recall's default boundary. */
+	audience?: string
 	threadId?: string
 	input: string
 	files?: TurnFile[]
@@ -107,6 +109,7 @@ export function turnEnv(
 	turnId: string,
 	user: TurnUser,
 	slack: TurnOptions["slack"],
+	audience?: string,
 ): Record<string, string> {
 	const api = botApiUrl()
 	return {
@@ -128,6 +131,7 @@ export function turnEnv(
 					...(api ? { LADDU_API: api } : {}),
 				}
 			: {}),
+		...(audience ? { LADDU_AUDIENCE: audience } : {}),
 	}
 }
 

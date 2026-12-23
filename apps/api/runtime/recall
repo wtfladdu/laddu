@@ -4,10 +4,13 @@ laddu's log of past conversations with one person, searchable across all their S
 Design adapted from Hermes Agent's session search (MIT License, Copyright (c) Nous Research):
 SQLite full-text search over raw messages, no summaries in between.
 
-  recall search "<words>" [limit]   best-matching past turns
-  recall recent [n]                 the last n turns (default 10)
-  recall show <id>                  one turn in full: the Slack messages and your reply
+  recall search "<words>" [limit] [--anywhere]   best-matching past turns
+  recall recent [n] [--anywhere]                 the last n turns (default 10)
+  recall show <id> [--anywhere]                  one turn in full: the Slack messages and your reply
   recall add                        (used by the bot) one turn as JSON on stdin
+
+By default, recall only returns turns from this destination audience and public channels. Use
+--anywhere only when the person explicitly asks to search across private conversations.
 
 Not named `history`: that's a bash builtin, which would shadow it.
 """
@@ -37,6 +40,7 @@ def connect():
           at TEXT NOT NULL,          -- ISO time, UTC
           place TEXT NOT NULL,       -- "#general", "a direct message"
           thread TEXT NOT NULL,      -- Slack channel:thread_ts
+          audience TEXT NOT NULL DEFAULT 'unknown', -- public or destination-specific audience key
           messages TEXT NOT NULL,    -- the Slack messages this turn answered
           reply TEXT NOT NULL
         );
@@ -48,6 +52,12 @@ def connect():
         END;
         """
     )
+    # Existing installations predate audience metadata. Treat those rows as unknown so a private
+    # turn is never silently made visible after the boundary is enabled.
+    columns = {row[1] for row in db.execute("PRAGMA table_info(turns)")}
+    if "audience" not in columns:
+        db.execute("ALTER TABLE turns ADD COLUMN audience TEXT NOT NULL DEFAULT 'unknown'")
+        db.commit()
     return db
 
 
@@ -61,21 +71,30 @@ def first_line(text, limit=140):
     return line if len(line) <= limit else line[: limit - 1] + "…"
 
 
-def search(db, query, limit):
+def scope_clause(audience, anywhere):
+    if anywhere:
+        return "1 = 1", []
+    if not audience:
+        return "t.audience = 'public'", []
+    return "t.audience IN (?, 'public')", [audience]
+
+
+def search(db, query, limit, audience, anywhere):
     words = re.findall(r"\w+", query)
     if not words:
         fail("give some words to search for")
     # Every word, as a quoted term so FTS syntax in the query can't break it; any of them may match.
     match = " OR ".join(f'"{word}"' for word in words)
+    scope, params = scope_clause(audience, anywhere)
     rows = db.execute(
         f"""
         SELECT t.id, t.at, t.place,
                snippet(turns_fts, 0, '[', ']', '…', {SNIPPET_WORDS}),
                snippet(turns_fts, 1, '[', ']', '…', {SNIPPET_WORDS})
         FROM turns_fts JOIN turns t ON t.id = turns_fts.rowid
-        WHERE turns_fts MATCH ? ORDER BY bm25(turns_fts), t.id DESC LIMIT ?
+        WHERE turns_fts MATCH ? AND {scope} ORDER BY bm25(turns_fts), t.id DESC LIMIT ?
         """,
-        (match, limit),
+        (match, *params, limit),
     ).fetchall()
     if not rows:
         print("No past conversations match.")
@@ -85,8 +104,12 @@ def search(db, query, limit):
     print("Use `recall show <id>` for a whole turn.")
 
 
-def recent(db, count):
-    rows = db.execute("SELECT id, at, place, messages FROM turns ORDER BY id DESC LIMIT ?", (count,)).fetchall()
+def recent(db, count, audience, anywhere):
+    scope, params = scope_clause(audience, anywhere)
+    rows = db.execute(
+        f"SELECT id, at, place, messages FROM turns t WHERE {scope} ORDER BY id DESC LIMIT ?",
+        (*params, count),
+    ).fetchall()
     if not rows:
         print("No past conversations yet.")
         return
@@ -94,18 +117,25 @@ def recent(db, count):
         print(f"{heading(row)}\n  {first_line(row[3].splitlines()[-1] if row[3] else '')}")
 
 
-def show(db, turn_id):
-    row = db.execute("SELECT id, at, place, thread, messages, reply FROM turns WHERE id = ?", (turn_id,)).fetchone()
+def show(db, turn_id, audience, anywhere):
+    scope, params = scope_clause(audience, anywhere)
+    row = db.execute(
+        f"SELECT id, at, place, thread, messages, reply FROM turns t WHERE id = ? AND {scope}",
+        (turn_id, *params),
+    ).fetchone()
     if not row:
-        fail(f"no turn #{turn_id}")
+        fail(f"no turn #{turn_id} in this audience")
     print(f"{heading(row)}  (thread {row[3]})\n\nSlack messages:\n{row[4]}\n\nYour reply:\n{row[5]}")
 
 
 def add(db):
     turn = json.load(sys.stdin)
+    audience = turn.get("audience") or "unknown"
+    if not isinstance(audience, str) or not audience or len(audience) > 200:
+        fail("audience must be a short non-empty string")
     db.execute(
-        "INSERT INTO turns (at, place, thread, messages, reply) VALUES (?, ?, ?, ?, ?)",
-        (turn["at"], turn["place"], turn["thread"], turn["messages"], turn["reply"]),
+        "INSERT INTO turns (at, place, thread, audience, messages, reply) VALUES (?, ?, ?, ?, ?, ?)",
+        (turn["at"], turn["place"], turn["thread"], audience, turn["messages"], turn["reply"]),
     )
     db.commit()
 
@@ -115,13 +145,16 @@ def main(args):
         print(__doc__.strip())
         return
     command = args[0] if args else ""
+    anywhere = "--anywhere" in args[1:]
+    args = [arg for arg in args if arg != "--anywhere"]
+    audience = os.environ.get("LADDU_AUDIENCE", "").strip()
     db = connect()
     if command == "search" and len(args) >= 2:
-        search(db, args[1], int(args[2]) if len(args) > 2 else 8)
+        search(db, args[1], int(args[2]) if len(args) > 2 else 8, audience, anywhere)
     elif command == "recent":
-        recent(db, int(args[1]) if len(args) > 1 else 10)
+        recent(db, int(args[1]) if len(args) > 1 else 10, audience, anywhere)
     elif command == "show" and len(args) == 2:
-        show(db, int(args[1].lstrip("#")))
+        show(db, int(args[1].lstrip("#")), audience, anywhere)
     elif command == "add":
         add(db)
     else:

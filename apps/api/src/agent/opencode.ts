@@ -317,11 +317,12 @@ export async function runOpenCodeTurn(
 		text: value,
 	})
 
-	// Reload on every turn so saved preferences and instructions changed in Slack take effect
-	// without requiring a new provider conversation.
-	const memory = await loadMemory(() =>
-		runTool(config, user, ["memory", "show"]),
-	)
+const memory =
+		options.audience === "public"
+			? null
+			: await loadMemory(() =>
+				runTool(config, user, ["memory", "show"]),
+			)
 	const { note, images } = await attach(options.files ?? [])
 	const mcpServers: McpServer[] = config.desktop
 		? [
@@ -386,7 +387,7 @@ export async function runOpenCodeTurn(
 			env: childEnv({
 				LADDU_CONTAINER: container,
 				OPENCODE_CONFIG_CONTENT: CONFIG,
-				...turnEnv(turnId, user, options.slack),
+				...turnEnv(turnId, user, options.slack, options.audience),
 			}),
 			cwd: CONTAINER_WORKDIR,
 			mcpServers,

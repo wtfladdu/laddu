@@ -541,6 +541,7 @@ test("new top-level DM includes only the triggering message and excludes older D
 		},
 	])
 	expect(turn.text).toContain("Alice Chen: Fresh unrelated question")
+	expect(turn.audience).toBe("dm:D0ALICE01")
 	expect(turn.text).not.toContain("Old task from last week")
 	expect(turn.text).not.toContain("Enter device code ABCD-1234")
 	expect(turn.transcript).not.toContain("Old task from last week")
@@ -595,6 +596,7 @@ test("top-level channel mention still includes surrounding channel messages", as
 		},
 	])
 	expect(turn.text).toContain("Bob Patel: Let's ship v2 on Friday")
+	expect(turn.audience).toBe("public")
 	expect(turn.text).toContain(
 		"Alice Chen: @you summarize what was just decided",
 	)
