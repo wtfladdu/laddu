@@ -167,6 +167,11 @@
 	}
 }
 
+/* A hidden key's dots. Monospace gives each a letter's width, which reads as gaps; this sets them 6.4px apart at any size. */
+@utility masked {
+	letter-spacing: calc(6.4px - 1ch);
+}
+
 /* ui-sdk parts are unstyled; these give the combobox the same look as the rest. */
 @layer components {
 	[data-slot="combobox-content"] {

@@ -112,13 +112,13 @@ function Value({
 	return (
 		<div className="bg-background flex h-9 w-full items-center rounded-lg border pr-0.5 pl-3 sm:w-60">
 			<code
-				className={`no-scrollbar min-w-0 flex-1 overflow-x-auto font-mono text-[13px] whitespace-nowrap ${shown ? "select-all" : "text-muted-foreground select-none"}`}
+				className={`no-scrollbar min-w-0 flex-1 overflow-x-auto font-mono text-[13px] whitespace-nowrap ${shown ? "select-all" : "select-none"}`}
 			>
 				{shown ? (
 					value
 				) : (
 					<>
-						<span aria-hidden className="tracking-[0.15em]">
+						<span aria-hidden className="masked">
 							••••••••••••
 						</span>
 						<span className="sr-only">Hidden</span>
@@ -310,7 +310,7 @@ function Save({
 									type={seen ? "text" : "password"}
 									autoComplete="new-password"
 									spellCheck={false}
-									className="pr-10 font-mono"
+									className={`pr-10 font-mono ${seen ? "" : "masked"}`}
 									value={value}
 									aria-invalid={!!missing.value}
 									aria-describedby={
