@@ -30,7 +30,9 @@ import {
 } from "../slack/shares"
 import { reservedKeyName } from "../agent/shared"
 import { answering, type Deps, namesOf, Problem, strings } from "./api"
+import { logoFinder, moveLogo, setLogo } from "../logos"
 import { serviceIcon, siteHost } from "./icons"
+import { pictureOf, siteOf } from "./logos"
 import type { Person } from "./sessions"
 
 const MAX_VALUE = 16 * 1024
@@ -77,10 +79,11 @@ const audienceOf = (items: SharedItem[], nameOf: (id: string) => string) => ({
 
 async function overview(deps: Deps, person: Person) {
 	const store = await shares()
-	const [own, isMember, nameOf] = await Promise.all([
+	const [own, isMember, nameOf, logo] = await Promise.all([
 		connections(deps, person).then(found => found.keys),
 		membership(deps.client, store, person),
 		namesOf(deps, person),
+		logoFinder(),
 	])
 	const state = store.people[personKey(person)]
 	const mine = new Set(own.map(key => key.name))
@@ -90,6 +93,7 @@ async function overview(deps: Deps, person: Person) {
 			name,
 			note,
 			site: site ?? "",
+			picture: logo({ kind: "key", person, name }).picture,
 			shares: keys
 				.filter(
 					item =>
@@ -110,6 +114,11 @@ async function overview(deps: Deps, person: Person) {
 				name: item.name,
 				note: item.note,
 				from: nameOf(item.publisher),
+				picture: logo({
+					kind: "key",
+					person: { teamId: item.teamId, userId: item.publisher },
+					name: item.name,
+				}).picture,
 				where:
 					item.scope.type === "channel" ? `#${item.scope.name}` : "",
 				removed: subscriptionFor(state, item)?.mode !== "auto",
@@ -167,16 +176,6 @@ async function reveal(
 	}
 }
 
-/** Undefined when they didn't say, so the key keeps what it has. */
-function siteOf(input: Record<string, unknown>): string | undefined {
-	if (typeof input.site !== "string") return undefined
-	const typed = input.site.trim()
-	const site = typed && siteHost(typed)
-	if (site === null)
-		throw new Problem("Give the website as something like linear.app.")
-	return site
-}
-
 /** Adds a key, or changes the one called `was`: only what's given, so its value can stay unsaid. */
 async function save(
 	deps: Deps,
@@ -200,6 +199,7 @@ async function save(
 	if (new TextEncoder().encode(typed).length > MAX_VALUE)
 		throw new Problem("That’s too long for a key.")
 	const site = siteOf(input)
+	const picture = await pictureOf(input)
 	const { keys, mcp = [] } = await connections(deps, person)
 	const existing = keys.find(key => key.name === was)
 	if (was && !existing) throw new Problem("This key was removed.", 409)
@@ -237,8 +237,13 @@ async function save(
 		value,
 		site ?? existing?.site,
 	)
+	const named = (name: string) => ({ kind: "key" as const, person, name })
 	// Only once the new one is there.
-	if (was && was !== name) await remove(deps, person, { name: was })
+	if (was && was !== name) {
+		await moveLogo(named(was), named(name))
+		await remove(deps, person, { name: was })
+	}
+	if (picture !== undefined) await setLogo(named(name), { picture })
 }
 
 async function remove(
@@ -251,6 +256,7 @@ async function remove(
 	for (const item of keyShares(await shares(), person, name))
 		await unpublish(deps.client, item)
 	await runTool(deps.config, person, ["connections", "key", "remove", name])
+	await setLogo({ kind: "key", person, name }, { picture: null })
 	if (name === OPENCODE_KEY) forgetOpenCode(person)
 }
 

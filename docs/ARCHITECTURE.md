@@ -291,6 +291,10 @@ memory when it's first opened (`src/web/app.ts`), so there's no build step.
   in place, so nobody who keeps it is told again and a key they removed stays removed. Ending it and
   sharing it anew would do both. A key's logo comes from its website, else its name
   (`src/web/icons.ts`).
+- **Logos** (`src/logos.ts`, `src/web/logos.ts`, `web/logo.tsx`): a picture or website someone picks for
+  a key, skill or automation. The page makes pictures small square PNGs, the only kind the bot keeps
+  (`logos/` in the data folder), and only signed-in people can load them. An automation's is the same
+  for everyone who sees it, so only people who can edit it change it.
 - **Automations, Memory and Settings** (`src/web/automations.ts`, `memory.ts`, `settings.ts`): what the
   Home tab offers, through the same functions, so the same rules decide who may do what. Sharing an
   automation means sharing editing: it keeps running as one person, who approves new instructions

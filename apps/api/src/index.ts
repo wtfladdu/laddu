@@ -27,6 +27,7 @@ import { oauthCallback } from "./slack/user-tokens"
 import { automationsApi } from "./web/automations"
 import { findBotPicture } from "./web/bot-picture"
 import { keysApi } from "./web/keys"
+import { logosApi } from "./web/logos"
 import { memoryApi } from "./web/memory"
 import { settingsApi } from "./web/settings"
 import { skillsApi } from "./web/skills"
@@ -121,6 +122,7 @@ if (config.desktop || slackSignIn || picturesWork()) {
 			for (const api of [
 				skillsApi,
 				keysApi,
+				logosApi,
 				automationsApi,
 				memoryApi,
 				settingsApi,

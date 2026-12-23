@@ -24,6 +24,7 @@ import {
 	shares,
 	subscriptionFor,
 } from "../shares"
+import { logoFinder, moveLogo, setLogo } from "../logos"
 import { object } from "../slack/api"
 import { skillText, splitSkill } from "../slack/home"
 import { people } from "../slack/messaging"
@@ -155,10 +156,11 @@ const versionOf = (
 
 async function overview(deps: Deps, person: Person) {
 	const store = await shares()
-	const [own, isMember, nameOf] = await Promise.all([
+	const [own, isMember, nameOf, logo] = await Promise.all([
 		ownSkills(deps, person),
 		membership(deps.client, store, person),
 		namesOf(deps, person),
+		logoFinder(),
 	])
 	const state = store.people[personKey(person)]
 	const active = activeFor(store, person, isMember, "skill")
@@ -202,7 +204,10 @@ async function overview(deps: Deps, person: Person) {
 			}),
 	)
 	return {
-		own,
+		own: own.map(skill => ({
+			...skill,
+			logo: logo({ kind: "skill", person, name: skill.name }),
+		})),
 		shared: shared.sort((a, b) => a.name.localeCompare(b.name)),
 		sharing: store.items
 			.filter(
@@ -372,7 +377,13 @@ async function save(
 			: skillText(name, text("description"), text("steps"), front),
 	)
 	// Only once the new one is complete.
-	if (was !== name) await runTool(config, person, ["skills", "remove", was])
+	if (was !== name) {
+		await moveLogo(
+			{ kind: "skill", person, name: was },
+			{ kind: "skill", person, name },
+		)
+		await runTool(config, person, ["skills", "remove", was])
+	}
 	return { name }
 }
 
@@ -580,6 +591,10 @@ export async function skillsApi(
 				if (!validSkillName(name))
 					throw new Problem("No such skill.", 404)
 				await runTool(deps.config, person, ["skills", "remove", name])
+				await setLogo(
+					{ kind: "skill", person, name },
+					{ picture: null, site: null },
+				)
 				break
 			}
 			case "add":

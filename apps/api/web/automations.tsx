@@ -3,6 +3,7 @@ import {
 	CalendarClockIcon,
 	FileIcon,
 	HashIcon,
+	ImageIcon,
 	LinkIcon,
 	MessageSquareIcon,
 	FileTextIcon,
@@ -33,6 +34,7 @@ import {
 	Tag,
 	type Tone,
 } from "./parts"
+import { type Logo, LogoEdit, OwnLogo } from "./logo"
 import { Choose } from "./picker"
 import { Segmented } from "./segmented"
 import { Button } from "./ui/button"
@@ -42,6 +44,7 @@ import { Switch } from "./ui/switch"
 type Item = {
 	kind: "rule" | "job"
 	id: string
+	logo?: Logo
 	name: string
 	event: string | null
 	when: string
@@ -63,7 +66,14 @@ type Item = {
 	pending: { id: string; by: string; text: string; mine: boolean } | null
 }
 type Open = {
-	is: "instructions" | "share" | "remove" | "review" | "takeover" | "unshare"
+	is:
+		| "instructions"
+		| "share"
+		| "remove"
+		| "review"
+		| "takeover"
+		| "unshare"
+		| "logo"
 	item: Item
 }
 type Done = { item: Item; onClose: () => void; onDone: () => Promise<void> }
@@ -89,6 +99,17 @@ const KINDS: Record<string, [ComponentType, Tone]> = {
 	channel_created: [HashIcon, "green"],
 	channel_rename: [HashIcon, "amber"],
 	channel_archive: [HashIcon, "red"],
+}
+
+const markOf = (item: Item): [ComponentType, Tone] =>
+	item.kind === "job"
+		? [CalendarClockIcon, "purple"]
+		: (KINDS[item.event ?? ""] ?? [ZapIcon, "plain"])
+
+/** A logo's place in its dialog, while there's none. */
+function PlainMark({ item }: { item: Item }) {
+	const [Icon] = markOf(item)
+	return <Icon />
 }
 
 /** All of what it does. laddu writes these for itself, so changing them goes through laddu too. */
@@ -235,10 +256,7 @@ export function Automations({ bot }: { bot: string }) {
 
 	const row = (item: Item) => {
 		const show = (is: Open["is"]) => () => setOpen({ is, item })
-		const [Icon, tone] =
-			item.kind === "job"
-				? ([CalendarClockIcon, "purple"] as const)
-				: (KINDS[item.event ?? ""] ?? ([ZapIcon, "plain"] as const))
+		const [Icon, tone] = markOf(item)
 		const shareable = item.shared ? item.canEdit : item.shareable
 		return (
 			<li
@@ -248,9 +266,11 @@ export function Automations({ bot }: { bot: string }) {
 				<span
 					className={`transition-opacity ${item.on ? "" : "opacity-40"}`}
 				>
-					<Mark tone={tone}>
-						<Icon />
-					</Mark>
+					<OwnLogo logo={item.logo}>
+						<Mark tone={tone}>
+							<Icon />
+						</Mark>
+					</OwnLogo>
 				</span>
 				<div
 					className={`grid min-w-0 gap-1 transition-opacity ${item.on ? "" : "opacity-60"}`}
@@ -312,6 +332,11 @@ export function Automations({ bot }: { bot: string }) {
 									{item.shared
 										? "Who can edit…"
 										: "Share with the channel…"}
+								</DropdownMenuItem>
+							)}
+							{item.canEdit && (
+								<DropdownMenuItem onClick={show("logo")}>
+									<ImageIcon /> Change logo…
 								</DropdownMenuItem>
 							)}
 							{item.shared && !item.runsAsMe && (
@@ -406,6 +431,21 @@ export function Automations({ bot }: { bot: string }) {
 			)}
 			{open?.is === "share" && <Share item={open.item} {...done} />}
 			{open?.is === "review" && <Review item={open.item} {...done} />}
+			{open?.is === "logo" && (
+				<LogoEdit
+					of={{ kind: "automation", id: open.item.id }}
+					title={open.item.name}
+					about={
+						open.item.shared
+							? `Everyone in ${open.item.channel} sees it.`
+							: undefined
+					}
+					logo={open.item.logo}
+					{...done}
+				>
+					<PlainMark item={open.item} />
+				</LogoEdit>
+			)}
 			{open?.is === "takeover" && (
 				<Confirm
 					calm

@@ -21,6 +21,7 @@ import {
 	visibleSharedJobs,
 } from "../slack/shared-schedules"
 import { type Job, listJobs, nextRun } from "../scheduler"
+import { logoFinder, setLogo } from "../logos"
 import { channelMembers } from "../slack/shares"
 import { answering, type Deps, namesOf, Problem, strings } from "./api"
 import type { Person } from "./sessions"
@@ -49,6 +50,16 @@ async function found(deps: Deps, person: Person): Promise<Found[]> {
 		})),
 	]
 }
+
+/** Whether they may change what one is, live: its owner, or an editor who's still in the channel. */
+export const mayEditAutomation = async (
+	deps: Deps,
+	person: Person,
+	id: string,
+) =>
+	(await found(deps, person)).some(
+		({ item }) => item.id === id && canMaintain(item, person.userId),
+	)
 
 const channelNames = new Map<string, string>()
 async function channelName({ client }: Deps, id: string) {
@@ -153,9 +164,10 @@ const EVENT_NAMES: Record<string, string> = {
 }
 
 async function overview(deps: Deps, person: Person) {
-	const [all, nameOf] = await Promise.all([
+	const [all, nameOf, logo] = await Promise.all([
 		found(deps, person),
 		namesOf(deps, person),
+		logoFinder(),
 	])
 	return Promise.all(
 		all.map(async ({ kind, item }) => {
@@ -166,6 +178,11 @@ async function overview(deps: Deps, person: Person) {
 			return {
 				kind,
 				id: item.id,
+				logo: logo({
+					kind: "automation",
+					teamId: person.teamId,
+					id: item.id,
+				}),
 				name: await readable(
 					deps,
 					kind === "rule"
@@ -349,7 +366,17 @@ export const automationsApi = answering("automations", {
 				operation: input.on === true ? "resume" : "pause",
 			})
 		}),
-		remove: simple("remove"),
+		async remove(deps, person, input) {
+			await simple("remove")(deps, person, input)
+			await setLogo(
+				{
+					kind: "automation",
+					teamId: person.teamId,
+					id: target(input).id,
+				},
+				{ picture: null, site: null },
+			)
+		},
 		unshare: simple("unshare"),
 		takeover: simple("takeover"),
 		backup: action((deps, person, input) => {

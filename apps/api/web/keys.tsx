@@ -31,7 +31,8 @@ import {
 	Swap,
 	Tag,
 } from "./parts"
-import { LogoPreview, service, ServiceLogo } from "./services"
+import { LogoButton, LogoSite, usePicture } from "./logo"
+import { service, ServiceLogo } from "./services"
 import { Share, type Target } from "./share"
 import { Button } from "./ui/button"
 import {
@@ -49,6 +50,7 @@ import { Label } from "./ui/label"
 
 type Own = {
 	site: string
+	picture?: string
 	name: string
 	note: string
 	shares: { id: string; to: string }[]
@@ -60,6 +62,7 @@ type Shared = {
 	name: string
 	note: string
 	from: string
+	picture?: string
 	where: string
 	removed: boolean
 	own: boolean
@@ -146,19 +149,21 @@ function Value({
 function Row({
 	name,
 	site,
+	picture,
 	note,
 	details,
 	children,
 }: {
 	name: string
 	site?: string
+	picture?: string
 	note: string
 	details?: ReactNode
 	children: ReactNode
 }) {
 	return (
 		<li className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3.5 gap-y-3 p-4 sm:grid-cols-[auto_minmax(0,1fr)_auto]">
-			<ServiceLogo name={name} site={site} />
+			<ServiceLogo name={name} site={site} picture={picture} />
 			<div className="min-w-0">
 				<div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
 					<h3 className="truncate font-medium" title={name}>
@@ -201,6 +206,7 @@ function Save({
 	const [reading, setReading] = useState(false)
 	const [note, setNote] = useState(was?.note ?? "")
 	const [site, setSite] = useState(was?.site ?? "")
+	const picture = usePicture(was?.picture)
 	const [seen, setSeen] = useState(false)
 	const [missing, setMissing] = useState<{ name?: string; value?: string }>(
 		{},
@@ -240,6 +246,7 @@ function Save({
 				site,
 				...(was ? { was: was.name } : {}),
 				...(fresh ? { value } : {}),
+				...(await picture.read()),
 			})
 			onDone({ name, note: note.trim(), site: site.trim() })
 			setOpen(false)
@@ -276,7 +283,13 @@ function Save({
 					<div className="grid gap-2">
 						<Label htmlFor="key-name">Name</Label>
 						<div className="flex items-center gap-2">
-							<LogoPreview name={name} site={site} />
+							<LogoButton
+								picture={picture}
+								name={name}
+								site={site}
+							>
+								<KeyRoundIcon aria-hidden />
+							</LogoButton>
 							<Input
 								id="key-name"
 								maxLength={64}
@@ -368,24 +381,11 @@ function Save({
 							onChange={event => setNote(event.target.value)}
 						/>
 					</div>
-					<div className="grid gap-2">
-						<Label htmlFor="key-site">
-							Website
-							<span className="text-muted-foreground font-normal">
-								optional, for its logo
-							</span>
-						</Label>
-						<Input
-							id="key-site"
-							maxLength={200}
-							inputMode="url"
-							autoCapitalize="none"
-							spellCheck={false}
-							placeholder="linear.app"
-							value={site}
-							onChange={event => setSite(event.target.value)}
-						/>
-					</div>
+					<LogoSite
+						picture={picture}
+						site={site}
+						onChange={setSite}
+					/>
 					<Problem>{task.error}</Problem>
 				</form>
 				<DialogFooter>
@@ -484,6 +484,7 @@ export function Keys() {
 								key={key.name}
 								name={key.name}
 								site={key.site}
+								picture={key.picture}
 								note={key.note}
 								details={
 									!!key.shares.length && (
@@ -537,6 +538,7 @@ export function Keys() {
 							<Row
 								key={key.id}
 								name={key.name}
+								picture={key.picture}
 								note={key.note}
 								details={
 									<>
