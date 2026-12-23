@@ -651,6 +651,7 @@ export async function runCodexTurn(options: TurnOptions): Promise<TurnResult> {
 		const notes = [note, outboxNote(outbox)].filter(Boolean)
 
 		let answer = ""
+		const commentaryItems = new Set<string>()
 		let lastError: string | null = null
 		let lastUsageLimit = false
 		let lastAuthError = false
@@ -697,6 +698,13 @@ export async function runCodexTurn(options: TurnOptions): Promise<TurnResult> {
 					case "item/completed": {
 						const raw = params.item as Record<string, unknown>
 						if (raw?.type !== "userMessage") retries.clear()
+						if (
+							method === "item/started" &&
+							raw?.type === "agentMessage" &&
+							raw.phase === "commentary" &&
+							raw.id !== undefined
+						)
+							commentaryItems.add(String(raw.id))
 						const item = asThreadItem(raw)
 						if (!item) return
 						// The last message is the answer; earlier ones are notes before actions (see steps.ts).
@@ -706,6 +714,18 @@ export async function runCodexTurn(options: TurnOptions): Promise<TurnResult> {
 						)
 							answer = item.text
 						track(item, method === "item/completed")
+						return
+					}
+					case "item/agentMessage/delta": {
+						const delta =
+							typeof params.delta === "string" ? params.delta : ""
+						const itemId =
+							params.itemId !== undefined
+								? String(params.itemId)
+								: ""
+						if (!delta || commentaryItems.has(itemId)) return
+						retries.clear()
+						options.onText?.(delta)
 						return
 					}
 					case "turn/plan/updated": {

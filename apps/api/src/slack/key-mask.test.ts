@@ -55,3 +55,24 @@ test("the container's own command gives the bot every key's value", async () => 
 		await Bun.$`rm -rf ${home}`.quiet()
 	}
 })
+
+test("streaming text masks secrets split across chunks with zero lag on normal text", async () => {
+	const chunks: string[] = []
+	const reply = {
+		step: () => {},
+		text: (delta: string) => void chunks.push(delta),
+		finish: async () => {},
+	} as unknown as Reply
+	const masked = maskReply(
+		reply,
+		Promise.resolve(maskOf([{ name: "KEY", value: "secret-value" }])),
+	)
+	await Bun.sleep(0)
+	masked.text?.("Hello world! ")
+	expect(chunks).toEqual(["Hello world! "])
+	masked.text?.("Here is sec")
+	// "sec" is a prefix of "secret-value", so it is held back while "Here is " streams immediately.
+	expect(chunks).toEqual(["Hello world! ", "Here is "])
+	masked.text?.("ret-value.")
+	expect(chunks).toEqual(["Hello world! ", "Here is ", "[KEY hidden]."])
+})

@@ -1241,3 +1241,115 @@ test("mid-turn setAppearance updates the reply identity via default postAs looku
 		await setAppearance(person, { name: undefined, picture: undefined })
 	}
 })
+
+test("text-only reply streams live without a plan accordion and avoids duplicating text on finish", async () => {
+	const { client, startStream, appendStream, stopStream, postMessage } =
+		streamingClient()
+	const reply = await openReply(client, target)
+	reply.text?.("Hello ")
+	// Wait for initial startStream to settle, then send another delta and let it flush.
+	await Bun.sleep(20)
+	reply.text?.("world")
+	await Bun.sleep(360)
+	await reply.finish("Hello world!", "Codex GPT-6.2")
+
+	expect(postMessage).not.toHaveBeenCalled()
+	expect(startStream).toHaveBeenCalledTimes(1)
+	expect(startStream.mock.calls[0]![0].chunks).toEqual([
+		{ type: "markdown_text", text: "Hello " },
+	])
+	expect(appendStream).toHaveBeenCalledTimes(1)
+	expect(appendStream.mock.calls[0]![0].chunks).toEqual([
+		{ type: "markdown_text", text: "world" },
+	])
+	expect(stopStream).toHaveBeenCalledTimes(1)
+	// Only the unstreamed suffix "!" is sent in stopStream, with no plan_update.
+	expect(stopStream.mock.calls[0]![0].chunks).toEqual([
+		{ type: "markdown_text", text: "!" },
+	])
+	expect(stopStream.mock.calls[0]![0].blocks).toEqual([
+		{
+			type: "context",
+			elements: [{ type: "mrkdwn", text: "Codex GPT-6.2" }],
+		},
+	])
+})
+
+test("text streaming after tool steps appends markdown_text and finishes with only the remaining suffix", async () => {
+	const { client, startStream, appendStream, stopStream, postMessage } =
+		streamingClient()
+	const reply = await openReply(client, target)
+	reply.step({ id: "s1", title: "Checking logs", status: "in_progress" })
+	await Bun.sleep(20)
+	reply.step({ id: "s1", title: "Checking logs", status: "complete" })
+	reply.text?.("All green")
+	await Bun.sleep(360)
+	await reply.finish("All green.")
+
+	expect(postMessage).not.toHaveBeenCalled()
+	expect(startStream).toHaveBeenCalledTimes(1)
+	const appendedMarkdown = appendStream.mock.calls
+		.flatMap(call => call[0].chunks ?? [])
+		.filter(chunk => chunk.type === "markdown_text")
+	expect(appendedMarkdown).toEqual([
+		{ type: "markdown_text", text: "All green" },
+	])
+	expect(stopStream).toHaveBeenCalledTimes(1)
+	expect(stopStream.mock.calls[0]![0].chunks).toContainEqual({
+		type: "markdown_text",
+		text: ".",
+	})
+	expect(stopStream.mock.calls[0]![0].chunks).toContainEqual({
+		type: "plan_update",
+		title: expect.stringMatching(/^Done · 1 step · /),
+	})
+})
+
+test("commentary text before a tool step separates from the final answer without duplication", async () => {
+	const { client, appendStream, stopStream } = streamingClient()
+	const reply = await openReply(client, target)
+	reply.text?.("Checking now.")
+	await Bun.sleep(20)
+	reply.step({ id: "s1", title: "Running check", status: "complete" })
+	await Bun.sleep(20)
+	reply.text?.("Result: 42")
+	await Bun.sleep(360)
+	await reply.finish("Result: 42")
+
+	const appendedMarkdown = appendStream.mock.calls
+		.flatMap(call => call[0].chunks ?? [])
+		.filter(chunk => chunk.type === "markdown_text")
+	expect(appendedMarkdown).toEqual([
+		{ type: "markdown_text", text: "\n\nResult: 42" },
+	])
+	// Entire final answer was already streamed, so stopStream sends no duplicate markdown_text.
+	const stopMarkdown = (stopStream.mock.calls[0]![0].chunks ?? []).filter(
+		chunk => chunk.type === "markdown_text",
+	)
+	expect(stopMarkdown).toEqual([])
+})
+
+test("text-only reply falls back to placeholder editing when streaming is unavailable", async () => {
+	const { client, startStream, postMessage, update } = streamingClient()
+	startStream.mockRejectedValue({ data: { error: "feature_disabled" } })
+	const reply = await openReply(client, target)
+	reply.text?.("Hello")
+	await Bun.sleep(20)
+	reply.text?.(" world")
+	await reply.finish("Hello world!")
+
+	expect(postMessage).toHaveBeenCalledWith(
+		expect.objectContaining({
+			channel: target.channel,
+			thread_ts: target.threadTs,
+			markdown_text: "Hello",
+		}),
+	)
+	expect(update).toHaveBeenCalledWith(
+		expect.objectContaining({
+			channel: target.channel,
+			ts: "3.001",
+			markdown_text: "Hello world!",
+		}),
+	)
+})

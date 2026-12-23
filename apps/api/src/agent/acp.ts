@@ -69,6 +69,7 @@ export async function runAcpTurn(
 		prompt: acp.ContentBlock[]
 		signal?: AbortSignal
 		onItem: (item: AgentItem, done: boolean) => void
+		onText?: (delta: string) => void
 		/** A way to add a message to the turn once it runs, and null once it can't any more. */
 		onSteerable?: (
 			steer: ((prompt: acp.ContentBlock[]) => boolean) | null,
@@ -136,8 +137,11 @@ export async function runAcpTurn(
 			const update = params.update
 			switch (update.sessionUpdate) {
 				case "agent_message_chunk":
-					if (update.content.type === "text")
+					if (update.content.type === "text") {
 						messages.add(update.content.text)
+						if (update.content.text)
+							options.onText?.(update.content.text)
+					}
 					return
 				case "plan":
 					options.onItem(

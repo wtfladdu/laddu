@@ -557,8 +557,49 @@ async function handle(
 					replaySafe = false
 					clearTurnRetry()
 					subturnSteps++
+					resetTextGuard()
 				}
 				notifyStep(step)
+			}
+			// Buffer leading characters only while they could still be a `[SKIP]` or `[REACT:...]`
+			// control marker, so quiet/reaction-only turns never leak a marker into Slack.
+			let textGuardBuffer = ""
+			let textGuardPassed = false
+			const resetTextGuard = () => {
+				textGuardBuffer = ""
+				textGuardPassed = false
+			}
+			const isControlPrefix = (value: string) => {
+				const trimmed = value.trimStart()
+				if (!trimmed) return true
+				if (!trimmed.startsWith("[")) return false
+				const upper = trimmed.toUpperCase()
+				if ("[SKIP]".startsWith(upper) || "[REACT:".startsWith(upper))
+					return true
+				return /^\[REACT:[a-z0-9_+'-]*\]?\s*$/i.test(trimmed)
+			}
+			const onText = (delta: string) => {
+				if (!delta || quiet) return
+				if (!textGuardPassed) {
+					textGuardBuffer += delta
+					if (isControlPrefix(textGuardBuffer)) return
+					textGuardPassed = true
+					delta = textGuardBuffer.replace(
+						/^\s*\[REACT:[a-z0-9_+'-]+\]\s*\n/i,
+						"",
+					)
+					textGuardBuffer = ""
+					if (!delta) return
+				}
+				replaySafe = false
+				clearTurnRetry()
+				closeDeferredQuestions()
+				if (!started) {
+					started = true
+					suppressedNotices.clear()
+					agent.start(as).catch(() => {})
+				}
+				reply!.text?.(delta)
 			}
 			const showAttribution = await attributionEnabled(user)
 			let currentAttribution: Attribution = {
@@ -598,6 +639,7 @@ async function handle(
 				try {
 					agent.signal.throwIfAborted()
 					subturnSteps = 0
+					resetTextGuard()
 					// Rebuilt each attempt: after a thread reset the fresh thread needs the whole conversation.
 					turn = retryInput ?? (await readInput())
 					if (isPlainMessageTrigger(trigger) && turn.empty) {
@@ -633,6 +675,7 @@ async function handle(
 								: {}),
 						},
 						onStep,
+						onText,
 						onTodos: todos => reply!.todos(todos),
 						onAttribution,
 						onSteerable,
@@ -721,6 +764,7 @@ async function handle(
 					try {
 						agent.signal.throwIfAborted()
 						subturnSteps = 0
+						resetTextGuard()
 						next = await runTurn({
 							signal: agent.signal,
 							config: personal,
@@ -736,6 +780,7 @@ async function handle(
 									: {}),
 							},
 							onStep,
+							onText,
 							onTodos: todos => reply!.todos(todos),
 							onAttribution,
 							onSteerable,
