@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import type { AcpContentBlock } from "./acp"
 import {
 	AuthRequiredError,
 	LostSessionError,
@@ -316,6 +317,42 @@ for await (const chunk of Bun.stdin.stream().pipeThrough(new TextDecoderStream()
 	expect(deltas).toEqual(["Hello ", "world!"])
 	expect(result.text).toBe("Hello world!")
 })
+/** A deterministic ACP agent used for the cross-provider lifecycle fixtures below. */
+const LIFECYCLE_ACP = `
+let buf = "";
+let promptCount = 0;
+let pendingPrompt = null;
+let cancelled = false;
+const mode = Bun.env.FIXTURE_MODE || "answer";
+const write = value => Bun.write(Bun.stdout, JSON.stringify(value) + "\\n");
+for await (const chunk of Bun.stdin.stream().pipeThrough(new TextDecoderStream())) {
+  buf += chunk;
+  const lines = buf.split("\\n");
+  buf = lines.pop() ?? "";
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    const msg = JSON.parse(line);
+    const reply = result => write({ jsonrpc: "2.0", id: msg.id, result });
+    if (msg.method === "initialize") reply({ protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {} } } });
+    else if (msg.method === "session/new") reply({ sessionId: "fixture-session", configOptions: [] });
+    else if (msg.method === "session/cancel") {
+      cancelled = true;
+      if (pendingPrompt) { write({ jsonrpc: "2.0", id: pendingPrompt, result: { stopReason: "cancelled" } }); pendingPrompt = null; }
+    } else if (msg.method === "session/prompt") {
+      promptCount++;
+      if (mode === "empty") reply({ stopReason: "end_turn" });
+      else if (mode === "steer" && promptCount === 1) {
+        pendingPrompt = msg.id;
+        write({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "fixture-session", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "first answer" } } } });
+      } else {
+        write({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "fixture-session", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: cancelled ? "steered answer" : "fixture answer" } } } });
+        reply({ stopReason: "end_turn" });
+      }
+    }
+  }
+}
+`
+
 const lifecycleAcp = (mode: string) => ({
 	command: [Bun.argv[0]!, "-e", LIFECYCLE_ACP],
 	env: { FIXTURE_MODE: mode },
