@@ -4,7 +4,7 @@
  */
 import type { Attribution } from "../attribution"
 import type { BotConfig } from "../config"
-import { botApiUrl, callerCredential } from "./bot-api"
+import { botApiUrl, callerCredential, type Reaction } from "./bot-api"
 import {
 	CONTAINER_WORKDIR,
 	listContainerDir,
@@ -57,6 +57,7 @@ export type TurnResult = {
 	skipped: string[]
 	/** The harness, model, effort and speed that actually ran this turn. */
 	attribution?: Attribution
+	reaction?: Reaction
 }
 
 /**
@@ -79,6 +80,7 @@ export type TurnOptions = {
 		threadTs: string
 		timezone: string
 		scheduled?: boolean
+		credential?: string
 		keyChoice?: KeyChoice
 	}
 	onStep?: (step: Step) => void
@@ -109,12 +111,14 @@ export function turnEnv(
 		LADDU_TURN: turnId,
 		...(slack
 			? {
-					LADDU_CALLER: callerCredential({
-						...user,
-						channel: slack.channel,
-						threadTs: slack.threadTs,
-						scheduled: slack.scheduled ?? false,
-					}),
+					LADDU_CALLER:
+						slack.credential ??
+						callerCredential({
+							...user,
+							channel: slack.channel,
+							threadTs: slack.threadTs,
+							scheduled: slack.scheduled ?? false,
+						}),
 					LADDU_TIMEZONE: slack.timezone,
 					...(slack.keyChoice
 						? { LADDU_KEY_CHOICE: JSON.stringify(slack.keyChoice) }

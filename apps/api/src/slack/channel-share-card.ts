@@ -153,7 +153,7 @@ export async function requestShare(
 		text: `Share this ${what(kind)} with its channel?`,
 		blocks: cardBlocks(pending),
 	})
-	return `Not shared yet: a private card with what you understood and Approve / Something else… / Deny is in the thread now. Don't share it another way. End your turn now, replying with just [REACT:hourglass_flowing_sand]; their decision comes back to you as their next message.`
+	return `Not shared yet: a private card with what you understood and Approve / Something else… / Deny is in the thread now. Don't share it another way. Run slack react hourglass_flowing_sand --only. End your turn now; their decision comes back to you as their next message.`
 }
 
 /** Takes the open request behind a click so a double click can't act twice; null if it's not theirs or gone. */

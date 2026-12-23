@@ -5,6 +5,7 @@
  * account or its free models (over ACP).
  * Everything for a person runs on their pick, background memory reviews included.
  */
+import { withReaction } from "./bot-api"
 import { listAgyModels, runAgyTurn } from "./agy"
 import { listClaudeModels, runClaudeTurn } from "./claude"
 import { listCodexModels, runCodexTurn } from "./codex"
@@ -87,7 +88,26 @@ export function runTurn(options: TurnOptions): Promise<TurnResult> {
 						notice: true,
 					}),
 			},
-			() => AGENTS[options.config.agent].runTurn({ ...options, signal }),
+			() => {
+				const run = AGENTS[options.config.agent].runTurn
+				const { slack, user } = options
+				if (!slack || slack.scheduled)
+					return run({ ...options, signal })
+				return withReaction(
+					{
+						...user,
+						channel: slack.channel,
+						threadTs: slack.threadTs,
+						scheduled: false,
+					},
+					credential =>
+						run({
+							...options,
+							signal,
+							slack: { ...slack, credential },
+						}),
+				)
+			},
 		)
 	})
 }

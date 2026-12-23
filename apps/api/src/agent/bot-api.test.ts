@@ -1538,3 +1538,60 @@ test("a scheduled run's request that isn't a known read counts as outside, whate
 		watching.stop()
 	}
 })
+
+test("slack react is scoped to one successful attempt, even in the same thread", async () => {
+	const { withReaction } = await import("./bot-api")
+	const react = (key: string, name: string) =>
+		fetch(`${api.url}/slack/react`, {
+			method: "POST",
+			headers: { "x-laddu-caller": key },
+			body: JSON.stringify({ name }),
+		})
+	let stale = ""
+	const result = await withReaction(caller, async key => {
+		stale = key
+		expect((await react(key, ":eyes:")).status).toBe(400)
+		const cmd = Bun.spawn(
+			[
+				"python3",
+				`${import.meta.dir}/../../runtime/slack`,
+				"react",
+				"+1",
+				"--only",
+			],
+			{
+				env: {
+					PATH: Bun.env.PATH,
+					LADDU_API: api.url,
+					LADDU_CALLER: key,
+				},
+			},
+		)
+		expect(await cmd.exited).toBe(0)
+		expect(
+			await withReaction(caller, async other => {
+				expect(other).not.toBe(key)
+				expect((await react(other, "Eyes")).ok).toBe(true)
+				return {}
+			}),
+		).toEqual({ reaction: { name: "eyes", only: false } })
+		return { text: "ok" }
+	})
+	expect(result).toMatchObject({
+		text: "ok",
+		reaction: { name: "+1", only: true },
+	})
+	expect((await react(stale, "eyes")).status).toBe(403)
+	expect(
+		(await react(callerCredential({ ...caller, scheduled: true }), "eyes"))
+			.status,
+	).toBe(403)
+	await expect(
+		withReaction(caller, async key => {
+			stale = key
+			await react(key, "eyes")
+			throw new Error("stopped")
+		}),
+	).rejects.toThrow("stopped")
+	expect((await react(stale, "eyes")).status).toBe(403)
+})

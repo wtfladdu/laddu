@@ -113,15 +113,37 @@ const secret = crypto.getRandomValues(new Uint8Array(32))
 const sign = (payload: string) =>
 	new Bun.CryptoHasher("sha256", secret).update(payload).digest("base64url")
 
-export function callerCredential(caller: Caller): string {
+// Keep seven dot-separated fields for runtime/share. The nonce binds a reaction
+// to one attempt, even when a later request reuses the same Slack thread.
+export function callerCredential(caller: Caller, nonce?: string): string {
 	const payload = [
 		caller.teamId,
 		caller.userId,
 		caller.channel,
 		caller.threadTs,
-		caller.scheduled ? "1" : "0",
+		caller.scheduled ? "1" : nonce ? `0:${nonce}` : "0",
 	].join(".")
 	return `${payload}.${sign(payload)}`
+}
+
+export type Reaction = { name: string; only: boolean }
+const responses = new Map<string, (reaction: Reaction) => void>()
+
+export async function withReaction<T>(
+	caller: Caller,
+	run: (credential: string) => Promise<T>,
+) {
+	const credential = callerCredential(caller, crypto.randomUUID())
+	let reaction: Reaction | undefined
+	responses.set(credential, value => {
+		reaction = value
+	})
+	try {
+		const result = await run(credential)
+		return reaction ? { ...result, reaction } : result
+	} finally {
+		responses.delete(credential)
+	}
 }
 
 /** Constant-time comparison, so response timing doesn't leak how much of a signature was right. */
@@ -556,6 +578,31 @@ async function handleSlack(
 	attribution?: string,
 ): Promise<Response> {
 	const person = { teamId: caller.teamId, userId: caller.userId }
+	if (action === "react") {
+		const record = responses.get(
+			request.headers.get("x-laddu-caller") ?? "",
+		)
+		if (caller.scheduled || !record)
+			return reply(403, "Only an active Slack reply can react.")
+		if (request.method !== "POST") return reply(405, "Use POST.")
+		const body = (await request.json().catch(() => null)) as {
+			name?: unknown
+			only?: unknown
+		} | null
+		if (
+			typeof body?.name !== "string" ||
+			!/^[a-z0-9_+'-]{1,100}$/i.test(body.name) ||
+			(body.only !== undefined && typeof body.only !== "boolean")
+		)
+			return reply(400, "Use an emoji name without colons.")
+		record({ name: body.name.toLowerCase(), only: body.only === true })
+		return reply(
+			200,
+			body.only
+				? "Reaction queued. End your turn now. Only the reaction and any files will be posted."
+				: "Reaction queued alongside your answer.",
+		)
+	}
 	if (action === "ask") return handleAsk(request, caller, deps)
 	if (action === "post") return handlePost(request, caller, deps, attribution)
 	if (action === "todo") return handleTodo(request, caller)
