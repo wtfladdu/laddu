@@ -95,6 +95,33 @@ describe("graph.request headers", () => {
 })
 
 describe("graph.request retries", () => {
+	test("explains how to retry a locked workbook instead of hiding the lock", async () => {
+		mockToken()
+		mockFetch(
+			() =>
+				new Response(
+					JSON.stringify({
+						error: {
+							code: "workbookLocked",
+							message: "The file is locked",
+						},
+					}),
+					{ status: 423 },
+				),
+		)
+
+		const result = await graph.request(settings, person, {
+			method: "PATCH",
+			path: "me/drive/items/abc/workbook/worksheets('Call Log')/range(address='A1')",
+			body: { values: [["lead"]] },
+		})
+		expect(result.status).toBe(423)
+		expect(result.text).toContain("workbookLocked: The file is locked")
+		expect(result.text).toContain(
+			"Close it in Excel or SharePoint and retry",
+		)
+	})
+
 	test("retries transient 429 honoring Retry-After and succeeds", async () => {
 		mockToken()
 		const sleeps: number[] = []

@@ -22,6 +22,10 @@ Reads and changes happen straight away, as them. Times are in their time zone ($
   ms files put <local file> [--to "Folder/name.ext"] [--drive ID]   upload (up to 100 MB)
   ms files sites "words"                   find SharePoint sites (then `ms get sites/<id>/drives`)
 
+  ms workbook append <item-or-path> --worksheet NAME --rows-file FILE [--drive ID]
+                                             append rows without replacing workbook structure
+  ms workbook retry QUEUE-FILE              retry a locked workbook update
+
   ms teams chats [--top 20]                their chats, newest first
   ms teams read <chat-id> [--top 20]
   ms teams send <chat-id | email> "text"   an email opens (or reuses) a 1:1 chat with that person
@@ -46,12 +50,14 @@ Slack name), otherwise it still waits. Replies, deletes and Teams chats always w
 """
 import argparse
 import base64
+import hashlib
 import html
 import json
 import mimetypes
 import os
 import re
 import sys
+import uuid
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -69,7 +75,15 @@ while "--asked" in sys.argv:
 ZONE = ZoneInfo(os.environ.get("LADDU_TIMEZONE") or "UTC")
 
 
-def bot(method, path, body=None, raw=None, content_type="application/json", binary=False, soft=False):
+class BotError(Exception):
+    def __init__(self, status, text):
+        super().__init__(text)
+        self.status = status
+        self.text = text
+
+
+def bot(method, path, body=None, raw=None, content_type="application/json", binary=False, soft=False,
+        raise_error=False):
     if not API or not CALLER:
         sys.exit("error: Microsoft 365 isn't available here (no connection to the bot in this turn).")
     data = raw if raw is not None else (json.dumps(body).encode() if body is not None else None)
@@ -85,14 +99,17 @@ def bot(method, path, body=None, raw=None, content_type="application/json", bina
             message = f"HTTP {error.code}"
         if soft:
             return None
+        if raise_error:
+            raise BotError(error.code, message)
         sys.exit(f"error: {message}")
     except urllib.error.URLError as error:
         sys.exit(f"error: couldn't reach the bot ({error.reason}).")
 
 
-def graph(method, path, body=None, headers=None, soft=False):
+def graph(method, path, body=None, headers=None, soft=False, raise_error=False):
     """The parsed JSON reply (or {} for an empty one); None on an error when soft."""
-    text = bot("POST", "request", {"method": method, "path": path, "body": body, "headers": headers or {}}, soft=soft)
+    text = bot("POST", "request", {"method": method, "path": path, "body": body, "headers": headers or {}},
+               soft=soft, raise_error=raise_error)
     if text is None:
         return None
     try:
@@ -313,6 +330,220 @@ def files(args):
             print("No sites match.")
 
 
+# ── Workbooks: verified, structure-preserving appends ───────────────────────────────────────
+
+QUEUE_DIR = os.environ.get("LADDU_WORKBOOK_QUEUE_DIR", ".laddu-workbook-queue")
+
+
+def odata(value):
+    """An OData string literal, safe to put inside worksheets('...')."""
+    return value.replace("'", "''")
+
+
+def workbook_range_path(sheet_path, address):
+    return f"{sheet_path}/range(address='{q(address)}')"
+
+
+def column_number(column):
+    result = 0
+    for char in column.upper():
+        result = result * 26 + ord(char) - ord("A") + 1
+    return result
+
+
+def column_name(number):
+    result = ""
+    while number:
+        number, remainder = divmod(number - 1, 26)
+        result = chr(ord("A") + remainder) + result
+    return result
+
+
+def used_range_bounds(address):
+    """Return (first row, last row, first column, last column) from an Excel range address."""
+    # Graph returns e.g. `Call Log!A2:Q130` or `'Call Log'!$A$2:$Q$130`.
+    cells = re.search(r"(?:^|!)[^!]*\$?([A-Z]+)\$?(\d+):\$?([A-Z]+)\$?(\d+)$", address or "", re.I)
+    if not cells:
+        raise ValueError(f"Graph returned an unusable workbook range address: {address!r}")
+    first_column, first_row, last_column, last_row = cells.groups()
+    return int(first_row), int(last_row), column_number(first_column), column_number(last_column)
+
+
+def range_address(first_row, last_row, first_column, last_column):
+    return f"{column_name(first_column)}{first_row}:{column_name(last_column)}{last_row}"
+
+
+def json_key(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def workbook_locked(error):
+    if not isinstance(error, BotError):
+        return False
+    return error.status == 423 or (error.status == 409 and re.search(
+        r"lock|locked|checkout|resourcebusy|resource.?locked", error.text, re.I))
+
+
+def workbook_queue(payload):
+    os.makedirs(QUEUE_DIR, exist_ok=True)
+    digest = hashlib.sha256(json_key(payload).encode()).hexdigest()[:12]
+    path = os.path.join(QUEUE_DIR, f"workbook-{digest}-{uuid.uuid4().hex[:8]}.json")
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(payload, handle, ensure_ascii=False, indent=2)
+        handle.write("\n")
+    return path
+
+
+def workbook_headers(session):
+    return {"Workbook-Session-Id": session}
+
+
+def workbook_copy_body(source_range, worksheet):
+    # Graph's workbook copyFrom action copies the complete range by default. That carries formats,
+    # borders, row heights, formulas and validation without replacing the workbook file.
+    return {"sourceRange": source_range, "sourceSheet": worksheet}
+
+
+def workbook_append(payload):
+    item = str(payload.get("item", "")).strip().rstrip("/")
+    worksheet = str(payload.get("worksheet", "")).strip()
+    rows = payload.get("rows")
+    if not item or not worksheet or not isinstance(rows, list) or not rows or not all(isinstance(row, list) for row in rows):
+        raise ValueError("Give a workbook item, an exact worksheet name, and a non-empty rows array.")
+    if not all(row for row in rows):
+        raise ValueError("Each workbook row must contain at least one value.")
+
+    workbook = f"{item}/workbook"
+    session = None
+    try:
+        created = graph("POST", f"{workbook}/createSession", {"persistChanges": True}, raise_error=True)
+        session = str(created.get("id", "")).strip()
+        if not session:
+            raise RuntimeError("Microsoft Graph did not return an Excel workbook session.")
+        headers = workbook_headers(session)
+
+        sheets = graph("GET", f"{workbook}/worksheets?$select=id,name,position,visibility", headers=headers, raise_error=True)
+        sheet_list = sheets.get("value", [])
+        matches = [sheet for sheet in sheet_list if sheet.get("id") == worksheet or sheet.get("name") == worksheet]
+        if len(matches) != 1:
+            names = ", ".join(str(sheet.get("name", "?")) for sheet in sheet_list) or "none"
+            raise ValueError(f"Worksheet {worksheet!r} was not found exactly once. Available worksheets: {names}.")
+        sheet = matches[0]
+        sheet_name = str(sheet.get("name", worksheet))
+        sheet_path = f"{workbook}/worksheets('{odata(str(sheet.get('id') or sheet_name))}')"
+
+        before = graph("GET", f"{sheet_path}/usedRange(valuesOnly=false)", headers=headers, raise_error=True)
+        first_row, last_row, first_column, last_column = used_range_bounds(str(before.get("address", "")))
+        width = last_column - first_column + 1
+        if any(len(row) != width for row in rows):
+            raise ValueError(f"Each row must contain exactly {width} values for the target worksheet.")
+        target_first = last_row + 1
+        target_last = last_row + len(rows)
+        source_address = range_address(last_row, last_row, first_column, last_column)
+        target_address = range_address(target_first, target_last, first_column, last_column)
+        source = graph("GET", f"{workbook_range_path(sheet_path, source_address)}?$select=values,formulas,format,dataValidation",
+                       headers=headers, raise_error=True)
+
+        # Copy the established row before writing values. This preserves all of the workbook's
+        # existing visual and validation rules, including columns not present in the input rows.
+        graph("POST", f"{workbook_range_path(sheet_path, target_address)}/copyFrom",
+              workbook_copy_body(source_address, sheet_name), headers=headers, raise_error=True)
+
+        formulas = (source.get("formulas") or [[]])[0] if source.get("formulas") else []
+        formula_columns = {index for index, formula in enumerate(formulas) if formula not in (None, "")}
+        padded_rows = rows
+        writable = [index for index in range(width) if index not in formula_columns]
+        # Keep copied formulas intact. Write contiguous runs so Graph never receives nulls for a
+        # formula column, which would clear the formula we just copied.
+        runs = []
+        for index in writable:
+            if not runs or index != runs[-1][-1] + 1:
+                runs.append([index])
+            else:
+                runs[-1].append(index)
+        for run in runs:
+            address = range_address(target_first, target_last, first_column + run[0], first_column + run[-1])
+            values = [[row[index] for index in run] for row in padded_rows]
+            graph("PATCH", workbook_range_path(sheet_path, address), {"values": values}, headers=headers, raise_error=True)
+
+        after = graph("GET", f"{workbook_range_path(sheet_path, target_address)}?$select=values,formulas,format,dataValidation",
+                      headers=headers, raise_error=True)
+        after_sheets = graph("GET", f"{workbook}/worksheets?$select=id,name,position,visibility", headers=headers, raise_error=True)
+        structure = lambda values: {(s.get("id"), s.get("name"), s.get("position"), s.get("visibility")) for s in values}
+        if structure(after_sheets.get("value", [])) != structure(sheet_list):
+            raise RuntimeError("The workbook worksheet structure changed while updating; no success was reported.")
+
+        actual_values = after.get("values") or []
+        for row_index, expected in enumerate(padded_rows):
+            actual = actual_values[row_index] if row_index < len(actual_values) else []
+            for index in writable:
+                if index < len(expected) and (actual[index] if index < len(actual) else None) != expected[index]:
+                    raise RuntimeError(f"Read-back verification failed for row {target_first + row_index}.")
+        before_format = source.get("format")
+        after_format = after.get("format")
+        before_validation = source.get("dataValidation")
+        after_validation = after.get("dataValidation")
+        if json_key(before_format) != json_key(after_format) or json_key(before_validation) != json_key(after_validation):
+            raise RuntimeError("Read-back verification failed: formatting or validation rules changed.")
+        source_formula_shape = [[bool(value) for value in row] for row in source.get("formulas", [])]
+        before_formula_shape = source_formula_shape * len(rows)
+        after_formula_shape = [[bool(value) for value in row] for row in after.get("formulas", [])]
+        if before_formula_shape != after_formula_shape:
+            raise RuntimeError("Read-back verification failed: formulas changed.")
+
+        after_used = graph("GET", f"{sheet_path}/usedRange(valuesOnly=false)", headers=headers, raise_error=True)
+        _, verified_last, _, _ = used_range_bounds(str(after_used.get("address", "")))
+        expected_last = last_row + len(rows)
+        if verified_last != expected_last:
+            raise RuntimeError(f"Read-back verification failed: expected {expected_last - first_row + 1} rows, found {verified_last - first_row + 1}.")
+        return f"Updated {item} / {sheet_name}: appended {len(rows)} rows and verified {verified_last - first_row + 1} total rows."
+    finally:
+        if session:
+            try:
+                graph("POST", f"{workbook}/closeSession", headers=workbook_headers(session), raise_error=True)
+            except Exception as error:
+                # A failed close must not hide the write or verification result. Graph sessions
+                # expire on their own, and the next command starts a new session.
+                print(f"warning: couldn't close the workbook session ({error})", file=sys.stderr)
+
+
+def workbook(args):
+    if args.action == "retry":
+        try:
+            with open(args.queue_file, encoding="utf-8") as handle:
+                payload = json.load(handle)
+        except (OSError, json.JSONDecodeError) as error:
+            sys.exit(f"error: couldn't read workbook retry file ({error}).")
+        try:
+            print(workbook_append(payload))
+        except BotError as error:
+            if workbook_locked(error):
+                sys.exit("error: the workbook is still locked. Close it in Excel or SharePoint, then retry the same queue file.")
+            sys.exit(f"error: {error.text}")
+        try:
+            os.remove(args.queue_file)
+        except OSError:
+            pass
+        return
+    try:
+        with open(args.rows_file, encoding="utf-8") as handle:
+            rows = json.load(handle)
+    except (OSError, json.JSONDecodeError) as error:
+        sys.exit(f"error: couldn't read workbook rows file ({error}).")
+    payload = {
+        "item": item_path(args.target, args.drive),
+        "worksheet": args.worksheet,
+        "rows": rows,
+    }
+    try:
+        print(workbook_append(payload))
+    except BotError as error:
+        if workbook_locked(error):
+            queued = workbook_queue(payload)
+            sys.exit(f"error: the workbook is locked. Close it in Excel or SharePoint, then run `ms workbook retry {queued}`. The prepared rows are preserved.")
+        sys.exit(f"error: {error.text}")
+
+
 # ── Teams ────────────────────────────────────────────────────────────────────────────────────
 
 def print_messages(found):
@@ -467,6 +698,15 @@ def main():
     p.add_argument("--drive")
     f.add_parser("sites").add_argument("words")
 
+    w = areas.add_parser("workbook").add_subparsers(dest="action", required=True)
+    p = w.add_parser("append")
+    p.add_argument("target", help="the exact workbook item ID or path")
+    p.add_argument("--worksheet", required=True, help="the exact worksheet name or ID")
+    p.add_argument("--rows-file", required=True, help="JSON file containing a two-dimensional rows array")
+    p.add_argument("--drive")
+    p = w.add_parser("retry")
+    p.add_argument("queue_file")
+
     t = areas.add_parser("teams").add_subparsers(dest="action", required=True)
     t.add_parser("chats").add_argument("--top", type=int, default=20)
     p = t.add_parser("read")
@@ -512,7 +752,8 @@ def main():
         print(bot("POST", "request", {"method": args.area.upper(), "path": args.path, "body": body,
                                       "headers": {k.strip(): v.strip() for k, v in headers.items()}}))
     else:
-        {"mail": mail, "calendar": calendar, "files": files, "teams": teams, "planner": planner}[args.area](args)
+        {"mail": mail, "calendar": calendar, "files": files, "workbook": workbook,
+         "teams": teams, "planner": planner}[args.area](args)
 
 
 if __name__ == "__main__":
