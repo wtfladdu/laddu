@@ -2,6 +2,8 @@
 import {
 	EyeIcon,
 	EyeOffIcon,
+	GlobeIcon,
+	HashIcon,
 	KeyRoundIcon,
 	Loader2Icon,
 	PencilIcon,
@@ -19,6 +21,8 @@ import {
 	Confirm,
 	CopyButton,
 	Empty,
+	Face,
+	Hint,
 	IconButton,
 	LoadFailed,
 	More,
@@ -143,6 +147,68 @@ function Value({
 				read={async () => value ?? (await read(which))}
 			/>
 		</div>
+	)
+}
+
+/** This many of each at a glance; the rest are a count. */
+const PLACES_SHOWN = 2
+const FACES_SHOWN = 3
+
+/** Who has it: people as their pictures, places as tags, and how many more. */
+function SharedWith({ to, except }: Pick<Own, "to" | "except">) {
+	const people = to.filter(one => one.is === "person")
+	const places = to.filter(one => one.is !== "person")
+	const named = (one: Target) =>
+		one.is === "channel" ? `#${one.name}` : one.name
+	const list = new Intl.ListFormat("en")
+	const hidden = [
+		...places.slice(PLACES_SHOWN),
+		...people.slice(FACES_SHOWN),
+	].map(named)
+	const without = except.length
+		? `Except ${list.format(except.map(({ name }) => name))}`
+		: ""
+	return (
+		<span className="flex min-w-0 flex-wrap items-center gap-1.5">
+			<span className="sr-only">
+				Shared with {list.format(to.map(named))}. {without}
+			</span>
+			<span aria-hidden className="contents">
+				{places.slice(0, PLACES_SHOWN).map(one => (
+					<Tag
+						key={one.id}
+						icon={
+							one.is === "channel" ? (
+								<HashIcon />
+							) : one.is === "group" ? (
+								<UsersIcon />
+							) : (
+								<GlobeIcon />
+							)
+						}
+					>
+						{one.name}
+					</Tag>
+				))}
+				{!!people.length && (
+					<span className="flex gap-1">
+						{people.slice(0, FACES_SHOWN).map(one => (
+							<Face key={one.id} name={one.name} />
+						))}
+					</span>
+				)}
+				{!!hidden.length && (
+					<Hint text={list.format(hidden)}>
+						<Tag>+{hidden.length}</Tag>
+					</Hint>
+				)}
+				{without && (
+					<Hint text={without}>
+						<Tag>{except.length} left out</Tag>
+					</Hint>
+				)}
+			</span>
+		</span>
 	)
 }
 
@@ -487,12 +553,11 @@ export function Keys() {
 								picture={key.picture}
 								note={key.note}
 								details={
-									!!key.shares.length && (
-										<Tag icon={<UsersIcon />}>
-											{key.shares
-												.map(share => share.to)
-												.join(", ")}
-										</Tag>
+									!!key.to.length && (
+										<SharedWith
+											to={key.to}
+											except={key.except}
+										/>
 									)
 								}
 							>
