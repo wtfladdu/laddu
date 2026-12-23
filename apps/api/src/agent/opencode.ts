@@ -410,6 +410,7 @@ export async function runOpenCodeTurn(
 			],
 			signal,
 			onItem: track,
+			onText: options.onText,
 			onModel: resolved =>
 				options.onAttribution?.(buildAttribution(resolved)),
 			onSteerable: steer =>

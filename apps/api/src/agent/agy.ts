@@ -104,14 +104,7 @@ async function storedCredentials(
 	email: string | null
 }> {
 	const proc = Bun.spawn(
-		[
-			"docker",
-			"exec",
-			container,
-			"sh",
-			"-c",
-			AGY_CREDENTIAL_CHECK,
-		],
+		["docker", "exec", container, "sh", "-c", AGY_CREDENTIAL_CHECK],
 		{
 			stdout: "pipe",
 			stderr: "ignore",
@@ -695,6 +688,7 @@ export async function runAgyTurn(options: TurnOptions): Promise<TurnResult> {
 			],
 			signal: options.signal,
 			onItem: track,
+			onText: options.onText,
 			onModel: resolved =>
 				options.onAttribution?.(buildAttribution(resolved)),
 			onSteerable: steer =>

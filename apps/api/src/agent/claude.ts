@@ -401,7 +401,10 @@ export function listClaudeModels(
 								/\s*·\s*\$.*$/,
 								"",
 							),
-							efforts: efforts.map(id => ({ id, description: "" })),
+							efforts: efforts.map(id => ({
+								id,
+								description: "",
+							})),
 							defaultEffort: efforts.includes("high")
 								? "high"
 								: (efforts[0] ?? ""),
@@ -462,6 +465,11 @@ type ClaudeEvent = {
 	origin?: { kind?: string; runId?: string }
 	/** On `system` / `background_tasks_changed`: everything running in the background now. */
 	tasks?: BackgroundTask[]
+	/** On `stream_event` (with `--include-partial-messages`): raw Anthropic SSE event. */
+	event?: {
+		type?: string
+		delta?: { type?: string; text?: string }
+	}
 	// control_response
 	response?: { response?: Record<string, unknown> }
 }
@@ -620,6 +628,7 @@ export async function runClaudeTurn(options: TurnOptions): Promise<TurnResult> {
 		)
 	const args = [
 		...STREAM,
+		"--include-partial-messages",
 		"--mcp-config",
 		...mcp,
 		...(config.model && config.model !== "default"
@@ -764,6 +773,17 @@ export async function runClaudeTurn(options: TurnOptions): Promise<TurnResult> {
 						notice: true,
 					})
 				}
+			}
+			if (event.type === "stream_event") {
+				if (
+					event.event?.type === "content_block_delta" &&
+					event.event.delta?.type === "text_delta" &&
+					event.event.delta.text
+				) {
+					clearRetry()
+					options.onText?.(event.event.delta.text)
+				}
+				continue
 			}
 			if (event.type === "assistant") {
 				clearRetry()

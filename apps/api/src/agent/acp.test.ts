@@ -274,3 +274,45 @@ for await (const chunk of Bun.stdin.stream().pipeThrough(new TextDecoderStream()
 		await Bun.$`rm -f ${marker}`.quiet().nothrow()
 	}
 })
+
+test("runAcpTurn emits onText deltas for agent_message_chunk updates", async () => {
+	const script = `
+let buf = "";
+for await (const chunk of Bun.stdin.stream().pipeThrough(new TextDecoderStream())) {
+  buf += chunk;
+  const lines = buf.split("\\n");
+  buf = lines.pop() ?? "";
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    const msg = JSON.parse(line);
+    const send = (obj) => Bun.write(Bun.stdout, JSON.stringify(obj) + "\\n");
+    if (msg.method === "initialize") {
+      send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+    } else if (msg.method === "session/new") {
+      send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "s-stream" } });
+    } else if (msg.method === "session/prompt") {
+      send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s-stream", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Hello " } } } });
+      send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s-stream", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "world!" } } } });
+      send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+    }
+  }
+}
+`
+	const deltas: string[] = []
+	const result = await runAcpTurn(
+		{
+			command: [Bun.argv[0]!, "-e", script],
+			env: {},
+			cwd: "/tmp",
+			mcpServers: [],
+			stop: async () => {},
+		},
+		{
+			prompt: [{ type: "text", text: "hi" }],
+			onItem: () => {},
+			onText: delta => deltas.push(delta),
+		},
+	)
+	expect(deltas).toEqual(["Hello ", "world!"])
+	expect(result.text).toBe("Hello world!")
+})

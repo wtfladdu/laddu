@@ -51,6 +51,8 @@ async function readMessage(
 
 export type Reply = {
 	step(step: Step): void
+	/** Incremental answer text, streamed live as Slack `markdown_text` chunks. */
+	text?(delta: string): void
 	/** The agent's to-do list, shown above the steps. */
 	todos(todos: Todos): void
 	/** Latest to-do list shown for this reply (from `slack todo` or agent plan), if any. */
@@ -70,9 +72,13 @@ type PostedReply = Omit<Reply, "todos"> & ReplyMessage
 
 /** Slack's limit for `markdown_text`. */
 const MAX_MARKDOWN = 12_000
+/** Headroom under Slack's `markdown_text` cap so streamed answers and follow-ups fit cleanly. */
+const MAX_STREAM_MARKDOWN = MAX_MARKDOWN - 500
 /** Slack's limit for task and plan chunk fields. */
 const MAX_TASK_TEXT = 256
 const STREAM_FLUSH_MS = 800
+/** Batching window for live text deltas (snappy typing without hitting Slack's appendStream limit). */
+const TEXT_FLUSH_MS = 300
 /**
  * The running clock in the progress title ticks every second, sharing Slack's budget for stream
  * updates (chat.appendStream, ~100 a minute per app) across every reply in progress: with several
@@ -218,22 +224,23 @@ export async function openReply(
 	let currentTodos: Todos | undefined
 	/** Every step so far, to start the steps again below a newly posted list. */
 	const steps = new Map<string, Step>()
+	let hasStreamedText = false
 	let chain: Promise<void> = Promise.resolve()
 	let closed = false
 	const remember = (message: ReplyMessage) =>
 		onPosted(message).catch(error =>
 			console.warn("[reply] couldn't save message:", error),
 		)
-	const show = async (first: Step) => {
+	const show = async (initial: { step: Step } | { text: string }) => {
 		let reply: PostedReply
 		try {
-			reply = await openStream(client, target, first, started, remember)
+			reply = await openStream(client, target, initial, started, remember)
 		} catch (error) {
 			console.warn(
 				"[reply] streaming unavailable, using a placeholder:",
 				(error as { data?: { error?: string } })?.data?.error ?? error,
 			)
-			reply = await openPlaceholder(client, target, first)
+			reply = await openPlaceholder(client, target, initial)
 		}
 		await remember({ ts: reply.ts, streaming: reply.streaming })
 		return reply
@@ -265,6 +272,7 @@ export async function openReply(
 	}
 	/** The list was just posted below the steps: they start again under it, all of them. */
 	const restack = () => {
+		if (hasStreamedText) return
 		const old = posted
 		const [first, ...rest] = steps.values()
 		if (!old || !first) return
@@ -276,7 +284,7 @@ export async function openReply(
 				.catch(error =>
 					console.warn("[reply] couldn't move the steps:", error),
 				)
-			const reply = await show(first)
+			const reply = await show({ step: first })
 			for (const step of rest) reply.step(step)
 			return reply
 		})()
@@ -302,7 +310,7 @@ export async function openReply(
 			if (closed) return
 			// The native agent status covers the time before the first real action.
 			if (!posted) {
-				posted = show(step)
+				posted = show({ step })
 				chain = posted.then(() => {})
 			} else {
 				const opening = posted
@@ -312,10 +320,27 @@ export async function openReply(
 				console.warn("[reply] progress unavailable:", error),
 			)
 		},
+		text(delta) {
+			if (!delta || closed) return
+			hasStreamedText = true
+			if (!posted) {
+				posted = show({ text: delta })
+				chain = posted.then(() => {})
+			} else {
+				const opening = posted
+				chain = chain.then(async () => (await opening).text?.(delta))
+			}
+			chain = chain.catch(error =>
+				console.warn("[reply] progress unavailable:", error),
+			)
+		},
 		async finish(text, footer) {
 			const reply = await settle()
 			const latestAs = await resolveAs().catch(() => target.as)
-			if (reply && (!text || sameAs(target.as, latestAs))) {
+			if (
+				reply &&
+				(!text || sameAs(target.as, latestAs) || hasStreamedText)
+			) {
 				await reply.finish(text, footer)
 				return
 			}
@@ -539,12 +564,13 @@ function todoBoard(
 async function openStream(
 	client: WebClient,
 	target: ReplyTarget,
-	first: Step,
+	initial: { step: Step } | { text: string },
 	started: number,
 	onRolled: (message: ReplyMessage) => Promise<void>,
 ): Promise<PostedReply> {
 	const { channel } = target
-	let title = first.title
+	let hasPlan = "step" in initial
+	let title = "step" in initial ? initial.step.title : ""
 	const begin = async (tasks: Step[]) => {
 		const { ts } = await stream(client, {
 			channel,
@@ -561,16 +587,44 @@ async function openStream(
 		if (!ts) throw new Error("chat.startStream returned no ts")
 		return ts
 	}
-	let ts = await begin([first])
+	const beginText = async (initialText: string) => {
+		const { ts } = await stream(client, {
+			channel,
+			thread_ts: target.threadTs,
+			recipient_user_id: target.userId,
+			recipient_team_id: target.teamId,
+			task_display_mode: "plan",
+			...target.as,
+			chunks: [{ type: "markdown_text", text: initialText }],
+		})
+		if (!ts) throw new Error("chat.startStream returned no ts")
+		return ts
+	}
+	let streamedChars = 0
+	let streamedSegment = ""
+	let separatorPending = false
+	let ts: string
+	if ("step" in initial) {
+		ts = await begin([initial.step])
+	} else {
+		const piece = initial.text.slice(0, MAX_STREAM_MARKDOWN)
+		ts = await beginText(piece)
+		streamedChars = piece.length
+		streamedSegment = piece
+	}
 	let opened = Date.now()
 
 	// Latest state per step, sent in batches. Slack updates a task in place by id but appends its
 	// details on every update, so they're sent once. `steps` holds this message's steps, `sent`
 	// tracks unique task ids already sent to the current stream (capped at 50 by Slack), and
 	// `total` counts every step across the messages a long turn rolled over to.
-	let steps = new Map<string, Step>([[first.id, first]])
-	let sent = new Set<string>([first.id])
-	let detailed = new Set<string>(first.details ? [first.id] : [])
+	let steps = new Map<string, Step>(
+		"step" in initial ? [[initial.step.id, initial.step]] : [],
+	)
+	let sent = new Set<string>("step" in initial ? [initial.step.id] : [])
+	let detailed = new Set<string>(
+		"step" in initial && initial.step.details ? [initial.step.id] : [],
+	)
 	let earlier = 0
 	const total = () => earlier + steps.size
 	const toChunks = (batch: Map<string, Step>, failed = false) =>
@@ -588,9 +642,12 @@ async function openStream(
 		return sent.size + fresh > MAX_STREAM_TASKS
 	}
 	let pending = new Map<string, Step>()
+	let pendingText = ""
 	let timer: Timer | undefined
+	let timerDelay = 0
 	let chain: Promise<unknown> = Promise.resolve()
 	let inFlight = 0
+	let streamBroken = false
 
 	/** Closes the current plan stream without a trailing markdown body, retrying smaller payloads if Slack rejects it. */
 	const closePlan = async (tasks: Chunk[], planTitle: string) => {
@@ -702,6 +759,9 @@ async function openStream(
 		detailed = new Set(
 			queue.filter(step => step.details).map(step => step.id),
 		)
+		streamedChars = 0
+		streamedSegment = ""
+		separatorPending = false
 		await onRolled({ ts, streaming: true })
 	}
 	const elapsed = () => {
@@ -711,54 +771,107 @@ async function openStream(
 			: `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s`
 	}
 	/** Sends an update; if the message had to roll over, the new one already shows it. */
-	const append = async (batch: Map<string, Step>) => {
+	const append = async (batch: Map<string, Step>, textBatch: string) => {
+		if (streamBroken) return
 		if (
-			Date.now() - opened > STREAM_LIFETIME_MS ||
-			wouldExceedTaskLimit(batch)
-		)
-			return rollOver()
-		const chunks: Chunk[] = [
-			{
-				type: "plan_update",
-				title: clip(`${title} · ${elapsed()}`, MAX_TASK_TEXT),
-			},
-			...toChunks(batch),
-		]
+			hasPlan &&
+			(Date.now() - opened > STREAM_LIFETIME_MS ||
+				wouldExceedTaskLimit(batch))
+		) {
+			await rollOver()
+			if (!textBatch) return
+		}
+		const chunks: Chunk[] = []
+		if (hasPlan) {
+			chunks.push(
+				{
+					type: "plan_update",
+					title: clip(`${title} · ${elapsed()}`, MAX_TASK_TEXT),
+				},
+				...toChunks(batch),
+			)
+		}
+		let sentPiece = ""
+		let sentSep = false
+		if (textBatch) {
+			const sep = separatorPending && streamedChars > 0 ? "\n\n" : ""
+			const room = Math.max(0, MAX_STREAM_MARKDOWN - streamedChars)
+			if (room > sep.length) {
+				sentPiece = textBatch.slice(0, room - sep.length)
+				sentSep = sep.length > 0
+				chunks.push({
+					type: "markdown_text",
+					text: `${sep}${sentPiece}`,
+				})
+			}
+		}
+		if (!chunks.length) return
 		try {
 			await client.chat.appendStream({ channel, ts, chunks })
 			for (const id of batch.keys()) sent.add(id)
+			if (sentPiece) {
+				streamedChars += sentPiece.length + (sentSep ? 2 : 0)
+				streamedSegment += sentPiece
+				if (sentSep) separatorPending = false
+			}
 		} catch (error) {
 			if (!streamEnded(error)) throw error
-			await rollOver()
+			if (hasPlan) await rollOver()
+			else streamBroken = true
 		}
 	}
 
 	// Every update also refreshes the running clock in the title.
 	const flush = () => {
 		timer = undefined
+		timerDelay = 0
 		const batch = pending
 		pending = new Map()
+		const textBatch = pendingText
+		pendingText = ""
 		inFlight++
 		chain = chain
-			.then(() => append(batch))
+			.then(() => append(batch, textBatch))
 			.catch(error => console.warn("[reply] append failed:", error))
 			.finally(() => inFlight--)
+	}
+	const scheduleFlush = (delay: number) => {
+		if (timer && timerDelay <= delay) return
+		clearTimeout(timer)
+		timerDelay = delay
+		timer = setTimeout(flush, delay)
 	}
 	liveStreams++
 	let stopped = false
 	let clock: Timer | undefined
 	const tick = () => {
 		if (stopped) return
-		if (!inFlight && !timer) flush()
+		if (hasPlan && !inFlight && !timer) flush()
 		clock = setTimeout(tick, clockInterval())
 	}
-	clock = setTimeout(tick, clockInterval())
+	if (hasPlan) clock = setTimeout(tick, clockInterval())
 	const update = (step: Step) => {
 		if (stopped) return
+		if (!hasPlan) {
+			hasPlan = true
+			if (!clock) clock = setTimeout(tick, clockInterval())
+		}
+		if (streamedSegment.length > 0 || pendingText.length > 0) {
+			// A tool step after earlier text means that text was interim commentary; start a fresh
+			// segment for the final answer once this step finishes.
+			pendingText = ""
+			streamedSegment = ""
+			if (streamedChars > 0) separatorPending = true
+		}
 		title = step.title
 		steps.set(step.id, step)
 		pending.set(step.id, step)
-		timer ??= setTimeout(flush, STREAM_FLUSH_MS)
+		scheduleFlush(STREAM_FLUSH_MS)
+	}
+	const addText = (delta: string) => {
+		if (stopped || !delta) return
+		pendingText += delta
+		scheduleFlush(TEXT_FLUSH_MS)
 	}
 	/** Settles every step still running and waits for queued updates. */
 	const settle = async (status: Step["status"]) => {
@@ -767,10 +880,13 @@ async function openStream(
 		clearTimeout(clock)
 		clearTimeout(timer)
 		timer = undefined
+		timerDelay = 0
+		pendingText = ""
 		await chain
 		if (
-			Date.now() - opened > STREAM_LIFETIME_MS ||
-			wouldExceedTaskLimit(pending)
+			hasPlan &&
+			(Date.now() - opened > STREAM_LIFETIME_MS ||
+				wouldExceedTaskLimit(pending))
 		)
 			await rollOver().catch(error =>
 				console.warn("[reply] couldn't continue the progress:", error),
@@ -788,42 +904,99 @@ async function openStream(
 		step(step) {
 			update(step)
 		},
+		text(delta) {
+			addText(delta)
+		},
 		async finish(text, footer) {
 			const tasks = await settle("complete")
-			const rest = text ? chunkMarkdown(text) : []
-			// Parts it posted on its own (`slack post`) came after this message: the answer goes
-			// below them.
-			const below = rest.length > 0 && (await buried(client, target, ts))
-			const inline = below ? undefined : rest.shift()
+			let inline: string | undefined
+			let rest: string[] = []
+			if (streamBroken) {
+				// Stream ended early without rollover: post the full answer fresh below.
+				rest = text ? chunkMarkdown(text) : []
+			} else if (
+				streamedSegment.length > 0 &&
+				text.startsWith(streamedSegment)
+			) {
+				const remaining = text.slice(streamedSegment.length)
+				if (remaining) {
+					const room = Math.max(
+						0,
+						MAX_STREAM_MARKDOWN - streamedChars,
+					)
+					if (remaining.length <= room) {
+						inline = remaining
+					} else if (room > 0) {
+						const parts = chunkMarkdown(remaining, room)
+						inline = parts.shift()
+						rest = parts.flatMap(part => chunkMarkdown(part))
+					} else {
+						rest = chunkMarkdown(remaining)
+					}
+				}
+			} else {
+				rest = text ? chunkMarkdown(text) : []
+				// Parts it posted on its own (`slack post`) came after this message: the answer goes
+				// below them.
+				const below =
+					rest.length > 0 &&
+					streamedChars === 0 &&
+					(await buried(client, target, ts))
+				inline = below ? undefined : rest.shift()
+				if (inline && streamedChars > 0) {
+					const sep = "\n\n"
+					const room = Math.max(
+						0,
+						MAX_STREAM_MARKDOWN - streamedChars,
+					)
+					if (inline.length + sep.length <= room) {
+						inline = `${sep}${inline}`
+					} else {
+						rest.unshift(inline)
+						inline = undefined
+					}
+				}
+			}
 			const doneTitle = `Done · ${total()} step${total() === 1 ? "" : "s"} · ${elapsed()}`
-			const done: Chunk[] = [
-				...tasks,
-				{
-					type: "plan_update",
-					title: doneTitle,
-				},
-			]
+			const done: Chunk[] = hasPlan
+				? [
+						...tasks,
+						{
+							type: "plan_update",
+							title: doneTitle,
+						},
+					]
+				: []
+			const stopChunks: Chunk[] = inline
+				? [...done, { type: "markdown_text", text: inline }]
+				: done
 			const inlineFooter =
-				footer && rest.length === 0 && (inline || !text)
+				footer &&
+				rest.length === 0 &&
+				(inline || streamedChars > 0 || !text)
 					? [contextFooterBlock(footer)]
 					: undefined
-			try {
-				await client.chat.stopStream({
-					channel,
-					ts,
-					chunks: inline
-						? [...done, { type: "markdown_text", text: inline }]
-						: done,
-					...(inlineFooter ? { blocks: inlineFooter } : {}),
-				})
-			} catch (error) {
-				// Some Markdown (e.g. tables) or large plans (msg_too_long) may not stream: close the progress, post the answer on its own.
-				console.warn(
-					"[reply] answer didn't fit the stream, posting separately:",
-					error,
-				)
-				await closePlan(tasks, doneTitle)
-				if (inline) rest.unshift(inline)
+			if (!streamBroken) {
+				try {
+					await client.chat.stopStream({
+						channel,
+						ts,
+						...(stopChunks.length ? { chunks: stopChunks } : {}),
+						...(inlineFooter ? { blocks: inlineFooter } : {}),
+					})
+				} catch (error) {
+					// Some Markdown (e.g. tables) or large plans (msg_too_long) may not stream: close the progress, post the answer on its own.
+					console.warn(
+						"[reply] answer didn't fit the stream, posting separately:",
+						error,
+					)
+					if (hasPlan) await closePlan(tasks, doneTitle)
+					else
+						await client.chat
+							.stopStream({ channel, ts })
+							.catch(() => {})
+					if (inline) rest.unshift(inline)
+				}
 			}
 			for (let i = 0; i < rest.length; i++)
 				await postMarkdown(client, {
@@ -837,34 +1010,49 @@ async function openStream(
 		async fail(message) {
 			const tasks = await settle("error")
 			const rest = chunkMarkdown(`:warning: ${message}`)
-			const below = await buried(client, target, ts)
-			const inline = below ? undefined : rest.shift()
+			const below =
+				streamBroken ||
+				(streamedChars === 0 && (await buried(client, target, ts)))
+			let inline = below ? undefined : rest.shift()
+			if (inline && streamedChars > 0) inline = `\n\n${inline}`
 			const failedTitle = `Failed after ${elapsed()}`
-			const failedPlan: Chunk[] = [
-				...tasks,
-				{
-					type: "plan_update",
-					title: failedTitle,
-				},
-			]
-			try {
-				await client.chat.stopStream({
-					channel,
-					ts,
-					chunks: inline
+			const failedPlan: Chunk[] = hasPlan
+				? [
+						...tasks,
+						{
+							type: "plan_update",
+							title: failedTitle,
+						},
+					]
+				: []
+			if (!streamBroken) {
+				try {
+					const chunks = inline
 						? [
 								...failedPlan,
-								{ type: "markdown_text", text: inline },
+								{
+									type: "markdown_text" as const,
+									text: inline,
+								},
 							]
-						: failedPlan,
-				})
-			} catch (error) {
-				console.warn(
-					"[reply] failure didn't fit the stream, posting separately:",
-					error,
-				)
-				await closePlan(tasks, failedTitle)
-				if (inline) rest.unshift(inline)
+						: failedPlan
+					await client.chat.stopStream({
+						channel,
+						ts,
+						...(chunks.length ? { chunks } : {}),
+					})
+				} catch (error) {
+					console.warn(
+						"[reply] failure didn't fit the stream, posting separately:",
+						error,
+					)
+					if (hasPlan) await closePlan(tasks, failedTitle)
+					else
+						await client.chat
+							.stopStream({ channel, ts })
+							.catch(() => {})
+					if (inline) rest.unshift(inline.trimStart())
+				}
 			}
 			for (const part of rest)
 				await postMarkdown(client, {
@@ -876,25 +1064,39 @@ async function openStream(
 		},
 		async cancel() {
 			const tasks = await settle("complete")
-			try {
-				await client.chat.stopStream({
-					channel,
-					ts,
-					chunks: [
-						...tasks,
-						{ type: "plan_update", title: "Stopped" },
-						{ type: "markdown_text", text: "_Stopped._" },
-					],
-				})
-			} catch {
-				await closePlan(tasks, "Stopped")
-				await post(client, {
-					channel,
-					thread_ts: target.threadTs,
-					markdown_text: "_Stopped._",
-					...target.as,
-				})
+			const stoppedText =
+				streamedChars > 0 ? "\n\n_Stopped._" : "_Stopped._"
+			const cancelChunks: Chunk[] = [
+				...(hasPlan
+					? [
+							...tasks,
+							{ type: "plan_update" as const, title: "Stopped" },
+						]
+					: []),
+				{ type: "markdown_text", text: stoppedText },
+			]
+			if (!streamBroken) {
+				try {
+					await client.chat.stopStream({
+						channel,
+						ts,
+						chunks: cancelChunks,
+					})
+					return
+				} catch {
+					if (hasPlan) await closePlan(tasks, "Stopped")
+					else
+						await client.chat
+							.stopStream({ channel, ts })
+							.catch(() => {})
+				}
 			}
+			await post(client, {
+				channel,
+				thread_ts: target.threadTs,
+				markdown_text: "_Stopped._",
+				...target.as,
+			})
 		},
 		async discard() {
 			await settle("complete")
@@ -908,17 +1110,21 @@ async function openStream(
 	}
 }
 
-/** If streaming is unavailable, show the actual action and edit it with later steps. */
+/** If streaming is unavailable, show the actual action or text and edit it as it updates. */
 async function openPlaceholder(
 	client: WebClient,
 	target: ReplyTarget,
-	first: Step,
+	initial: { step: Step } | { text: string },
 ): Promise<PostedReply> {
 	const { channel, threadTs } = target
+	let streamedText = "text" in initial ? initial.text : ""
 	const placeholder = await post(client, {
 		channel,
 		thread_ts: threadTs,
-		markdown_text: first.title,
+		markdown_text:
+			"step" in initial
+				? initial.step.title
+				: clip(initial.text, MAX_STREAM_MARKDOWN),
 		...target.as,
 	})
 	const ts = placeholder.ts!
@@ -974,7 +1180,17 @@ async function openPlaceholder(
 		},
 		step(step) {
 			if (closed) return
+			streamedText = ""
 			latest = step.title
+			timer ??= setTimeout(
+				flush,
+				Math.max(0, lastSent + PLACEHOLDER_INTERVAL_MS - Date.now()),
+			)
+		},
+		text(delta) {
+			if (closed || !delta) return
+			streamedText += delta
+			latest = clip(streamedText, MAX_STREAM_MARKDOWN)
 			timer ??= setTimeout(
 				flush,
 				Math.max(0, lastSent + PLACEHOLDER_INTERVAL_MS - Date.now()),

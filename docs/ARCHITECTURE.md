@@ -165,10 +165,12 @@ sends `agent_session_stopped`; it cancels only the clicker's own runs in that th
 wears the name and picture the person gave laddu (`appearance.ts`), or laddu's own while it works
 for several people with different looks, so Stop never reads as one person's.
 These native surfaces supplement streamed task cards; unavailable agent APIs don't prevent replies.
-The native working indicator is the only progress UI until Codex executes its first action. That
-action opens the streamed accordion, titled with the current action and containing actual tools,
-commands and file edits. There are no synthetic reading or thinking steps. Turns without actions
-post only their final answer (or react), and completed action streams retain an activity record.
+The native working indicator is the only progress UI until the agent executes its first action or
+starts writing its answer. Actions open the streamed accordion, titled with the current action and
+containing actual tools, commands and file edits, and answer text streams incrementally as
+`markdown_text` chunks into the same Slack stream (or opens a text-only stream when there are no
+actions). There are no synthetic reading or thinking steps. Quiet or reaction-only turns never open
+a stream, and completed action streams retain an activity record.
 The message is saved for restart recovery when it is actually posted, rather than when work starts.
 
 ## Isolation: one container per user

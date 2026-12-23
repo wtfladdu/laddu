@@ -84,6 +84,8 @@ export type TurnOptions = {
 		keyChoice?: KeyChoice
 	}
 	onStep?: (step: Step) => void
+	/** Incremental text of the agent's reply, as tokens arrive. */
+	onText?: (delta: string) => void
 	/** The agent's to-do list, each time it changes. */
 	onTodos?: (todos: Todos) => void
 	/** Called with a way to steer the turn once it runs, and with null once it can't be any more. */
