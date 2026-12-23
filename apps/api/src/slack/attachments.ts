@@ -107,11 +107,26 @@ export async function uploadFiles(
 			return { id: file_id!, title: name }
 		}),
 	)
-	await client.files.completeUploadExternal({
+	const completed = await client.files.completeUploadExternal({
 		files: uploaded as [(typeof uploaded)[number], ...typeof uploaded],
 		channel_id: channel,
 		...(threadTs ? { thread_ts: threadTs } : {}),
 		// Slack takes these (chat:write.customize); the SDK's types don't list them yet.
 		...(as as object),
 	})
+	// Slack can accept the upload request while failing to attach one of the files to the
+	// destination. Do not let the caller report success unless the completion response confirms
+	// every file ID. The response is the authoritative state returned by Slack for this operation.
+	const confirmed = new Set(
+		(completed.files ?? [])
+			.map(file => file.id)
+			.filter((id): id is string => Boolean(id)),
+	)
+	const missing = uploaded
+		.filter(file => !confirmed.has(file.id))
+		.map(file => file.title)
+	if (missing.length)
+		throw new Error(
+			`Slack did not confirm ${missing.join(", ")} as attached to the message`,
+		)
 }

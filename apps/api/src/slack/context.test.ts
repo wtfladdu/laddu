@@ -645,6 +645,74 @@ test("reply inside a DM thread still includes that thread's messages", async () 
 	expect(turn.text).toContain("Alice Chen: Add a risks section")
 })
 
+test("thread input does not lose an earlier reply when Slack pagination is filtered by latest", async () => {
+	const client = baseClient({
+		replies: async args => {
+			// Slack may return an incomplete cursor page when latest is sent. The complete
+			// thread response contains the reply that must be included in the transcript.
+			if ("latest" in args)
+				return {
+					messages: [
+						{
+							ts: "1796800300.000100",
+							user: "U0ALICE01",
+							text: "Start",
+						},
+						{
+							ts: "1796800320.000100",
+							user: "U0ALICE01",
+							text: "Latest",
+						},
+					],
+					response_metadata: { next_cursor: "missing-page" },
+				}
+			return {
+				messages: [
+					{
+						ts: "1796800300.000100",
+						user: "U0ALICE01",
+						text: "Start",
+					},
+					{
+						ts: "1796800310.000100",
+						user: "U0BOB0002",
+						text: "Reply that was already posted",
+					},
+					{
+						ts: "1796800320.000100",
+						user: "U0ALICE01",
+						text: "Latest",
+					},
+					{
+						ts: "1796800330.000100",
+						user: "U0BOB0002",
+						text: "Future reply",
+					},
+				],
+			}
+		},
+	})
+
+	const turn = await buildTurnInput({
+		client: client as unknown as App["client"],
+		trigger: {
+			channel: "C0RACE001",
+			ts: "1796800320.000100",
+			threadTs: "1796800300.000100",
+			isDm: false,
+			teamId: "T0TEST001",
+			userId: "U0ALICE01",
+			text: "Latest",
+		},
+		session: undefined,
+		botUserId: "U0BOT0003",
+		contextMessages: 20,
+	})
+
+	expect(turn.text).toContain("Bob Patel: Reply that was already posted")
+	expect(turn.text).not.toContain("Future reply")
+})
+
 test("plain message trigger already covered by session.lastSeenTs returns an empty turn", async () => {
 	const client = baseClient({
 		info: async () => ({
@@ -775,3 +843,52 @@ test.each([
 		expect(turn.text).toContain(expectedPrompt)
 	},
 )
+
+test("thread replies fall back to the requester's Slack token when the bot lacks reply access", async () => {
+	const tokenSpy = spyOn(userTokens, "userToken").mockResolvedValue(
+		"xoxp-alice",
+	)
+	restores.push(() => tokenSpy.mockRestore())
+	const client = baseClient({
+		replies: async ({ token }) => {
+			if (!token) throw slackError("missing_scope")
+			expect(token).toBe("xoxp-alice")
+			return {
+				messages: [
+					{
+						ts: "1796800400.000100",
+						user: "U0ALICE01",
+						text: "Start",
+					},
+					{
+						ts: "1796800410.000100",
+						user: "U0ALICE01",
+						text: "Do the work",
+					},
+				],
+			}
+		},
+	})
+
+	const turn = await buildTurnInput({
+		client: client as unknown as App["client"],
+		trigger: {
+			channel: "C0RACE002",
+			ts: "1796800410.000100",
+			threadTs: "1796800400.000100",
+			isDm: false,
+			teamId: "T0TEST001",
+			userId: "U0ALICE01",
+			text: "Do the work",
+		},
+		session: undefined,
+		botUserId: "U0BOT0003",
+		contextMessages: 20,
+	})
+
+	expect(turn.text).toContain("Alice Chen: Do the work")
+	expect(tokenSpy).toHaveBeenCalledWith({
+		teamId: "T0TEST001",
+		userId: "U0ALICE01",
+	})
+})

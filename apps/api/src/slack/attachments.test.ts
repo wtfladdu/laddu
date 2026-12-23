@@ -17,7 +17,10 @@ function fakeClient() {
 				upload_url: "https://files.slack.com/upload",
 				file_id: `F${++next}`,
 			})),
-			completeUploadExternal: mock(async () => ({ ok: true })),
+			completeUploadExternal: mock(async ({ files }) => ({
+				ok: true,
+				files,
+			})),
 		},
 	}
 }
@@ -64,6 +67,17 @@ test("without a name or picture, files are shared as the app", async () => {
 		],
 		channel_id: "C1",
 	})
+})
+
+test("fails when Slack does not confirm every uploaded file", async () => {
+	const client = fakeClient()
+	client.files.completeUploadExternal.mockResolvedValue({
+		ok: true,
+		files: [],
+	})
+	await expect(
+		uploadFiles(client as unknown as App["client"], "C1", "1.1", files),
+	).rejects.toThrow("Slack did not confirm doraemon.png, notes.pdf")
 })
 
 test("downloadAttachments falls back to the requester's user token when the bot gets a sign-in page", async () => {

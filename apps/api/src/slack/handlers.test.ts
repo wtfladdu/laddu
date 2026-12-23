@@ -2007,6 +2007,92 @@ test.each([context.SKIP, "Sure, moving them now."] as const)(
 	},
 )
 
+test("explicit mentions never expose the quiet-turn [SKIP] marker", async () => {
+	serialized.mockImplementation(async (_key, task) => task())
+	const extraSpies: { mockRestore(): void }[] = []
+	let finished!: () => void
+	const done = new Promise<void>(resolve => {
+		finished = resolve
+	})
+	const reply = {
+		ts: "14.001",
+		streaming: true,
+		step: mock(() => {}),
+		todos: mock(() => {}),
+		latestTodos: () => undefined,
+		finish: mock(async () => {}),
+		fail: mock(async () => {}),
+		cancel: mock(async () => {}),
+		discard: mock(async () => {}),
+	}
+	const run = spyOn(agents, "runTurn").mockResolvedValue({
+		threadId: "t-explicit-skip",
+		text: context.SKIP,
+		files: [],
+		skipped: [],
+	})
+	extraSpies.push(
+		run,
+		spyOn(sessions, "getSession").mockResolvedValue(undefined),
+		spyOn(sessions, "saveSession").mockResolvedValue(undefined),
+		spyOn(inflight, "markDone").mockImplementation(async () => {
+			finished()
+		}),
+		spyOn(replies, "openReply").mockResolvedValue(reply),
+		spyOn(context, "buildTurnInput").mockResolvedValue({
+			text: "answer this",
+			transcript: "answer this",
+			attachments: [],
+			linked: [],
+			place: "#general",
+		}),
+		spyOn(context, "userTimezone").mockResolvedValue("UTC"),
+		spyOn(attachments, "downloadAttachments").mockResolvedValue([]),
+		spyOn(attachments, "uploadFiles").mockResolvedValue(undefined),
+		spyOn(learning, "afterTurn").mockResolvedValue(undefined),
+	)
+	try {
+		let onMention!: (args: unknown) => Promise<void>
+		const app = {
+			event: (name: string, handler: typeof onMention) => {
+				if (name === "app_mention") onMention = handler
+			},
+			message: () => {},
+			action: () => {},
+			command: () => {},
+			shortcut: () => {},
+			view: () => {},
+		} as unknown as App
+		registerHandlers(
+			app,
+			{ allowedUsers: "*", agent: "codex" } as BotConfig,
+			botUserId,
+		)
+		const client = {
+			apiCall: mock(async () => ({ ok: true })),
+			reactions: { add: mock(async () => ({})) },
+		}
+		await onMention({
+			event: {
+				channel: "C_EXPLICIT_SKIP",
+				user: userId,
+				text: `<@${botUserId}> answer this`,
+				ts: `1793500000.${String(++sequence).padStart(6, "0")}`,
+			},
+			client,
+			context: { teamId: "T_TEAM" },
+		})
+		await done
+		expect(reply.discard).not.toHaveBeenCalled()
+		expect(reply.finish).toHaveBeenCalledWith(
+			"I couldn't answer that request. Please send it again.",
+			"Codex",
+		)
+	} finally {
+		for (const spy of extraSpies) spy.mockRestore()
+	}
+})
+
 test("untagged group message steered into a running turn does not add an eyes reaction", async () => {
 	serialized.mockImplementation(async (_key, task) => task())
 	const extraSpies: { mockRestore(): void }[] = []

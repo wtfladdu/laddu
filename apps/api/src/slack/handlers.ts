@@ -812,10 +812,21 @@ async function handle(
 						]),
 					],
 				})
-			// Untagged and not for laddu: it stays out of it.
-			if (quiet && result.text.trim() === SKIP && !result.files.length) {
-				await reply.discard()
-				return
+			// Untagged and not for laddu: it stays out of it. An explicit mention or
+			// DM must never expose the model's quiet-turn control marker, though. A
+			// stale or confused model can still return [SKIP] after being promoted.
+			if (result.text.trim() === SKIP) {
+				if (quiet && !result.files.length) {
+					await reply.discard()
+					return
+				}
+				console.warn(
+					`[${key}] model returned ${SKIP} for an explicit request`,
+				)
+				result = {
+					...result,
+					text: "I couldn't answer that request. Please send it again.",
+				}
 			}
 			closeDeferredQuestions()
 			// Older sessions can still answer with a reaction marker.
