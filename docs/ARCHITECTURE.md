@@ -245,8 +245,9 @@ computer-use plugin of a Linux build of Codex Desktop) and Bytebot.
   a link: Tailscale sets the person's login on every request, and that login is their grant.
 - **The viewer** (restyled as it's served, KasmVNC's files untouched) fills its frame, with KasmVNC's
   toolbar, toasts and banners hidden. It starts view-only, on one connection. Only the page's **Take
-  control** and **Give back** buttons change that, by message; clicking the screen never does,
-  because people took control by accident. Leaving the tab for a minute also gives it back. While the
+  control** button and pressing on the screen change that, by message; **Give back**, pressing
+  elsewhere on the page or leaving the window gives it back, and coming back to the window takes it
+  again (`web/computer.tsx`). While the
   person has control the viewer tells the bot every 10 s (`/_laddu/control` → `desktop control on`;
   30 s without word counts as given back), laddu's actions wait up to 75 s per call, and an action
   interrupted by a give-back returns the new screen instead of acting.
