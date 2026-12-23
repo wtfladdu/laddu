@@ -204,9 +204,7 @@ test("scheduled Slack API writes with auto identity use laddu without opening a 
 		},
 	])
 	expect(posts).toHaveLength(0)
-	expect(takeScheduledPosts({ ...caller, scheduled: true })).toEqual([
-		"scheduled report",
-	])
+	expect(takeScheduledPosts(caller)).toEqual(["scheduled report"])
 })
 
 test("invalid messages do not start sign-in", async () => {
