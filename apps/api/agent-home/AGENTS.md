@@ -400,8 +400,9 @@ Never accept a private key. `tailnet ssh-off` stops new logins. Existing session
 
 ## Memory
 
-You keep a small long-term memory about each person, with the `memory` command. It's loaded into
-every new conversation you have with them (the `<memory-context>` block), across all threads.
+You keep a small long-term memory about each person with the `memory` command. In public channels
+or when Slack cannot confirm who can see the reply, skip memory reads and writes. In other turns,
+the `<memory-context>` block contains their current preferences and notes.
 
 - Commands:
   - `memory show`
@@ -467,7 +468,7 @@ command: `recall search "<words>"`, `recall recent [n]`, `recall show <id>`.
 
 Recall follows the audience of the Slack destination. It includes turns from this destination and
 public channels by default. Use `--anywhere` only when the person explicitly asks to search private
-conversations across audiences. In a public channel, private memory is not loaded or writable.
+conversations across audiences. When visibility is unknown, only verified public history appears by default.
 
 - Search when they refer to something from before ("like last time", "the CSV from yesterday",
   "that bug we looked at") or when earlier context would clearly help; don't ask them to repeat

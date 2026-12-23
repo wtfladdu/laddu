@@ -1,4 +1,55 @@
 import { expect, test } from "bun:test"
+import { Database } from "bun:sqlite"
+import { turnEnv } from "./turn"
+
+test.each(["codex", "claude", "agy", "opencode"])(
+	"the %s wrapper forwards the turn audience to docker exec",
+	async provider => {
+		const directory = `/tmp/laddu-wrapper-${crypto.randomUUID()}`
+		const wrapper = Bun.fileURLToPath(
+			new URL(`../../scripts/${provider}-docker.sh`, import.meta.url),
+		)
+		try {
+			// Stop before the container and inspect just the environment options sent to Docker.
+			await Bun.write(
+				`${directory}/docker`,
+				`#!/bin/sh
+[ "$1" = exec ] && [ "$2" = -i ] || exit 1
+shift 2
+while [ "$1" = -e ]; do
+  if [ "$2" = LADDU_AUDIENCE ]; then echo "$LADDU_AUDIENCE"; fi
+  shift 2
+done
+[ "$1" = test-container ]
+`,
+				{ createPath: true },
+			)
+			await Bun.$`chmod +x ${directory}/docker`
+			for (const audience of [
+				"public",
+				"unknown",
+				"private-channel:C123",
+			]) {
+				const env = turnEnv(
+					"test",
+					{ teamId: "T123", userId: "U123" },
+					undefined,
+					audience,
+				)
+				const output = await Bun.$`${wrapper}`
+					.env({
+						...env,
+						PATH: directory,
+						LADDU_CONTAINER: "test-container",
+					})
+					.text()
+				expect(output.trim()).toBe(audience)
+			}
+		} finally {
+			await Bun.$`rm -rf ${directory}`.quiet()
+		}
+	},
+)
 
 for (const tool of ["desktop", "memory", "recall", "research", "tailnet"]) {
 	test.each(["--help", "-h", "help"])(
@@ -101,7 +152,23 @@ test("recall keeps private audiences out of default searches and shows them with
 	try {
 		await add("private-channel:C_SECRET", "private decision")
 		await add("public", "public decision")
+		await add("unknown", "unverified decision")
+		// The previous writer also used public for a failed lookup.
+		const db = new Database(`${directory}/history.db`)
+		try {
+			db.run(
+				"INSERT INTO turns (at, place, thread, audience, messages, reply) VALUES ('2026-12-24', 'old', 'C1:1', 'public', 'legacy decision', 'ok')",
+			)
+		} finally {
+			db.close()
+		}
+		const unknown = await run(["recent"], "unknown")
+		expect(unknown).toContain("public decision")
+		expect(unknown).not.toContain("unverified decision")
+		expect(unknown).not.toContain("private decision")
 		const publicResults = await run(["search", "decision"], "public")
+		expect(publicResults).not.toContain("unverified")
+		expect(publicResults).not.toContain("legacy")
 		expect(publicResults).toContain("public [decision]")
 		expect(publicResults).not.toContain("private [decision]")
 		const privateResults = await run(
@@ -115,59 +182,72 @@ test("recall keeps private audiences out of default searches and shows them with
 			"public",
 		)
 		expect(anywhere).toContain("private [decision]")
+		expect(anywhere).toContain("legacy [decision]")
+		const hidden = await Bun.$`python3 ${command} show 3`
+			.env({ ...env, LADDU_AUDIENCE: "unknown" })
+			.nothrow()
+			.quiet()
+		expect(hidden.exitCode).toBe(1)
+		expect(hidden.stdout.toString()).toBe("")
+		expect(hidden.stderr.toString()).toContain(
+			"no turn #3 in this audience",
+		)
 	} finally {
 		await Bun.$`rm -rf ${directory}`.quiet()
 	}
 })
 
-test("memory is unavailable in public audiences", async () => {
-	const command = Bun.fileURLToPath(
-		new URL("../../runtime/memory", import.meta.url),
-	)
-	const directory = `/tmp/laddu-memory-test-${crypto.randomUUID()}`
-	await Bun.write(`${directory}/USER.md`, "private profile", {
-		createPath: true,
-	})
-	try {
-		const shown = Bun.spawn(["python3", command, "show"], {
-			env: {
-				...Bun.env,
-				LADDU_MEMORY_DIR: directory,
-				LADDU_AUDIENCE: "public",
-			},
-			stdout: "pipe",
-			stderr: "pipe",
+test.each(["public", "unknown"])(
+	"memory is unavailable for %s audiences",
+	async audience => {
+		const command = Bun.fileURLToPath(
+			new URL("../../runtime/memory", import.meta.url),
+		)
+		const directory = `/tmp/laddu-memory-test-${crypto.randomUUID()}`
+		await Bun.write(`${directory}/USER.md`, "private profile", {
+			createPath: true,
 		})
-		const [showCode, showOut] = await Promise.all([
-			shown.exited,
-			new Response(shown.stdout).text(),
-		])
-		expect(showCode).toBe(0)
-		expect(showOut).toContain("unavailable in a public audience")
-		expect(showOut).not.toContain("private profile")
-
-		const add = Bun.spawn(
-			["python3", command, "add", "notes", "new fact"],
-			{
+		try {
+			const shown = Bun.spawn(["python3", command, "show"], {
 				env: {
 					...Bun.env,
 					LADDU_MEMORY_DIR: directory,
-					LADDU_AUDIENCE: "public",
+					LADDU_AUDIENCE: audience,
 				},
 				stdout: "pipe",
 				stderr: "pipe",
-			},
-		)
-		const [addCode, addErr] = await Promise.all([
-			add.exited,
-			new Response(add.stderr).text(),
-		])
-		expect(addCode).not.toBe(0)
-		expect(addErr).toContain("unavailable in a public audience")
-	} finally {
-		await Bun.$`rm -rf ${directory}`.quiet()
-	}
-})
+			})
+			const [showCode, showOut] = await Promise.all([
+				shown.exited,
+				new Response(shown.stdout).text(),
+			])
+			expect(showCode).toBe(0)
+			expect(showOut).toContain("memory is unavailable")
+			expect(showOut).not.toContain("private profile")
+
+			const add = Bun.spawn(
+				["python3", command, "add", "notes", "new fact"],
+				{
+					env: {
+						...Bun.env,
+						LADDU_MEMORY_DIR: directory,
+						LADDU_AUDIENCE: audience,
+					},
+					stdout: "pipe",
+					stderr: "pipe",
+				},
+			)
+			const [addCode, addErr] = await Promise.all([
+				add.exited,
+				new Response(add.stderr).text(),
+			])
+			expect(addCode).not.toBe(0)
+			expect(addErr).toContain("memory is unavailable")
+		} finally {
+			await Bun.$`rm -rf ${directory}`.quiet()
+		}
+	},
+)
 
 test("desktop exec supplies the desktop session and preserves the child exit code", async () => {
 	const command = Bun.fileURLToPath(

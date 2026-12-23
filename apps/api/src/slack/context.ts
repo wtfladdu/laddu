@@ -130,7 +130,6 @@ const profiles = new Map<
 	string,
 	{ name: string; firstName: string; timezone: string; email: string }
 >()
-const channels = new Map<string, string>()
 
 /** Display name and time zone from the person's Slack profile, cached for the process. */
 async function profile(client: WebClient, userId: string) {
@@ -179,23 +178,30 @@ export const userEmail = async (client: WebClient, userId: string) =>
 export const userTimezone = async (client: WebClient, userId: string) =>
 	(await profile(client, userId)).timezone
 
-async function channelName(
+/** Use one fresh lookup for both the label and the audience. Only confirmed public
+ * channels can contribute to recall across destinations. */
+export async function slackDestination(
 	client: WebClient,
-	trigger: Trigger,
-): Promise<string> {
-	if (trigger.isDm) return "a direct message"
-	const cached = channels.get(trigger.channel)
-	if (cached) return cached
-	const { channel } = await client.conversations
-		.info({ channel: trigger.channel })
-		.catch(() => ({ channel: undefined }))
-	const name = channel?.is_mpim
-		? "a group DM"
-		: channel?.name
-			? `#${channel.name}`
-			: trigger.channel
-	channels.set(trigger.channel, name)
-	return name
+	id: string,
+	isDm = id.startsWith("D"),
+) {
+	if (isDm) return { place: "a direct message", audience: `dm:${id}` }
+	const info = await client.conversations
+		?.info?.({ channel: id })
+		.catch(() => undefined)
+	const channel = info?.channel
+	if (channel?.is_mpim)
+		return { place: "a group DM", audience: `group-dm:${id}` }
+	const place = channel?.name ? `#${channel.name}` : id
+	if (channel?.is_private) return { place, audience: `private-channel:${id}` }
+	if (
+		channel?.id === id &&
+		channel.is_channel &&
+		channel.is_private === false &&
+		!channel.is_ext_shared
+	)
+		return { place, audience: "public" }
+	return { place, audience: "unknown" }
 }
 
 const MENTION = /<@([A-Z0-9]+)(?:\|[^>]*)?>/g
@@ -844,22 +850,6 @@ export type TurnInput = {
 	sourceVersion?: string
 }
 
-/** Stable audience key for a Slack destination. Public messages are visible from every destination. */
-export async function destinationAudience(
-	client: WebClient,
-	trigger: Trigger,
-): Promise<string> {
-	if (trigger.isDm) return `dm:${trigger.channel}`
-	if (typeof client.conversations?.info !== "function") return "public"
-	const info = await client.conversations
-		.info({ channel: trigger.channel })
-		.catch(() => ({ channel: undefined }))
-	const channel = info.channel
-	if (channel?.is_mpim) return `group-dm:${trigger.channel}`
-	if (channel?.is_private) return `private-channel:${trigger.channel}`
-	return "public"
-}
-
 /**
  * Builds the Codex input for this turn. Follow-up turns only carry messages newer than the last turn,
  * and only their attachments: earlier ones are already in the Codex thread and workspace.
@@ -968,10 +958,9 @@ export async function buildTurnInput(options: {
 				all.findIndex(other => other.id === attachment.id) === index,
 		)
 		.slice(-MAX_ATTACHMENTS)
-	const [where, requester, audience] = await Promise.all([
-		channelName(client, trigger),
+	const [{ place: where, audience }, requester] = await Promise.all([
+		slackDestination(client, trigger.channel, trigger.isDm),
 		userName(client, trigger.userId),
-		destinationAudience(client, trigger),
 	])
 	// Slack only notifies on <@ID>; a typed "@Name" is plain text.
 	const directory = await Promise.all(
@@ -1019,7 +1008,7 @@ export async function buildTurnInput(options: {
 	].join("\n")
 	const sections = [
 		scope,
-		`Audience boundary: this reply is visible in ${where}. You are working for ${requester}, using only that person's private memory and files. Do not reveal private context belonging to anyone else in this shared thread unless they explicitly ask for it and it is safe to do so.`,
+		`Audience boundary: ${audience}. You are working for ${requester}. Use only context everyone in ${where} can already see unless the requester explicitly asks to bring in another source. Never disclose another person's private memory or files.`,
 		...(lines.length ? [`${header}\n\n${lines.join("\n")}`] : []),
 		...linkedSections,
 		...channelSections,
