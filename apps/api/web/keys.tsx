@@ -6,7 +6,6 @@ import {
 	Loader2Icon,
 	PencilIcon,
 	PlusIcon,
-	RefreshCwIcon,
 	Trash2Icon,
 	UserPlusIcon,
 	UsersIcon,
@@ -14,7 +13,7 @@ import {
 } from "lucide-react"
 import { type ReactNode, useEffect, useRef, useState } from "react"
 import { toast } from "sonner"
-import { ask, useData, useTask } from "./lib"
+import { ask, attempt, useData, useTask } from "./lib"
 import {
 	Busy,
 	Confirm,
@@ -32,8 +31,8 @@ import {
 	Swap,
 	Tag,
 } from "./parts"
-import { service, ServiceLogo } from "./services"
-import { Share } from "./share"
+import { LogoPreview, service, ServiceLogo } from "./services"
+import { Share, type Target } from "./share"
 import { Button } from "./ui/button"
 import {
 	Dialog,
@@ -53,6 +52,8 @@ type Own = {
 	name: string
 	note: string
 	shares: { id: string; to: string }[]
+	to: Target[]
+	except: { id: string; name: string }[]
 }
 type Shared = {
 	id: string
@@ -65,12 +66,10 @@ type Shared = {
 }
 type Open =
 	| { is: "add" }
-	| { is: "replace"; key: Own }
-	| { is: "describe"; key: Own }
+	| { is: "edit"; key: Own }
 	| { is: "share"; key: Own }
 	| { is: "remove"; key: Own }
 	| { is: "drop"; key: Shared }
-	| { is: "stop"; key: Own; share: Own["shares"][number] }
 
 /** Shown keys hide themselves, in case someone walks up to the screen. */
 const SHOWN_MS = 30_000
@@ -183,49 +182,66 @@ function Row({
 	)
 }
 
-type Done = { onClose: () => void; onDone: () => Promise<void> }
-
+/** Adds a key, or changes everything about one they have. */
 function Save({
-	is,
-	replace,
+	was,
 	onClose,
 	onDone,
-}: { is: "add" | "replace" | "describe"; replace?: Own } & Done) {
+}: {
+	was?: Own
+	onClose: () => void
+	onDone: (saved: Pick<Own, "name" | "note" | "site">) => void
+}) {
 	const task = useTask()
 	const [open, setOpen] = useState(true)
-	const [name, setName] = useState(replace?.name ?? "")
+	const [name, setName] = useState(was?.name ?? "")
 	const [value, setValue] = useState("")
-	const [note, setNote] = useState(replace?.note ?? "")
-	/** The logo is looked up once they finish typing the site, not at every letter. */
-	const [site, setSite] = useState(replace?.site ?? "")
-	const [typed, setTyped] = useState(site)
+	/** The key as it is, once they've asked to see it. */
+	const [current, setCurrent] = useState<string | null>(null)
+	const [reading, setReading] = useState(false)
+	const [note, setNote] = useState(was?.note ?? "")
+	const [site, setSite] = useState(was?.site ?? "")
 	const [seen, setSeen] = useState(false)
 	const [missing, setMissing] = useState<{ name?: string; value?: string }>(
 		{},
 	)
-	const called = service(replace?.name ?? name)
+	const fresh = !!value.trim() && value !== current
+	const look = async () => {
+		if (reading) return
+		if (was && !seen && !value && current === null) {
+			setReading(true)
+			const ok = await attempt("Couldn’t show the key", async () => {
+				const found = await read({ name: was.name })
+				setCurrent(found)
+				setValue(typed => typed || found)
+			})
+			setReading(false)
+			if (!ok) return
+		}
+		setSeen(!seen)
+	}
 	const submit = () => {
 		const next: typeof missing = {}
-		if (is === "add" && !/^[A-Z][A-Z0-9_]*$/.test(name))
+		if (!/^[A-Z][A-Z0-9_]*$/.test(name))
 			next.name = name
 				? "Start with a letter, then letters, digits and _."
 				: "Give it a name."
-		if (is !== "describe" && !value.trim()) next.value = "Paste the key."
+		if (!value.trim() && (!was || current !== null))
+			next.value = "Paste the key."
 		setMissing(next)
 		if (next.name || next.value)
 			return document
 				.getElementById(next.name ? "key-name" : "key-value")
 				?.focus()
 		void task.run(async () => {
-			await (is === "describe"
-				? ask("/api/keys/describe", { name, note, site: typed })
-				: ask("/api/keys/save", {
-						name,
-						note,
-						value,
-						replace: !!replace,
-					}))
-			await onDone()
+			await ask("/api/keys/save", {
+				name,
+				note,
+				site,
+				...(was ? { was: was.name } : {}),
+				...(fresh ? { value } : {}),
+			})
+			onDone({ name, note: note.trim(), site: site.trim() })
 			setOpen(false)
 		})
 	}
@@ -238,15 +254,12 @@ function Save({
 			<DialogContent className="sm:max-w-md">
 				<DialogHeader>
 					<DialogTitle>
-						{is === "add"
-							? "Add a key"
-							: is === "replace"
-								? `Replace ${called}`
-								: `Edit ${called}`}
+						{was ? `Edit ${service(was.name)}` : "Add a key"}
 					</DialogTitle>
-					{is === "replace" && !!replace?.shares.length && (
+					{!!was?.shares.length && (
 						<DialogDescription>
-							Everyone you share it with gets the new one.
+							If you change the key, everyone you share it with
+							gets the new one.
 						</DialogDescription>
 					)}
 				</DialogHeader>
@@ -260,95 +273,86 @@ function Save({
 						submit()
 					}}
 				>
-					{is === "add" && (
-						<div className="grid gap-2">
-							<Label htmlFor="key-name">Name</Label>
-							<div className="flex items-center gap-2">
-								{name && (
-									<ServiceLogo name={name} site={site} />
-								)}
-								<Input
-									id="key-name"
-									maxLength={64}
-									spellCheck={false}
-									autoCapitalize="characters"
-									placeholder="GITHUB_TOKEN"
-									className="h-10 font-mono"
-									value={name}
-									aria-invalid={!!missing.name}
-									aria-describedby={
-										missing.name
-											? "key-name-problem"
-											: undefined
-									}
-									onChange={event => {
-										setMissing({
-											...missing,
-											name: undefined,
-										})
-										setName(
-											event.target.value
-												.toUpperCase()
-												.replace(/[\s-]+/g, "_"),
-										)
-									}}
-								/>
-							</div>
-							<Problem id="key-name-problem">
-								{missing.name}
-							</Problem>
+					<div className="grid gap-2">
+						<Label htmlFor="key-name">Name</Label>
+						<div className="flex items-center gap-2">
+							<LogoPreview name={name} site={site} />
+							<Input
+								id="key-name"
+								maxLength={64}
+								spellCheck={false}
+								autoCapitalize="characters"
+								placeholder="GITHUB_TOKEN"
+								className="h-10 font-mono"
+								value={name}
+								aria-invalid={!!missing.name}
+								aria-describedby={
+									missing.name
+										? "key-name-problem"
+										: undefined
+								}
+								onChange={event => {
+									setMissing({ ...missing, name: undefined })
+									setName(
+										event.target.value
+											.toUpperCase()
+											.replace(/[\s-]+/g, "_"),
+									)
+								}}
+							/>
 						</div>
-					)}
-					{is !== "describe" && (
-						<div className="grid gap-2">
-							<Label htmlFor="key-value">
-								{is === "replace" ? "New key" : "Key"}
-							</Label>
-							<div className="relative">
-								<Input
-									id="key-value"
-									type={seen ? "text" : "password"}
-									autoComplete="new-password"
-									spellCheck={false}
-									className={`pr-10 font-mono ${seen ? "" : "masked"}`}
-									value={value}
-									aria-invalid={!!missing.value}
-									aria-describedby={
-										missing.value
-											? "key-value-problem"
-											: undefined
+						<Problem id="key-name-problem">{missing.name}</Problem>
+					</div>
+					<div className="grid gap-2">
+						<Label htmlFor="key-value">Key</Label>
+						<div className="relative">
+							<Input
+								id="key-value"
+								type={seen ? "text" : "password"}
+								autoComplete="new-password"
+								spellCheck={false}
+								placeholder={
+									was && current === null
+										? "••••••••••••"
+										: undefined
+								}
+								className={`pr-10 font-mono ${seen ? "" : "masked"}`}
+								value={value}
+								aria-invalid={!!missing.value}
+								aria-describedby={
+									missing.value
+										? "key-value-problem"
+										: undefined
+								}
+								onChange={event => {
+									setMissing({ ...missing, value: undefined })
+									setValue(event.target.value)
+								}}
+							/>
+							<span className="absolute top-0.5 right-0.5">
+								<IconButton
+									label={
+										seen ? "Hide the key" : "Show the key"
 									}
-									onChange={event => {
-										setMissing({
-											...missing,
-											value: undefined,
-										})
-										setValue(event.target.value)
-									}}
-								/>
-								<span className="absolute top-0.5 right-0.5">
-									<IconButton
-										label={
-											seen
-												? "Hide what you typed"
-												: "Show what you typed"
-										}
-										aria-pressed={seen}
-										onClick={() => setSeen(!seen)}
-									>
+									aria-pressed={seen}
+									onClick={look}
+								>
+									{reading ? (
+										<Loader2Icon className="animate-spin" />
+									) : (
 										<Swap
 											on={seen}
 											a={<EyeIcon />}
 											b={<EyeOffIcon />}
 										/>
-									</IconButton>
-								</span>
-							</div>
-							<Problem id="key-value-problem">
-								{missing.value}
-							</Problem>
+									)}
+								</IconButton>
+							</span>
 						</div>
-					)}
+						<Problem id="key-value-problem">
+							{missing.value}
+						</Problem>
+					</div>
 					<div className="grid gap-2">
 						<Label htmlFor="key-note">
 							What it’s for
@@ -364,27 +368,24 @@ function Save({
 							onChange={event => setNote(event.target.value)}
 						/>
 					</div>
-					{is !== "replace" && (
-						<div className="grid gap-2">
-							<Label htmlFor="key-site">
-								Website
-								<span className="text-muted-foreground font-normal">
-									optional, for its logo
-								</span>
-							</Label>
-							<Input
-								id="key-site"
-								maxLength={200}
-								inputMode="url"
-								autoCapitalize="none"
-								spellCheck={false}
-								placeholder="linear.app"
-								value={typed}
-								onChange={event => setTyped(event.target.value)}
-								onBlur={() => setSite(typed.trim())}
-							/>
-						</div>
-					)}
+					<div className="grid gap-2">
+						<Label htmlFor="key-site">
+							Website
+							<span className="text-muted-foreground font-normal">
+								optional, for its logo
+							</span>
+						</Label>
+						<Input
+							id="key-site"
+							maxLength={200}
+							inputMode="url"
+							autoCapitalize="none"
+							spellCheck={false}
+							placeholder="linear.app"
+							value={site}
+							onChange={event => setSite(event.target.value)}
+						/>
+					</div>
 					<Problem>{task.error}</Problem>
 				</form>
 				<DialogFooter>
@@ -397,11 +398,7 @@ function Save({
 					</DialogClose>
 					<Button type="submit" form="key" disabled={task.busy}>
 						<Busy on={task.busy} />
-						{is === "add"
-							? "Add key"
-							: is === "replace"
-								? "Replace"
-								: "Save"}
+						{was ? "Save" : "Add key"}
 					</Button>
 				</DialogFooter>
 			</DialogContent>
@@ -410,27 +407,44 @@ function Save({
 }
 
 export function Keys() {
-	const { data, error, load } = useData<{ own: Own[]; shared: Shared[] }>(
-		"/api/keys",
-	)
+	const { data, error, load, show } = useData<{
+		own: Own[]
+		shared: Shared[]
+	}>("/api/keys")
 	const [open, setOpen] = useState<Open | null>(null)
 	const [query, setQuery] = useState("")
-	const task = useTask()
-	const done = { onClose: () => setOpen(null), onDone: load }
+	const close = () => setOpen(null)
+	/** On the page at once; if the bot refuses, what's true comes back with the reason. */
+	const change = async (
+		what: string,
+		to: Parameters<typeof show>[0],
+		run: () => Promise<unknown>,
+	) => {
+		show(to)
+		await attempt(what, run)
+		await load()
+	}
 	const choose = (key: Shared, add: boolean) =>
-		task.run(async () => {
-			try {
-				await ask("/api/keys/choose", { id: key.id, add })
-				await load()
-			} catch (problem) {
-				toast.error(
-					`Couldn’t ${add ? "add" : "remove"} ${service(key.name)}`,
-					{
-						description: (problem as Error).message,
-					},
-				)
-			}
-		})
+		change(
+			`Couldn’t ${add ? "add" : "remove"} ${service(key.name)}`,
+			now => ({
+				...now,
+				shared: now.shared.map(one =>
+					one.id === key.id ? { ...one, removed: !add } : one,
+				),
+			}),
+			() => ask("/api/keys/choose", { id: key.id, add }),
+		)
+	const saved = (was?: Own) => (key: Pick<Own, "name" | "note" | "site">) => {
+		show(now => ({
+			...now,
+			own: [
+				...now.own.filter(one => one.name !== was?.name),
+				{ shares: [], to: [], except: [], ...was, ...key },
+			].sort((a, b) => (a.name < b.name ? -1 : 1)),
+		}))
+		void load()
+	}
 	const matches = (key: { name: string; note: string }) =>
 		`${key.name} ${service(key.name)} ${key.note}`
 			.toLowerCase()
@@ -495,36 +509,12 @@ export function Keys() {
 									</DropdownMenuItem>
 									<DropdownMenuItem
 										onClick={() =>
-											setOpen({ is: "describe", key })
+											setOpen({ is: "edit", key })
 										}
 									>
 										<PencilIcon /> Edit…
 									</DropdownMenuItem>
-									<DropdownMenuItem
-										onClick={() =>
-											setOpen({ is: "replace", key })
-										}
-									>
-										<RefreshCwIcon /> Replace…
-									</DropdownMenuItem>
 									<DropdownMenuSeparator />
-									{key.shares.map(share => (
-										<DropdownMenuItem
-											key={share.id}
-											onClick={() =>
-												setOpen({
-													is: "stop",
-													key,
-													share,
-												})
-											}
-										>
-											<XIcon />
-											<span className="truncate">
-												Stop sharing with {share.to}…
-											</span>
-										</DropdownMenuItem>
-									))}
 									<DropdownMenuItem
 										variant="destructive"
 										onClick={() =>
@@ -591,7 +581,6 @@ export function Keys() {
 							<Button
 								variant="outline"
 								size="sm"
-								disabled={task.busy}
 								onClick={() => choose(key, true)}
 							>
 								<PlusIcon /> Add back
@@ -604,30 +593,37 @@ export function Keys() {
 				<NoMatch what="keys" query={query} clear={() => setQuery("")} />
 			)}
 
-			{open?.is === "add" && <Save is="add" {...done} />}
-			{(open?.is === "replace" || open?.is === "describe") && (
-				<Save is={open.is} replace={open.key} {...done} />
+			{open?.is === "add" && <Save onClose={close} onDone={saved()} />}
+			{open?.is === "edit" && (
+				<Save was={open.key} onClose={close} onDone={saved(open.key)} />
 			)}
 			{open?.is === "share" && (
 				<Share
 					kind="key"
 					name={open.key.name}
 					title={service(open.key.name)}
-					about="They can see, copy and use it. If you replace it, they get the new one."
+					about="They can see, copy and use it. If you change it, they get the new one."
 					note={open.key.note}
-					{...done}
+					now={open.key}
+					onClose={close}
+					onDone={load}
 				/>
 			)}
 			{open?.is === "remove" && (
 				<Confirm
 					title={`Remove ${service(open.key.name)}?`}
 					action="Remove"
-					onClose={done.onClose}
+					onClose={close}
 					run={async () => {
-						for (const share of open.key.shares)
-							await ask("/api/skills/stop", { id: share.id })
-						await ask("/api/keys/remove", { name: open.key.name })
-						await load()
+						const { name } = open.key
+						void change(
+							`Couldn’t remove ${service(name)}`,
+							now => ({
+								...now,
+								own: now.own.filter(one => one.name !== name),
+							}),
+							() => ask("/api/keys/remove", { name }),
+						)
 					}}
 				>
 					{open.key.shares.length
@@ -639,31 +635,11 @@ export function Keys() {
 				<Confirm
 					title={`Remove ${service(open.key.name)}?`}
 					action="Remove"
-					onClose={done.onClose}
-					run={async () => {
-						await ask("/api/keys/choose", {
-							id: open.key.id,
-							add: false,
-						})
-						await load()
-					}}
+					onClose={close}
+					run={async () => void choose(open.key, false)}
 				>
 					It can’t be used for you any more. You can add it back while{" "}
 					{open.key.from} shares it.
-				</Confirm>
-			)}
-			{open?.is === "stop" && (
-				<Confirm
-					title={`Stop sharing ${service(open.key.name)}?`}
-					action="Stop sharing"
-					onClose={done.onClose}
-					run={async () => {
-						await ask("/api/skills/stop", { id: open.share.id })
-						await load()
-					}}
-				>
-					It’s removed for {open.share.to}. They may have copied it,
-					so replace it at the service too.
 				</Confirm>
 			)}
 		</Page>

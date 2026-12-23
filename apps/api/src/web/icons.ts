@@ -7,6 +7,8 @@ import { paths } from "../config"
 
 const CATALOGUE = "https://api.svgl.app"
 const DAY_MS = 24 * 3600_000
+/** Goes up when logos are chosen differently, so ones kept from before are looked up again. */
+const RULES = 2
 const MAX_BYTES = 512 * 1024
 const DIR = `${paths.dataDir}/icons`
 const TYPES: Record<string, string> = {
@@ -125,10 +127,32 @@ async function image(address: string) {
 	return bytes && bytes.length ? { bytes, extension } : null
 }
 
-type Logo = { title: string; route: string | { dark: string } }
+const bare = (host: string) => host.replace(/^www\./, "")
+
+/** By name ("github") and by website ("github.com"). A website several share is none of theirs. */
+export function logosIn(found: Logo[]): Map<string, string> {
+	const logos = new Map<string, string>()
+	const sites = new Map<string, string | null>()
+	for (const { title, route, url } of found) {
+		const logo = typeof route === "string" ? route : route.dark
+		logos.set(plain(title.replace(/\.(io|com|ai|dev)$/i, "")), logo)
+		const host = url && siteHost(url)
+		// A page on a site ("google.com/chrome") isn't the site itself.
+		if (host && /^\/?$/.test(new URL(url).pathname))
+			sites.set(bare(host), sites.has(bare(host)) ? null : logo)
+	}
+	for (const [host, logo] of sites) if (logo) logos.set(host, logo)
+	return logos
+}
+
+type Logo = {
+	title: string
+	route: string | { dark: string }
+	url?: string
+}
 let catalogue: { at: number; logos: Promise<Map<string, string>> } | null = null
 
-/** Every logo svgl has, by plain name; the one for dark backgrounds where there are two. */
+/** Every logo svgl has, by plain name and by website; the one for dark backgrounds where there are two. */
 function logos(): Promise<Map<string, string>> {
 	if (!catalogue || Date.now() - catalogue.at > DAY_MS)
 		catalogue = {
@@ -136,12 +160,7 @@ function logos(): Promise<Map<string, string>> {
 			logos: (async () => {
 				const response = await read(CATALOGUE)
 				const found = (response ? await response.json() : []) as Logo[]
-				return new Map(
-					found.map(({ title, route }) => [
-						plain(title.replace(/\.(io|com|ai|dev)$/i, "")),
-						typeof route === "string" ? route : route.dark,
-					]),
-				)
+				return logosIn(found)
 			})().catch(() => {
 				// Tried again in a few minutes, not on every picture.
 				catalogue!.at = Date.now() - DAY_MS + 5 * 60_000
@@ -174,12 +193,24 @@ export function iconIn(html: string, base: string): string {
 	return new URL(best.href.replaceAll("&amp;", "&"), base).href
 }
 
+/** The website they gave comes first: a name only guesses at the service. */
 async function find(names: string[], site: string | null) {
 	const known = await logos()
+	if (site) {
+		// Many sites' own icons are dark, made for a light tab: the official logo comes first.
+		const official = known.get(bare(site))
+		const own = await (official ? image(official) : siteIcon(site)).catch(
+			() => null,
+		)
+		if (own) return own
+	}
 	const route = names.map(name => known.get(name)).find(Boolean)
 	if (route) return image(route)
-	site ??= names.map(name => SITES[name]).find(Boolean) ?? null
-	if (!site) return null
+	const usual = names.map(name => SITES[name]).find(Boolean)
+	return usual ? siteIcon(usual) : null
+}
+
+async function siteIcon(site: string) {
 	const home = `https://${site}/`
 	const page = await read(home)
 	const html = page && (await bytesOf(page, 2 * 1024 * 1024))
@@ -192,7 +223,7 @@ const finding = new Map<string, Promise<string | null>>()
 
 /** The icon's file, kept once found; null when there's none (looked for again after a day). */
 async function file(names: string[], site: string | null) {
-	const id = Bun.hash(JSON.stringify([names, site])).toString(36)
+	const id = Bun.hash(JSON.stringify([RULES, names, site])).toString(36)
 	for (const extension of new Set(Object.values(TYPES)))
 		if (await Bun.file(`${DIR}/${id}.${extension}`).exists())
 			return `${DIR}/${id}.${extension}`
