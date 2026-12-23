@@ -101,6 +101,12 @@ export async function openCodex(
 		server.notify("initialized")
 	} catch (error) {
 		server.close()
+		// Closing docker exec only ends the host-side process. The app-server inside
+		// the user's container can otherwise survive a failed initialization and
+		// keep Codex's thread writer lock for the next request.
+		if (env.LADDU_TURN)
+			if (env.LADDU_TURN)
+				await stopRun(container, env.LADDU_TURN).catch(() => {})
 		throw error
 	} finally {
 		signal?.removeEventListener("abort", cancel)
@@ -142,6 +148,7 @@ export async function askCodex<T>(
 	} finally {
 		signal?.removeEventListener("abort", cancel)
 		server.close()
+		await stopRun(container, turnId).catch(() => {})
 	}
 }
 
@@ -180,7 +187,9 @@ export function listCodexModels(
 						defaultEffort: String(
 							model.defaultReasoningEffort ?? "medium",
 						),
-						fast: ((model.serviceTiers as unknown[]) ?? []).length > 0,
+						fast:
+							((model.serviceTiers as unknown[]) ?? []).length >
+							0,
 						images: true,
 						...(model.isDefault ? { isDefault: true } : {}),
 					}))
@@ -887,5 +896,9 @@ export async function runCodexTurn(options: TurnOptions): Promise<TurnResult> {
 		options.signal?.removeEventListener("abort", onAbort)
 		await stopping
 		server.close()
+		// Always reap the in-container process, including normal completion and
+		// initialization failures. Otherwise a killed docker exec can leave an
+		// active Codex writer behind and make the next turn fail immediately.
+		await stop()
 	}
 }

@@ -405,12 +405,40 @@ async function fetchMessages(
 	trigger: Trigger,
 	session: Session | undefined,
 	limit: number,
+	getToken?: () => Promise<string | null>,
 ) {
 	let all: SlackMessage[]
 	if (trigger.threadTs) {
-		all = await threadMessages(client, trigger.channel, trigger.threadTs, {
-			latest: trigger.ts,
-		})
+		// Fetch the complete thread and apply the trigger timestamp locally. Slack's cursor
+		// pagination can omit an earlier reply when `latest` is sent alongside a cursor. That
+		// leaves a message that is visible in Slack out of the agent transcript.
+		try {
+			all = await threadMessages(
+				client,
+				trigger.channel,
+				trigger.threadTs,
+			)
+		} catch (error) {
+			const code = slackErrorCode(error)
+			if (
+				!getToken ||
+				!new Set([
+					"missing_scope",
+					"not_in_channel",
+					"channel_not_found",
+				]).has(code ?? "")
+			)
+				throw error
+			const token = await getToken()
+			if (!token) throw error
+			all = await threadMessages(
+				client,
+				trigger.channel,
+				trigger.threadTs,
+				{},
+				token,
+			)
+		}
 	} else if (trigger.isDm) {
 		// Each top-level DM starts its own thread: fetch only the triggering message,
 		// not unrelated older top-level DM messages.
@@ -824,12 +852,18 @@ export async function buildTurnInput(options: {
 	contextMessages: number
 }): Promise<TurnInput> {
 	const { client, trigger, session, botUserId, contextMessages } = options
+	// Conversations linked anywhere in the thread that Codex hasn't been given yet (not this thread
+	// itself), read like the thread. Earlier ones are already in its history.
+	const person: Person = { teamId: trigger.teamId, userId: trigger.userId }
+	let tokenPromise: Promise<string | null> | undefined
+	const getToken = () => (tokenPromise ??= userToken(person))
 	// Bot replies stay in: in a shared thread some of them answered other people.
 	const { messages, seen } = await fetchMessages(
 		client,
 		trigger,
 		session,
 		contextMessages,
+		getToken,
 	)
 	const source = seen.find(message => message.ts === trigger.ts)
 	const people = new Set<string>([trigger.userId])
@@ -838,12 +872,6 @@ export async function buildTurnInput(options: {
 			formatMessage(client, message, botUserId, people),
 		),
 	)
-
-	// Conversations linked anywhere in the thread that Codex hasn't been given yet (not this thread
-	// itself), read like the thread. Earlier ones are already in its history.
-	const person: Person = { teamId: trigger.teamId, userId: trigger.userId }
-	let tokenPromise: Promise<string | null> | undefined
-	const getToken = () => (tokenPromise ??= userToken(person))
 	const linkKey = (link: SlackLink) =>
 		`${link.channel}:${link.threadTs ?? link.ts}`
 	const given = new Set([
