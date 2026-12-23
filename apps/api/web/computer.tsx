@@ -1,4 +1,9 @@
-import { HandIcon, MonitorOffIcon } from "lucide-react"
+import {
+	EyeIcon,
+	HandIcon,
+	MonitorOffIcon,
+	MousePointerClickIcon,
+} from "lucide-react"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { Tag } from "./parts"
 import { Button } from "./ui/button"
@@ -49,8 +54,8 @@ function Loading({ bot, on }: { bot: string; on: boolean }) {
 }
 
 /**
- * The person's own desktop. Clicking on it takes control; clicking anywhere else gives it back, as
- * does leaving: another page, tab or window. The button says which it is and does the same. The
+ * The person's own desktop. Pressing on it takes control; pressing anywhere else gives it back, as
+ * does leaving: another page, tab or window. Coming back to the window takes it again. The button says which it is and does the same. The
  * frame says what's true (`screen` messages); this only asks. It stays connected for a while when
  * they look at another page.
  */
@@ -58,6 +63,8 @@ export function Computer({ bot, shown }: { bot: string; shown: boolean }) {
 	const frame = useRef<HTMLIFrameElement>(null)
 	const [kept, setKept] = useState(shown)
 	const [screen, setScreen] = useState(NOTHING)
+	/** They went to another window while in control. */
+	const [away, setAway] = useState(false)
 	const loading = !screen.connected && !screen.stopped
 
 	useEffect(() => {
@@ -110,7 +117,9 @@ export function Computer({ bot, shown }: { bot: string; shown: boolean }) {
 		// Focus moving into the screen itself leaves this window too, so ask the page, not the event.
 		const left = () =>
 			setTimeout(() => {
-				if (document.hidden || !document.hasFocus()) control(false)
+				if (!document.hidden && document.hasFocus()) return
+				setAway(true)
+				control(false)
 			}, 100)
 		addEventListener("blur", left)
 		document.addEventListener("visibilitychange", left)
@@ -123,6 +132,23 @@ export function Computer({ bot, shown }: { bot: string; shown: boolean }) {
 		}
 	}, [screen.control, shown, control])
 
+	// Back at the window they left while in control: it's theirs again, as in any other window.
+	useEffect(() => {
+		if (!away || !shown || !screen.connected) return
+		const back = () => {
+			if (document.hidden || !document.hasFocus()) return
+			setAway(false)
+			control(true)
+		}
+		// Focus can come back straight into the frame, which this window isn't told about.
+		const watch = setInterval(back, 200)
+		return () => clearInterval(watch)
+	}, [away, shown, screen.connected, control])
+	// Leaving the page is giving it back.
+	useEffect(() => {
+		if (!shown) setAway(false)
+	}, [shown])
+
 	if (!kept && !shown) return null
 	return (
 		<div
@@ -133,9 +159,13 @@ export function Computer({ bot, shown }: { bot: string; shown: boolean }) {
 				<h1 className="text-base font-semibold">Computer</h1>
 				<span role="status">
 					{screen.control ? (
-						<Tag tone="green">You have control</Tag>
+						<Tag tone="green" icon={<MousePointerClickIcon />}>
+							You have control
+						</Tag>
 					) : (
-						screen.connected && <Tag>Watching</Tag>
+						screen.connected && (
+							<Tag icon={<EyeIcon />}>Watching</Tag>
+						)
 					)}
 				</span>
 				<Button
@@ -171,7 +201,11 @@ export function Computer({ bot, shown }: { bot: string; shown: boolean }) {
 						type="button"
 						tabIndex={-1}
 						aria-hidden
-						onClick={() => control(true)}
+						onPointerDown={event => {
+							if (event.button === 0) control(true)
+						}}
+						// Pressing a button would focus it, taking the keyboard from the screen.
+						onMouseDown={event => event.preventDefault()}
 						className="group absolute inset-3 grid cursor-pointer place-items-center rounded-xl transition-colors duration-150 hover:bg-black/25 sm:inset-4"
 					>
 						<span className="bg-popover ring-foreground/10 flex items-center gap-2 rounded-full px-3.5 py-2 font-medium opacity-0 shadow-lg ring-1 transition-opacity duration-150 group-hover:opacity-100 [&_svg]:size-4">
