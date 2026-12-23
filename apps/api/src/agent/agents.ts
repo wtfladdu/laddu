@@ -6,10 +6,14 @@
  * Everything for a person runs on their pick, background memory reviews included.
  */
 import { withReaction } from "./bot-api"
-import { listAgyModels, runAgyTurn } from "./agy"
-import { listClaudeModels, runClaudeTurn } from "./claude"
-import { listCodexModels, runCodexTurn } from "./codex"
-import { listOpenCodeModels, runOpenCodeTurn } from "./opencode"
+import { forgetAgyModels, listAgyModels, runAgyTurn } from "./agy"
+import { forgetClaudeModels, listClaudeModels, runClaudeTurn } from "./claude"
+import { forgetCodexModels, listCodexModels, runCodexTurn } from "./codex"
+import {
+	forgetOpenCodeModels,
+	listOpenCodeModels,
+	runOpenCodeTurn,
+} from "./opencode"
 import { beforeTurn, trackTurn } from "./shared"
 import { withSlot } from "./slots"
 import type { BotConfig } from "../config"
@@ -28,6 +32,8 @@ export const AGENTS: Record<
 			config: BotConfig,
 			user: TurnUser,
 		) => Promise<ModelOption[]>
+		/** Clears cached models so the next listModels() fetches fresh. */
+		forgetModels: (user: TurnUser) => void
 		runTurn: (options: TurnOptions) => Promise<TurnResult>
 	}
 > = {
@@ -35,24 +41,28 @@ export const AGENTS: Record<
 		name: "Codex",
 		plan: "Your ChatGPT plan",
 		listModels: listCodexModels,
+		forgetModels: forgetCodexModels,
 		runTurn: runCodexTurn,
 	},
 	claude: {
 		name: "Claude Code",
 		plan: "Your Claude plan",
 		listModels: listClaudeModels,
+		forgetModels: forgetClaudeModels,
 		runTurn: runClaudeTurn,
 	},
 	agy: {
 		name: "Antigravity",
 		plan: "Your Google account",
 		listModels: listAgyModels,
+		forgetModels: forgetAgyModels,
 		runTurn: runAgyTurn,
 	},
 	opencode: {
 		name: "OpenCode",
 		plan: "Your OpenCode plan",
 		listModels: listOpenCodeModels,
+		forgetModels: forgetOpenCodeModels,
 		runTurn: runOpenCodeTurn,
 	},
 }

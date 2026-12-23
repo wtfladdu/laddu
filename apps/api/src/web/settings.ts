@@ -65,6 +65,7 @@ async function agentSettings(
 	const now = await preferences(person)
 	const picked = isAgent(other) ? forAgent(config, now, other) : now
 	const agent = agentFor(config, picked)
+	if (query.get("refresh") === "1") AGENTS[agent].forgetModels(person)
 	const models = await AGENTS[agent]
 		.listModels(config, person)
 		.catch(() => [])

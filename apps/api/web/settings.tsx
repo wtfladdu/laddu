@@ -343,6 +343,24 @@ function AgentSettings({
 		for (const one of data!.agents) forget(as(one.id))
 		send("Couldn’t reset", { reset: true })
 	}
+	const [refreshing, setRefreshing] = useState(false)
+	const refreshModels = async () => {
+		if (!data || refreshing) return
+		setRefreshing(true)
+		try {
+			await attempt("Couldn’t refresh models", async () => {
+				forget(as(data.agent))
+				const res = await fetch(
+					`/api/settings/agent?agent=${encodeURIComponent(data.agent)}&refresh=1`,
+				)
+				if (!res.ok) throw new Error()
+				const fresh = (await res.json()) as Agent
+				show(() => fresh)
+			})
+		} finally {
+			setRefreshing(false)
+		}
+	}
 	const missing = connected?.find(
 		entry =>
 			// OpenCode works without an account, on its free models.
@@ -354,10 +372,25 @@ function AgentSettings({
 		<Group
 			title="AI"
 			action={
-				data?.changed && (
-					<Button variant="ghost" size="sm" onClick={reset}>
-						<RotateCcwIcon /> Reset
-					</Button>
+				data && (
+					<div className="flex items-center gap-1">
+						<Button
+							variant="ghost"
+							size="sm"
+							disabled={refreshing}
+							onClick={refreshModels}
+						>
+							<RotateCcwIcon
+								className={refreshing ? "animate-spin" : ""}
+							/>
+							Refresh models
+						</Button>
+						{data.changed && (
+							<Button variant="ghost" size="sm" onClick={reset}>
+								<RotateCcwIcon /> Reset
+							</Button>
+						)}
+					</div>
 				)
 			}
 		>

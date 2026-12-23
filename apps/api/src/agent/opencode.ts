@@ -23,6 +23,7 @@ import {
 	stopRun,
 } from "./containers"
 import { NotSignedInError, OpenCodeLimitError } from "./errors"
+import { ModelCache } from "./model-cache"
 import { stepTracker } from "./steps"
 import { runTool } from "./tools"
 import {
@@ -129,8 +130,12 @@ export async function signOutOpenCode(
 
 type Offer = "free" | "plan" | "paid"
 type Listed = ModelOption & { offer: Offer }
-let catalog: { models: Promise<Listed[]>; at: number } | null = null
-const CATALOG_MS = 6 * 3600_000
+const catalog = new ModelCache<Listed[]>()
+
+/** Forgets the cached OpenCode model catalog (e.g. on manual refresh). */
+export function forgetOpenCodeModels(_user: TurnUser) {
+	catalog.forget()
+}
 
 const contextSize = (tokens: number) =>
 	tokens >= 1_000_000
@@ -186,21 +191,19 @@ export function parseOpenCodeModels(listing: string): Listed[] {
  * key is, so nobody's own is used.
  */
 function allModels(): Promise<Listed[]> {
-	if (catalog && Date.now() - catalog.at < CATALOG_MS) return catalog.models
-	const models = (async () => {
-		const image = await runtimeImage()
-		return parseOpenCodeModels(
-			await Bun.$`docker run --rm --env OPENCODE_DISABLE_AUTOUPDATE=1 --env ${OPENCODE_KEY}=listing --entrypoint opencode ${image} models --verbose`
-				.quiet()
-				.text(),
-		)
-	})().catch(error => {
-		console.warn("[opencode] couldn't list models:", error)
-		catalog = null
-		return []
-	})
-	catalog = { models, at: Date.now() }
-	return models
+	return catalog
+		.get("all", async () => {
+			const image = await runtimeImage()
+			return parseOpenCodeModels(
+				await Bun.$`docker run --rm --env OPENCODE_DISABLE_AUTOUPDATE=1 --env ${OPENCODE_KEY}=listing --entrypoint opencode ${image} models --verbose`
+					.quiet()
+					.text(),
+			)
+		})
+		.catch(error => {
+			console.warn("[opencode] couldn't list models:", error)
+			return []
+		})
 }
 
 /** Slack's menus take 100 choices. */

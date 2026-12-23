@@ -16,6 +16,7 @@ import {
 	stopRun,
 } from "./containers"
 import { AppServer, asThreadItem } from "./app-server"
+import { ModelCache } from "./model-cache"
 import {
 	CODEX_AUTH_ERROR_PATTERN,
 	CodexLimitError,
@@ -144,61 +145,56 @@ export async function askCodex<T>(
 	}
 }
 
-const MODELS_MS = 6 * 3600_000
-const models = new Map<string, { list: Promise<ModelOption[]>; at: number }>()
-const resolvedModels = new Map<string, ModelOption[]>()
+const models = new ModelCache<ModelOption[]>()
 
 /**
  * The models Codex offers this person, as `model/list` reports them for their plan (Codex
- * fetches the live list once they're signed in), cached for a few hours. Empty if it can't be read.
+ * fetches the live list once they're signed in), refreshed in the background when stale.
  */
 export function listCodexModels(
 	config: BotConfig,
 	user: TurnUser,
 ): Promise<ModelOption[]> {
 	const key = `${user.teamId}-${user.userId}`
-	const cached = models.get(key)
-	if (cached && Date.now() - cached.at < MODELS_MS) return cached.list
-	const list = askCodex(config, user, async server => {
-		const listed = await server.request<{
-			data: Record<string, unknown>[]
-		}>("model/list", {})
-		const parsed = listed.data
-			.filter(model => !model.hidden)
-			.map(model => ({
-				id: String(model.model ?? model.id),
-				name: String(model.displayName ?? model.id),
-				description: String(model.description ?? ""),
-				efforts: (
-					(model.supportedReasoningEfforts as {
-						reasoningEffort: string
-						description: string
-					}[]) ?? []
-				).map(effort => ({
-					id: effort.reasoningEffort,
-					description: effort.description,
-				})),
-				defaultEffort: String(model.defaultReasoningEffort ?? "medium"),
-				fast: ((model.serviceTiers as unknown[]) ?? []).length > 0,
-				images: true,
-				...(model.isDefault ? { isDefault: true } : {}),
-			}))
-		resolvedModels.set(key, parsed)
-		return parsed
-	}).catch(error => {
-		console.warn("[codex] couldn't list models:", error)
-		models.delete(key)
-		return []
-	})
-	models.set(key, { list, at: Date.now() })
-	return list
+	return models
+		.get(key, () =>
+			askCodex(config, user, async server => {
+				const listed = await server.request<{
+					data: Record<string, unknown>[]
+				}>("model/list", {})
+				return listed.data
+					.filter(model => !model.hidden)
+					.map(model => ({
+						id: String(model.model ?? model.id),
+						name: String(model.displayName ?? model.id),
+						description: String(model.description ?? ""),
+						efforts: (
+							(model.supportedReasoningEfforts as {
+								reasoningEffort: string
+								description: string
+							}[]) ?? []
+						).map(effort => ({
+							id: effort.reasoningEffort,
+							description: effort.description,
+						})),
+						defaultEffort: String(
+							model.defaultReasoningEffort ?? "medium",
+						),
+						fast: ((model.serviceTiers as unknown[]) ?? []).length > 0,
+						images: true,
+						...(model.isDefault ? { isDefault: true } : {}),
+					}))
+			}),
+		)
+		.catch(error => {
+			console.warn("[codex] couldn't list models:", error)
+			return []
+		})
 }
 
-/** Forgets their model list (after they sign in or out, the plan's list may differ). */
-export const forgetCodexModels = (user: TurnUser) => {
-	const key = `${user.teamId}-${user.userId}`
-	models.delete(key)
-	resolvedModels.delete(key)
+/** Forgets their model list (after they sign in or out, or on manual refresh). */
+export function forgetCodexModels(user: TurnUser) {
+	models.forget(`${user.teamId}-${user.userId}`)
 }
 
 /** Codex v2 `TurnError` shape carried by `error` and `turn/completed` notifications. */
@@ -620,8 +616,8 @@ export async function runCodexTurn(options: TurnOptions): Promise<TurnResult> {
 		threadId = opened.thread.id
 		const modelId = opened.model || config.model || undefined
 		const known = modelId
-			? resolvedModels
-					.get(`${options.user.teamId}-${options.user.userId}`)
+			? models
+					.peek(`${options.user.teamId}-${options.user.userId}`)
 					?.find(entry => entry.id === modelId)
 			: undefined
 		const attribution: Attribution = {

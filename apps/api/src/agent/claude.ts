@@ -26,6 +26,7 @@ import {
 	stopRun,
 } from "./containers"
 import { ClaudeLimitError, formatRetryDelay, NotSignedInError } from "./errors"
+import { ModelCache } from "./model-cache"
 import { stepTracker, type AgentItem, type Todos } from "./steps"
 import { runTool } from "./tools"
 import {
@@ -170,11 +171,15 @@ export function claudeAccount(
 	return account
 }
 
+/** Forgets their cached model list (e.g. on manual refresh). */
+export function forgetClaudeModels(user: TurnUser) {
+	models.forget(key(user))
+}
+
 /** Forgets what's cached about their Claude connection (after it changes). */
 export function forgetClaude(user: TurnUser) {
 	accounts.delete(key(user))
-	models.delete(key(user))
-	resolvedModels.delete(key(user))
+	forgetClaudeModels(user)
 }
 
 /** A sign-in waiting in their container: its link, and where the code they paste goes. */
@@ -353,76 +358,71 @@ export async function signOutClaude(
 
 // ---- models ----------------------------------------------------------------------------------
 
-const MODELS_MS = 6 * 3600_000
-const models = new Map<string, { list: Promise<ModelOption[]>; at: number }>()
-const resolvedModels = new Map<string, ModelOption[]>()
+const models = new ModelCache<ModelOption[]>()
 
 /**
- * The models Claude Code offers them, with each one's effort levels, cached for a few hours.
- * Empty if they aren't connected or the list can't be read.
+ * The models Claude Code offers them, with each one's effort levels, refreshed in the background
+ * when stale. Empty if they aren't connected or the list can't be read.
  */
 export function listClaudeModels(
 	config: BotConfig,
 	user: TurnUser,
 ): Promise<ModelOption[]> {
-	const cached = models.get(key(user))
-	if (cached && Date.now() - cached.at < MODELS_MS) return cached.list
-	const list = (async () => {
-		if (!(await claudeAccount(config, user))) {
-			models.delete(key(user))
-			return []
-		}
-		const turnId = `ask-${crypto.randomUUID().slice(0, 8)}`
-		const { proc, container } = await startClaude(config, user, STREAM, {
-			LADDU_TURN: turnId,
-		})
-		try {
-			proc.stdin.write(
-				`${JSON.stringify({ type: "control_request", request_id: "models", request: { subtype: "initialize" } })}\n`,
+	return models
+		.get(key(user), async () => {
+			if (!(await claudeAccount(config, user))) return []
+			const turnId = `ask-${crypto.randomUUID().slice(0, 8)}`
+			const { proc, container } = await startClaude(
+				config,
+				user,
+				STREAM,
+				{
+					LADDU_TURN: turnId,
+				},
 			)
-			await proc.stdin.flush()
-			for await (const event of events(proc.stdout)) {
-				if (event.type !== "control_response") continue
-				const listed = (event.response?.response?.models ??
-					[]) as ClaudeModel[]
-				const parsed = listed.map(model => {
-					const efforts = model.supportsEffort
-						? (model.supportedEffortLevels ?? [])
-						: []
-					return {
-						id: model.value,
-						name: model.displayName,
-						// Without its per-token price: that's for API keys, not plans.
-						description: model.description.replace(
-							/\s*·\s*\$.*$/,
-							"",
-						),
-						efforts: efforts.map(id => ({ id, description: "" })),
-						defaultEffort: efforts.includes("high")
-							? "high"
-							: (efforts[0] ?? ""),
-						fast: false,
-						images: true,
-						...(model.value === "default"
-							? { isDefault: true }
-							: {}),
-					}
-				})
-				resolvedModels.set(key(user), parsed)
-				return parsed
+			try {
+				proc.stdin.write(
+					`${JSON.stringify({ type: "control_request", request_id: "models", request: { subtype: "initialize" } })}\n`,
+				)
+				await proc.stdin.flush()
+				for await (const event of events(proc.stdout)) {
+					if (event.type !== "control_response") continue
+					const listed = (event.response?.response?.models ??
+						[]) as ClaudeModel[]
+					return listed.map(model => {
+						const efforts = model.supportsEffort
+							? (model.supportedEffortLevels ?? [])
+							: []
+						return {
+							id: model.value,
+							name: model.displayName,
+							// Without its per-token price: that's for API keys, not plans.
+							description: model.description.replace(
+								/\s*·\s*\$.*$/,
+								"",
+							),
+							efforts: efforts.map(id => ({ id, description: "" })),
+							defaultEffort: efforts.includes("high")
+								? "high"
+								: (efforts[0] ?? ""),
+							fast: false,
+							images: true,
+							...(model.value === "default"
+								? { isDefault: true }
+								: {}),
+						}
+					})
+				}
+				throw new Error("Claude Code didn't list its models")
+			} finally {
+				proc.kill()
+				await stopRun(container, turnId)
 			}
-			throw new Error("Claude Code didn't list its models")
-		} finally {
-			proc.kill()
-			await stopRun(container, turnId)
-		}
-	})().catch(error => {
-		console.warn("[claude] couldn't list models:", error)
-		models.delete(key(user))
-		return []
-	})
-	models.set(key(user), { list, at: Date.now() })
-	return list
+		})
+		.catch(error => {
+			console.warn("[claude] couldn't list models:", error)
+			return []
+		})
 }
 
 type ClaudeModel = {
@@ -712,8 +712,8 @@ export async function runClaudeTurn(options: TurnOptions): Promise<TurnResult> {
 		let sessionId = options.threadId ?? ""
 		let failure: string | undefined
 		let result: ClaudeEvent | undefined
-		const known = resolvedModels
-			.get(key(user))
+		const known = models
+			.peek(key(user))
 			?.find(
 				entry =>
 					entry.id === (config.model || "default") ||
