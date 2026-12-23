@@ -71,6 +71,19 @@ export async function prepareDocker(config: BotConfig): Promise<string> {
 		),
 		{ createPath: true },
 	)
+	// TypeScript helpers are imported by runtime commands from the read-only runtime mount. They
+	// stay outside bin so they cannot be mistaken for user-facing shell commands.
+	for await (const name of new Bun.Glob("*.ts").scan({
+		cwd: TOOLS_DIR,
+		onlyFiles: true,
+	}))
+		await Bun.write(
+			`${runtimeDir}/${name}`,
+			Bun.file(`${TOOLS_DIR}/${name}`),
+			{
+				createPath: true,
+			},
+		)
 	for await (const name of new Bun.Glob("*").scan({
 		cwd: TOOLS_DIR,
 		onlyFiles: true,
