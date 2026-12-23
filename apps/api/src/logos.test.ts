@@ -47,10 +47,19 @@ test("a picture stays until nothing uses it, and follows a rename", async () => 
 	expect(await Bun.file(`${paths.dataDir}/logos.json`).json()).toEqual({})
 })
 
-test("only small PNGs are kept, and only pictures are served", async () => {
+test("a picture that moves is kept whole", async () => {
+	const bytes = new TextEncoder().encode("GIF89a and its frames")
+	const picture = (await saveLogoPicture(bytes.toBase64()))!
+	expect(picture).toEndWith(".gif")
+	const served = await logoPicture(picture)
+	expect(served.headers.get("content-type")).toBe("image/gif")
+	expect(await served.bytes()).toEqual(bytes)
+})
+
+test("only pictures that aren't huge are kept, and only pictures are served", async () => {
 	expect(await saveLogoPicture(btoa("<svg onload=alert(1)>"))).toBeNull()
 	expect(await saveLogoPicture("not base64!")).toBeNull()
-	expect(await saveLogoPicture(png("x".repeat(600_000)))).toBeNull()
+	expect(await saveLogoPicture(png("x".repeat(5_300_000)))).toBeNull()
 	for (const name of ["../logos.json", "logos.json", ""])
 		expect(await status(name)).toBe(404)
 })

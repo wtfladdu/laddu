@@ -1,11 +1,6 @@
 import { insertNewlineContinueMarkupCommand } from "@codemirror/lang-markdown"
+import { syntaxTree } from "@codemirror/language"
 import {
-	syntaxTree,
-	HighlightStyle,
-	syntaxHighlighting,
-} from "@codemirror/language"
-import {
-	Compartment,
 	EditorState,
 	type Extension,
 	Prec,
@@ -20,12 +15,7 @@ import {
 	type ViewUpdate,
 	WidgetType,
 } from "@codemirror/view"
-import { tags } from "@lezer/highlight"
 import type { SyntaxNode } from "@lezer/common"
-
-export type EditorMode = "live" | "source"
-
-export const modeCompartment = new Compartment()
 
 // ---------------------------------------------------------------------------
 // Widgets for Obsidian-style Live Preview
@@ -842,24 +832,6 @@ const livePreviewPlugin = ViewPlugin.fromClass(
 // Source mode syntax highlighting (subtle dark neutral monochrome + accents)
 // ---------------------------------------------------------------------------
 
-const sourceHighlight = HighlightStyle.define([
-	{ tag: tags.heading, color: "#fafafa", fontWeight: "600" },
-	{ tag: tags.strong, color: "#fafafa", fontWeight: "600" },
-	{ tag: tags.emphasis, color: "#e5e5e5", fontStyle: "italic" },
-	{
-		tag: tags.strikethrough,
-		color: "#a1a1a1",
-		textDecoration: "line-through",
-	},
-	{ tag: tags.monospace, color: "#e5e5e5" },
-	{ tag: tags.link, color: "#d4d4d4", textDecoration: "underline" },
-	{ tag: tags.url, color: "#737373" },
-	{ tag: tags.quote, color: "#d4d4d4" },
-	{ tag: tags.processingInstruction, color: "#737373" },
-	{ tag: tags.punctuation, color: "#737373" },
-	{ tag: tags.meta, color: "#737373" },
-])
-
 // ---------------------------------------------------------------------------
 // Mode extensions & themes
 // ---------------------------------------------------------------------------
@@ -1135,28 +1107,6 @@ const liveTheme = EditorView.theme(
 	{ dark: true },
 )
 
-const sourceTheme = EditorView.theme(
-	{
-		"&": {
-			backgroundColor: "transparent",
-			color: "#e5e5e5",
-			fontFamily: "var(--font-mono)",
-			fontSize: "12.5px",
-			lineHeight: "1.65",
-		},
-		".cm-scroller": {
-			fontFamily: "var(--font-mono)",
-			lineHeight: "1.65",
-		},
-		".cm-content": {
-			padding: "20px 24px 40px",
-			caretColor: "#fafafa",
-			minHeight: "540px",
-		},
-	},
-	{ dark: true },
-)
-
 export const baseEditorTheme = EditorView.theme(
 	{
 		"&.cm-focused": {
@@ -1183,12 +1133,11 @@ export const baseEditorTheme = EditorView.theme(
 	{ dark: true },
 )
 
-export function modeExtensions(mode: EditorMode): Extension {
-	if (mode === "source") {
-		return [sourceTheme, syntaxHighlighting(sourceHighlight)]
-	}
-	return [liveTheme, livePreviewPlugin, listMarkers]
-}
+export const livePreview: Extension = [
+	liveTheme,
+	livePreviewPlugin,
+	listMarkers,
+]
 
 // ---------------------------------------------------------------------------
 // Formatting commands (toolbar + keyboard shortcuts)

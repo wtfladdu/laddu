@@ -8,7 +8,7 @@ import { readJson, writeJsonPrivate } from "./files"
 
 type Person = { teamId: string; userId: string }
 export type Logo = {
-	/** "<hash>.png" */
+	/** "<hash>.png", or .gif or .webp when it moves */
 	picture?: string
 	site?: string
 }
@@ -17,10 +17,18 @@ export type LogoOf =
 	| { kind: "key" | "skill"; person: Person; name: string }
 	| { kind: "automation"; teamId: string; id: string }
 
-const NAME = /^[0-9a-f]{32}\.png$/
-/** The page makes them 256 px square, so anything near this isn't one of those. */
-export const MAX_LOGO_BYTES = 512 * 1024
-const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+const NAME = /^[0-9a-f]{32}\.(png|gif|webp)$/
+/** The page makes still ones small; ones that move are kept whole, so they need room. */
+export const MAX_LOGO_BYTES = 5 * 1024 * 1024
+
+function typeOf(bytes: Uint8Array): "png" | "gif" | "webp" | null {
+	const text = (from: number, to: number) =>
+		String.fromCharCode(...bytes.subarray(from, to))
+	if (text(0, 8) === "\x89PNG\r\n\x1a\n") return "png"
+	if (/^GIF8[79]a$/.test(text(0, 6))) return "gif"
+	if (text(0, 4) === "RIFF" && text(8, 12) === "WEBP") return "webp"
+	return null
+}
 
 const file = () => `${paths.dataDir}/logos.json`
 const folder = () => `${paths.dataDir}/logos`
@@ -85,7 +93,7 @@ export async function moveLogo(from: LogoOf, to: LogoOf): Promise<void> {
 	await put(keyOf(from), {})
 }
 
-/** Keeps an uploaded picture; its name, or null if it isn't a small PNG. */
+/** Keeps an uploaded picture; its name, or null if it isn't one, or is too big. */
 export async function saveLogoPicture(base64: string): Promise<string | null> {
 	if (base64.length > MAX_LOGO_BYTES * 1.4) return null
 	let bytes: Uint8Array
@@ -94,17 +102,14 @@ export async function saveLogoPicture(base64: string): Promise<string | null> {
 	} catch {
 		return null
 	}
-	if (
-		bytes.length > MAX_LOGO_BYTES ||
-		!PNG.every((byte, index) => bytes[index] === byte)
-	)
-		return null
+	const type = typeOf(bytes)
+	if (!type || bytes.length > MAX_LOGO_BYTES) return null
 	const hash = new Bun.CryptoHasher("sha256")
 		.update(bytes)
 		.digest("hex")
 		.slice(0, 32)
-	await Bun.write(`${folder()}/${hash}.png`, bytes, { createPath: true })
-	return `${hash}.png`
+	await Bun.write(`${folder()}/${hash}.${type}`, bytes, { createPath: true })
+	return `${hash}.${type}`
 }
 
 export async function logoPicture(name: string): Promise<Response> {
@@ -112,7 +117,7 @@ export async function logoPicture(name: string): Promise<Response> {
 	return picture && (await picture.exists())
 		? new Response(picture, {
 				headers: {
-					"content-type": "image/png",
+					"content-type": `image/${name.split(".")[1]}`,
 					"cache-control": "private, max-age=31536000, immutable",
 					"x-content-type-options": "nosniff",
 				},

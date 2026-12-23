@@ -287,13 +287,14 @@ memory when it's first opened (`src/web/app.ts`), so there's no build step.
   presses Reveal or Copy, hides itself after 30 s, and is never logged. Replies in Slack hide exact
   key values too (`slack/key-mask.ts`): the answer and the steps' commands, once the person's keys
   have been read. That catches accidents; it isn't a boundary, as their agent can read their keys.
-  Sharing starts from who has the key (`changeKeyShares`): a share that only loses people is changed
-  in place, so nobody who keeps it is told again and a key they removed stays removed. Ending it and
-  sharing it anew would do both. A key's logo comes from its website, else its name
+  Keys and skills are shared from a dialog that starts with who has them (`src/web/audience.ts`,
+  `changeShares`): a share that only loses people is changed in place, so nobody who keeps it is told
+  again and what they removed stays removed. Ending it and sharing it anew would do both. A key's logo comes from its website, else its name
   (`src/web/icons.ts`).
 - **Logos** (`src/logos.ts`, `src/web/logos.ts`, `web/logo.tsx`): a picture or website someone picks for
-  a key, skill or automation. The page makes pictures small square PNGs, the only kind the bot keeps
-  (`logos/` in the data folder), and only signed-in people can load them. An automation's is the same
+  a key, skill or automation. The page makes still pictures small square PNGs. Ones that move go
+  as they are, since drawing them again would keep one frame. They're in `logos/` in the data folder,
+  and only signed-in people can load them. An automation's is the same
   for everyone who sees it, so only people who can edit it change it.
 - **Automations, Memory and Settings** (`src/web/automations.ts`, `memory.ts`, `settings.ts`): what the
   Home tab offers, through the same functions, so the same rules decide who may do what. Sharing an

@@ -366,6 +366,35 @@ export const automationsApi = answering("automations", {
 				operation: input.on === true ? "resume" : "pause",
 			})
 		}),
+		/** New words for what it does, or a new name. One that runs as someone else waits for them. */
+		update: action(async (deps, person, input) => {
+			const { kind, id } = target(input)
+			const now = (await found(deps, person)).find(
+				entry => entry.kind === kind && entry.item.id === id,
+			)
+			if (!now) throw new Problem("That’s gone.", 404)
+			const revision =
+				now.kind === "rule"
+					? ruleRevision(now.item)
+					: jobRevision(now.item)
+			// Their agent and other editors change it too.
+			if (revision !== input.revision)
+				throw new Problem(
+					"This changed while you were editing it. Copy your text, then open it again.",
+					409,
+				)
+			const text =
+				typeof input.text === "string" ? input.text.trim() : undefined
+			const name =
+				typeof input.name === "string" ? input.name.trim() : undefined
+			await manage(deps, person, kind, id, {
+				operation: "update",
+				...(name ? { name } : {}),
+				...(text === undefined
+					? {}
+					: { [kind === "job" ? "task" : "text"]: text }),
+			})
+		}),
 		async remove(deps, person, input) {
 			await simple("remove")(deps, person, input)
 			await setLogo(

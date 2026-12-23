@@ -37,11 +37,13 @@ import {
 	mayUse,
 	membership,
 	resolveScope,
+	sharesOf,
 	ShareError,
 	syncPerson,
 	unpublish,
 } from "../slack/shares"
 import { type Deps, failed, json, namesOf, Problem, strings } from "./api"
+import { audienceOf, changeAudience } from "./audience"
 import { diffLines, type Line } from "./diff"
 import type { Person } from "./sessions"
 
@@ -207,27 +209,19 @@ async function overview(deps: Deps, person: Person) {
 		own: own.map(skill => ({
 			...skill,
 			logo: logo({ kind: "skill", person, name: skill.name }),
+			...audienceOf(sharesOf(store, person, "skill", skill.name), nameOf),
+			/** People who added it. */
+			using: new Set(
+				sharesOf(store, person, "skill", skill.name).flatMap(item =>
+					Object.entries(store.people).flatMap(([key, { subs }]) =>
+						["auto", "pinned"].includes(subs[item.id]?.mode ?? "")
+							? [key]
+							: [],
+					),
+				),
+			).size,
 		})),
 		shared: shared.sort((a, b) => a.name.localeCompare(b.name)),
-		sharing: store.items
-			.filter(
-				item =>
-					item.kind === "skill" &&
-					item.teamId === person.teamId &&
-					item.publisher === person.userId &&
-					!item.stopped,
-			)
-			.map(item => ({
-				id: item.id,
-				name: item.name,
-				to: scopeLabel(item.scope, nameOf),
-				version: item.version,
-				using: Object.values(store.people).filter(other =>
-					["auto", "pinned"].includes(
-						other.subs[item.id]?.mode ?? "",
-					),
-				).length,
-			})),
 	}
 }
 
@@ -621,6 +615,14 @@ export async function skillsApi(
 				return json(await copy(deps, person, id))
 			case "share":
 				return json(await draft(deps, person, input))
+			case "change": {
+				const name = String(input.name ?? "")
+				if (!validSkillName(name))
+					throw new Problem("No such skill.", 404)
+				return json(
+					await changeAudience(deps, person, "skill", name, input),
+				)
+			}
 			case "confirm":
 				return json(await confirm(deps, person, id))
 			case "stop": {

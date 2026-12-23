@@ -11,26 +11,23 @@ import {
 	eligible,
 	personKey,
 	personState,
-	placesOf,
 	saveShares,
 	scopeLabel,
-	type SharedItem,
 	shares,
 	subscriptionFor,
 } from "../shares"
 import { KEY_NAME, saveKey } from "../slack/keys"
 import {
-	changeKeyShares,
-	keyShares,
+	sharesOf,
 	mayUse,
 	membership,
 	syncPerson,
-	targetOf,
 	unpublish,
 } from "../slack/shares"
 import { reservedKeyName } from "../agent/shared"
-import { answering, type Deps, namesOf, Problem, strings } from "./api"
+import { answering, type Deps, namesOf, Problem } from "./api"
 import { logoFinder, moveLogo, setLogo } from "../logos"
+import { audienceOf, changeAudience } from "./audience"
 import { serviceIcon, siteHost } from "./icons"
 import { pictureOf, siteOf } from "./logos"
 import type { Person } from "./sessions"
@@ -46,36 +43,6 @@ async function connections({ config }: Deps, person: Person) {
 		mcp?: { name: string; keys: string[] }[]
 	}
 }
-
-/** Who has a key, over all its shares, for the Share dialog to start from. */
-const audienceOf = (items: SharedItem[], nameOf: (id: string) => string) => ({
-	to: [
-		...new Map(
-			items
-				.flatMap(item => placesOf(item.scope))
-				.map(place => [
-					targetOf(place),
-					{
-						id: targetOf(place),
-						is: place.type,
-						name:
-							place.type === "everyone"
-								? "Everyone"
-								: place.type === "person"
-									? nameOf(place.userId)
-									: place.name,
-					},
-				]),
-		).values(),
-	],
-	except: [
-		...new Set(
-			items.flatMap(({ scope }) =>
-				scope.type === "audience" ? scope.except : [],
-			),
-		),
-	].map(id => ({ id, name: nameOf(id) })),
-})
 
 async function overview(deps: Deps, person: Person) {
 	const store = await shares()
@@ -105,7 +72,7 @@ async function overview(deps: Deps, person: Person) {
 					id: item.id,
 					to: scopeLabel(item.scope, nameOf),
 				})),
-			...audienceOf(keyShares(store, person, name), nameOf),
+			...audienceOf(sharesOf(store, person, "key", name), nameOf),
 		})),
 		shared: keys
 			.filter(item => eligible(item, person, isMember))
@@ -253,7 +220,7 @@ async function remove(
 ) {
 	const name = String(input.name ?? "")
 	if (!KEY_NAME.test(name)) throw new Problem("No such key.", 404)
-	for (const item of keyShares(await shares(), person, name))
+	for (const item of sharesOf(await shares(), person, "key", name))
 		await unpublish(deps.client, item)
 	await runTool(deps.config, person, ["connections", "key", "remove", name])
 	await setLogo({ kind: "key", person, name }, { picture: null })
@@ -278,30 +245,9 @@ export const keysApi = answering("keys", {
 		async share(deps, person, input) {
 			const name = String(input.name ?? "")
 			if (!KEY_NAME.test(name)) throw new Problem("No such key.", 404)
-			const [found, nameOf] = await Promise.all([
-				changeKeyShares(
-					deps.client,
-					deps.config,
-					person,
-					{
-						name,
-						to: strings(input.to),
-						except: strings(input.except),
-						note: String(input.note ?? ""),
-					},
-					Array.isArray(input.agreed)
-						? strings(input.agreed)
-						: undefined,
-				),
-				namesOf(deps, person),
-			])
-			return {
-				done: found.done,
-				ids: found.people,
-				people: found.people.map(nameOf).sort(),
-				lost: found.lost.map(nameOf).sort(),
-			}
+			return changeAudience(deps, person, "key", name, input)
 		},
+
 		async choose(deps, person, input) {
 			const { store, item } = await sharedKey(
 				deps,

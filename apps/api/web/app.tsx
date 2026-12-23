@@ -353,7 +353,9 @@ function App() {
 							{
 								"/computer": null,
 								"/skills": <Skills bot={me.bot} name={rest} />,
-								"/automations": <Automations bot={me.bot} />,
+								"/automations": (
+									<Automations bot={me.bot} id={rest} />
+								),
 								"/keys": <Keys />,
 								"/memory": <Memory bot={me.bot} />,
 								"/groups": <Groups />,

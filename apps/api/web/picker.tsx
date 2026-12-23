@@ -62,6 +62,7 @@ function matching(options: Options, text: string): Options {
  */
 export function Choose({
 	label,
+	hint,
 	placeholder,
 	options,
 	value,
@@ -71,6 +72,7 @@ export function Choose({
 	alone,
 }: {
 	label: string
+	hint?: string
 	placeholder: string
 	options: Options
 	value: string[]
@@ -145,8 +147,13 @@ export function Choose({
 			onOpenChange={onOpenChange}
 		>
 			<div className="grid gap-2">
-				<ComboboxLabel className="text-sm leading-none font-medium">
+				<ComboboxLabel className="flex items-center gap-2 text-sm leading-none font-medium">
 					{label}
+					{hint && (
+						<span className="text-muted-foreground font-normal">
+							{hint}
+						</span>
+					)}
 				</ComboboxLabel>
 				<ComboboxChips
 					onPointerDown={() => setSelection(null)}
@@ -186,7 +193,7 @@ export function Choose({
 											onClick={event =>
 												event.stopPropagation()
 											}
-											className="flex h-6 max-w-full cursor-default items-center gap-1.5 overflow-hidden rounded-md bg-blue-500/20 text-[13px] text-blue-100 outline-none select-none data-picked:bg-blue-600 data-picked:text-white"
+											className="bg-foreground/10 text-foreground data-picked:bg-foreground data-picked:text-background flex h-6 max-w-full cursor-default items-center gap-1.5 overflow-hidden rounded-md text-[13px] outline-none select-none"
 										>
 											{entry?.mark ? (
 												<span className="-mr-0.5 ml-1.5 shrink-0 opacity-70 [&_svg]:size-3.5">
@@ -263,7 +270,7 @@ export function Choose({
 }
 
 export const badge = (icon: ReactNode) => (
-	<span className="bg-secondary text-muted-foreground grid size-6 shrink-0 place-items-center rounded-md [&_svg]:size-3.5">
+	<span className="text-muted-foreground grid size-6 shrink-0 place-items-center [&_svg]:size-4">
 		{icon}
 	</span>
 )

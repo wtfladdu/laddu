@@ -1,87 +1,115 @@
 /** What's remembered about the person, for them to check, correct and forget. */
-import {
-	BrainIcon,
-	PencilIcon,
-	PlusIcon,
-	Trash2Icon,
-	UserRoundIcon,
-} from "lucide-react"
-import { useState } from "react"
+import { PlusIcon, Trash2Icon } from "lucide-react"
+import { useRef, useState } from "react"
 import { toast } from "sonner"
 import { ask, attempt, useData } from "./lib"
 import {
 	Confirm,
-	Empty,
-	FieldText,
 	IconButton,
 	LoadFailed,
-	Modal,
 	More,
 	NoMatch,
 	Page,
+	Problem,
 	Search,
 	SkeletonRows,
 } from "./parts"
 import { Segmented } from "./segmented"
-import { Button } from "./ui/button"
+import { NothingIn } from "./tabs"
 import { DropdownMenuItem } from "./ui/dropdown-menu"
+import { caretAtEnd } from "./ui/input"
 
 type Store = "user" | "notes"
-type Open =
-	| { is: "forget"; entry: string }
-	| { is: "edit"; was: string | null }
-	| { is: "clear" }
 
-function Edit({
-	store,
-	was,
+/** One memory being written, in the list. Enter saves, Escape leaves it as it was. */
+function Line({
+	label,
+	placeholder,
+	was = "",
+	save,
 	onClose,
-	onDone,
 }: {
-	store: Store
-	was: string | null
+	label: string
+	placeholder?: string
+	was?: string
+	/** Why it can't be saved, or nothing. */
+	save: (entry: string) => Promise<string | undefined>
 	onClose: () => void
-	onDone: () => Promise<void>
 }) {
-	const [entry, setEntry] = useState(was ?? "")
+	const [entry, setEntry] = useState(was)
+	const [busy, setBusy] = useState(false)
+	const [problem, setProblem] = useState("")
+	const leaving = useRef(false)
+	const submit = async () => {
+		if (busy || leaving.current) return
+		const next = entry.trim()
+		if (!next || next === was) {
+			leaving.current = true
+			return onClose()
+		}
+		setBusy(true)
+		const wrong = await save(next)
+		setBusy(false)
+		if (wrong) return setProblem(wrong)
+		leaving.current = true
+		onClose()
+	}
 	return (
-		<Modal
-			title={was ? "Edit memory" : "Add a memory"}
-			about="It’s used from your next conversation."
-			action={was ? "Save" : "Add"}
-			ready={!!entry.trim() && entry !== was}
-			submit={async () => {
-				await ask("/api/memory/save", {
-					store,
-					entry,
-					...(was ? { was } : {}),
-				})
-				await onDone()
-			}}
-			onClose={onClose}
-		>
-			<FieldText
-				label={store === "user" ? "About you" : "Note"}
-				rows={4}
-				placeholder={
-					store === "user"
-						? "I prefer short answers with the result first."
-						: "Reports go out on Fridays."
-				}
+		<div className="min-w-0 flex-1 py-1.5">
+			<textarea
+				ref={caretAtEnd}
+				autoFocus
+				aria-label={label}
+				aria-invalid={!!problem}
+				placeholder={placeholder}
+				rows={1}
+				readOnly={busy}
+				className={`placeholder:text-muted-foreground block field-sizing-content w-full resize-none bg-transparent break-words outline-none focus-visible:shadow-none ${busy ? "opacity-60" : ""}`}
 				value={entry}
-				onChange={event => setEntry(event.target.value)}
+				onChange={event => {
+					setProblem("")
+					setEntry(event.target.value)
+				}}
+				onBlur={() => void submit()}
+				onKeyDown={event => {
+					if (event.nativeEvent.isComposing) return
+					if (event.key === "Escape") {
+						leaving.current = true
+						onClose()
+					}
+					if (event.key !== "Enter" || event.shiftKey) return
+					event.preventDefault()
+					void submit()
+				}}
 			/>
-		</Modal>
+			<Problem>{problem}</Problem>
+		</div>
 	)
 }
 
 export function Memory({ bot }: { bot: string }) {
-	const { data, error, load } =
+	const { data, error, load, show } =
 		useData<Record<Store, string[]>>("/api/memory")
 	const [store, setStore] = useState<Store>("user")
 	const [query, setQuery] = useState("")
-	const [open, setOpen] = useState<Open | null>(null)
-	const done = { onClose: () => setOpen(null), onDone: load }
+	const [clearing, setClearing] = useState(false)
+	/** The one being written: its text now, or null for a new one. */
+	const [editing, setEditing] = useState<string | null | undefined>()
+	const save = async (entry: string, was?: string) => {
+		try {
+			await ask("/api/memory/save", { store, entry, was })
+		} catch (problem) {
+			return (problem as Error).message
+		}
+		show(now => ({
+			...now,
+			[store]:
+				was === undefined
+					? [...now[store], entry]
+					: now[store].map(one => (one === was ? entry : one)),
+		}))
+		void load()
+	}
 	const total = (data?.user.length ?? 0) + (data?.notes.length ?? 0)
 	const entries = data?.[store] ?? []
 	const shown = entries.filter(entry =>
@@ -89,8 +117,16 @@ export function Memory({ bot }: { bot: string }) {
 	)
 	const forget = async (entry: string) => {
 		const from = store
-		await ask("/api/memory/forget", { store: from, was: entry })
+		// Gone at once; if that fails, what's true comes back with the reason.
+		show(now => ({
+			...now,
+			[from]: now[from].filter(one => one !== entry),
+		}))
+		const gone = await attempt("Couldn’t forget it", () =>
+			ask("/api/memory/forget", { store: from, was: entry }),
+		)
 		await load()
+		if (!gone) return
 		toast("Forgotten", {
 			action: {
 				label: "Undo",
@@ -102,28 +138,20 @@ export function Memory({ bot }: { bot: string }) {
 			},
 		})
 	}
-	const add = (
-		<Button size="sm" onClick={() => setOpen({ is: "edit", was: null })}>
-			<PlusIcon /> Add memory
-		</Button>
-	)
 	return (
 		<Page
 			title="Memory"
 			action={
-				<div className="flex items-center gap-1">
-					{add}
-					{!!total && (
-						<More label="Memory">
-							<DropdownMenuItem
-								variant="destructive"
-								onClick={() => setOpen({ is: "clear" })}
-							>
-								<Trash2Icon /> Forget everything…
-							</DropdownMenuItem>
-						</More>
-					)}
-				</div>
+				total ? (
+					<More label="Memory">
+						<DropdownMenuItem
+							variant="destructive"
+							onClick={() => setClearing(true)}
+						>
+							<Trash2Icon /> Forget everything…
+						</DropdownMenuItem>
+					</More>
+				) : undefined
 			}
 		>
 			{error && <LoadFailed retry={load}>{error}</LoadFailed>}
@@ -136,6 +164,7 @@ export function Memory({ bot }: { bot: string }) {
 							value={store}
 							onChange={next => {
 								setStore(next)
+								setEditing(undefined)
 								setQuery("")
 							}}
 							stretch
@@ -160,89 +189,92 @@ export function Memory({ bot }: { bot: string }) {
 							/>
 						)}
 					</div>
-					{shown.length ? (
-						<ul className="bg-card divide-y overflow-hidden rounded-xl border">
-							{shown.map(entry => (
-								<li
-									key={entry}
-									className="flex items-start gap-3 py-2.5 pr-3 pl-4 sm:pl-5"
+					<ul className="bg-card divide-y overflow-hidden rounded-xl border">
+						<li className="flex items-start gap-3 py-1 pr-3 pl-4 sm:pl-5">
+							<PlusIcon
+								aria-hidden
+								className="text-muted-foreground mt-2 size-4 shrink-0"
+							/>
+							{editing === null ? (
+								<Line
+									label="New memory"
+									placeholder={
+										store === "user"
+											? "I prefer short answers with the result first."
+											: "Reports go out on Fridays."
+									}
+									save={entry => save(entry)}
+									onClose={() => setEditing(undefined)}
+								/>
+							) : (
+								<button
+									type="button"
+									onClick={() => setEditing(null)}
+									className="text-muted-foreground hover:text-foreground flex-1 cursor-text py-1.5 text-left transition-colors"
 								>
-									<p className="min-w-0 flex-1 py-1.5 break-words">
+									Add something to remember
+								</button>
+							)}
+						</li>
+						{shown.map(entry => (
+							<li
+								key={entry}
+								className="group hover:bg-foreground/[0.03] focus-within:bg-foreground/[0.03] flex items-start gap-3 py-1 pr-3 pl-4 transition-colors sm:pl-5"
+							>
+								{editing === entry ? (
+									<Line
+										label="Memory"
+										was={entry}
+										save={next => save(next, entry)}
+										onClose={() => setEditing(undefined)}
+									/>
+								) : (
+									<button
+										type="button"
+										title="Edit"
+										onClick={() => setEditing(entry)}
+										className="min-w-0 flex-1 cursor-text py-1.5 text-left break-words"
+									>
 										{entry}
-									</p>
-									<div className="flex shrink-0">
-										<IconButton
-											label="Edit"
-											onClick={() =>
-												setOpen({
-													is: "edit",
-													was: entry,
-												})
-											}
-										>
-											<PencilIcon />
-										</IconButton>
-										<IconButton
-											label="Forget"
-											className="text-destructive/80 hover:bg-destructive/15 hover:text-destructive"
-											onClick={() =>
-												setOpen({ is: "forget", entry })
-											}
-										>
-											<Trash2Icon />
-										</IconButton>
-									</div>
-								</li>
-							))}
-						</ul>
-					) : entries.length ? (
-						<NoMatch
-							what="memories"
-							query={query}
-							clear={() => setQuery("")}
-						/>
-					) : store === "user" ? (
-						<Empty
-							icon={<UserRoundIcon />}
-							title="Nothing about you yet"
-							action={add}
-						>
-							{bot} remembers who you are and how you like things
-							done as you work together. You can also tell it
-							here.
-						</Empty>
-					) : (
-						<Empty
-							icon={<BrainIcon />}
-							title="No notes yet"
-							action={add}
-						>
-							{bot} keeps notes here about your work, such as
-							where files live and when things are due.
-						</Empty>
-					)}
+									</button>
+								)}
+								<IconButton
+									label="Forget"
+									className="text-muted-foreground hover:bg-destructive/15 hover:text-destructive opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100"
+									onMouseDown={event =>
+										event.preventDefault()
+									}
+									onClick={() => {
+										setEditing(undefined)
+										void forget(entry)
+									}}
+								>
+									<Trash2Icon />
+								</IconButton>
+							</li>
+						))}
+					</ul>
+					{!shown.length &&
+						(entries.length ? (
+							<NoMatch
+								what="memories"
+								query={query}
+								clear={() => setQuery("")}
+							/>
+						) : (
+							<NothingIn>
+								{store === "user"
+									? `${bot} remembers who you are and how you like things done as you work together. You can also tell it here.`
+									: `${bot} keeps notes here about your work, such as where files live and when things are due.`}
+							</NothingIn>
+						))}
 				</div>
 			)}
-			{open?.is === "edit" && (
-				<Edit store={store} was={open.was} {...done} />
-			)}
-			{open?.is === "forget" && (
-				<Confirm
-					title="Forget this?"
-					action="Forget"
-					onClose={done.onClose}
-					run={() => forget(open.entry)}
-				>
-					<span className="line-clamp-6 break-words">
-						“{open.entry}”
-					</span>
-				</Confirm>
-			)}
-			{open?.is === "clear" && (
+			{clearing && (
 				<Confirm
 					title="Forget everything?"
 					action="Forget everything"
-					onClose={done.onClose}
+					onClose={() => setClearing(false)}
 					run={async () => {
 						await ask("/api/memory/clear", {})
 						await load()
