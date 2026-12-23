@@ -3,6 +3,9 @@
  */
 import type { App } from "@slack/bolt"
 import type { KeyChoice } from "../agent/shared"
+import type { Checkpoint } from "../inflight"
+import { pendingApprovalsInThread } from "./approvals"
+import { recoveryRequest } from "./recovery"
 import type { Session } from "../sessions"
 import { commandName, systemName } from "./system"
 import { forget, userToken } from "./user-tokens"
@@ -834,6 +837,19 @@ export async function steerInput(options: {
 	}
 }
 
+function messageVersion(source: SlackMessage) {
+	return new Bun.CryptoHasher("sha256")
+		.update(
+			JSON.stringify([
+				source.user,
+				source.text,
+				source.edited?.ts,
+				source.files?.map(file => file.id),
+			]),
+		)
+		.digest("hex")
+}
+
 export type TurnInput = {
 	text: string
 	attachments: SlackAttachment[]
@@ -848,6 +864,10 @@ export type TurnInput = {
 	empty?: boolean
 	/** The version of the triggering Slack message, for a later explicit retry. */
 	sourceVersion?: string
+	/** Original request, only if the same person’s message is still visible and unchanged. */
+	recoveryVerified?: boolean
+	/** Confirmed bot messages in the gap between a Slack write and a checkpoint. */
+	priorReplies?: string[]
 }
 
 /**
@@ -855,6 +875,7 @@ export type TurnInput = {
  * and only their attachments: earlier ones are already in the Codex thread and workspace.
  */
 export async function buildTurnInput(options: {
+	recovery?: Checkpoint
 	client: WebClient
 	trigger: Trigger
 	session: Session | undefined
@@ -876,6 +897,15 @@ export async function buildTurnInput(options: {
 		getToken,
 	)
 	const source = seen.find(message => message.ts === trigger.ts)
+	const prior =
+		options.recovery &&
+		seen.find(message => message.ts === options.recovery!.sourceTs)
+	const recoverySource =
+		prior &&
+		prior.user === trigger.userId &&
+		messageVersion(prior) === options.recovery?.sourceVersion
+			? await formatMessage(client, prior, botUserId, new Set())
+			: undefined
 	const people = new Set<string>([trigger.userId])
 	const lines = await Promise.all(
 		messages.map(message =>
@@ -984,17 +1014,19 @@ export async function buildTurnInput(options: {
 					: `${requester} mentioned you in Slack (${where}${inThread}). Conversation so far, oldest first:`
 	const request = trigger.request?.trim()
 	const ask =
-		trigger.via === "reaction"
-			? `${requester} reacted with :${request}: to the last message above, asking you to handle it on their behalf. Respond to that message.`
-			: trigger.via === "command"
-				? `${requester} asked you with the /${commandName()} command: "${request}". Respond to that request.`
-				: trigger.via === "shortcut"
-					? `${requester} used "Ask ${systemName()}" on the last message above${request ? ` and asked: "${request}"` : ", asking you to help with it"}. Respond to that.`
-					: trigger.via === "answer"
-						? `${requester} answered the question you asked them in this thread. ${request} Carry on with what you were doing.`
-						: trigger.untagged === "group"
-							? `The last message, from ${requester}, didn't tag you, and others are involved here. Decide whether it's meant for you: said to you, a follow-up to what you said or did here, or asking you to act on or notify someone else (e.g. "inform @Name", "DM @Name", "check what @Name said"). If it is, respond to it. Only if they're talking directly to someone else or among themselves (e.g. "@Name what do you think?"), reply with exactly ${SKIP} and nothing else, without running any commands.`
-							: `Respond to the last message, from ${requester}.`
+		options.recovery && recoverySource
+			? recoveryRequest(options.recovery, recoverySource)
+			: trigger.via === "reaction"
+				? `${requester} reacted with :${request}: to the last message above, asking you to handle it on their behalf. Respond to that message.`
+				: trigger.via === "command"
+					? `${requester} asked you with the /${commandName()} command: "${request}". Respond to that request.`
+					: trigger.via === "shortcut"
+						? `${requester} used "Ask ${systemName()}" on the last message above${request ? ` and asked: "${request}"` : ", asking you to help with it"}. Respond to that.`
+						: trigger.via === "answer"
+							? `${requester} answered the question you asked them in this thread. ${request} Carry on with what you were doing.`
+							: trigger.untagged === "group"
+								? `The last message, from ${requester}, didn't tag you, and others are involved here. Decide whether it's meant for you: said to you, a follow-up to what you said or did here, or asking you to act on or notify someone else (e.g. "inform @Name", "DM @Name", "check what @Name said"). If it is, respond to it. Only if they're talking directly to someone else or among themselves (e.g. "@Name what do you think?"), reply with exactly ${SKIP} and nothing else, without running any commands.`
+								: `Respond to the last message, from ${requester}.`
 	const scope = [
 		"<slack-request-context>",
 		`Workspace: ${trigger.teamId}`,
@@ -1006,8 +1038,19 @@ export async function buildTurnInput(options: {
 		"If saved context conflicts with the current request, follow the current request and surface the conflict briefly instead of silently choosing stale context.",
 		"</slack-request-context>",
 	].join("\n")
+	const pending =
+		trigger.threadTs &&
+		pendingApprovalsInThread(
+			{ ...person, channel: trigger.channel, threadTs: trigger.threadTs },
+			new Set(seen.flatMap(message => (message.ts ? [message.ts] : []))),
+		)
 	const sections = [
 		scope,
+		...(pending
+			? [
+					`Open approval cards in this thread: ${pending} These actions are pending. Do not submit them again or infer completion from an earlier reply.`,
+				]
+			: []),
 		`Audience boundary: ${audience}. You are working for ${requester}. Use only context everyone in ${where} can already see unless the requester explicitly asks to bring in another source. Never disclose another person's private memory or files.`,
 		...(lines.length ? [`${header}\n\n${lines.join("\n")}`] : []),
 		...linkedSections,
@@ -1028,17 +1071,22 @@ export async function buildTurnInput(options: {
 			.filter(conversation => "messages" in conversation)
 			.map(conversation => linkKey(conversation.link)),
 		empty: !trigger.via && !request && messages.length === 0,
-		sourceVersion: source
-			? new Bun.CryptoHasher("sha256")
-					.update(
-						JSON.stringify([
-							source.user,
-							source.text,
-							source.edited?.ts,
-							source.files?.map(file => file.id),
-						]),
-					)
-					.digest("hex")
-			: undefined,
+		sourceVersion: source ? messageVersion(source) : undefined,
+		...(options.recovery
+			? {
+					priorReplies: seen.flatMap(message =>
+						message.user === botUserId &&
+						message.text &&
+						Number(message.ts) > Number(options.recovery!.sourceTs)
+							? [message.text]
+							: [],
+					),
+					recoveryVerified: Boolean(
+						recoverySource &&
+						source?.user === trigger.userId &&
+						source.text === trigger.text,
+					),
+				}
+			: {}),
 	}
 }

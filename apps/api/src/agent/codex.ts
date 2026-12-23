@@ -557,6 +557,7 @@ export async function runCodexTurn(options: TurnOptions): Promise<TurnResult> {
 		throw error
 	}
 	const { saveFile, outbox, listOutbox } = workspace
+	options.onOutbox?.(outbox)
 
 	// The CLI reads image paths itself, so files must exist where it runs (inside the container).
 	const attach = async (files: TurnFile[]) => {
@@ -623,6 +624,7 @@ export async function runCodexTurn(options: TurnOptions): Promise<TurnResult> {
 				: threadParams,
 		)
 		threadId = opened.thread.id
+		options.onThread?.(threadId)
 		const modelId = opened.model || config.model || undefined
 		const known = modelId
 			? models

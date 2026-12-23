@@ -66,6 +66,7 @@ export async function runAcpTurn(
 	agent: AcpProcess,
 	options: {
 		sessionId?: string
+		onThread?: (id: string) => void
 		prompt: acp.ContentBlock[]
 		signal?: AbortSignal
 		onItem: (item: AgentItem, done: boolean) => void
@@ -269,6 +270,7 @@ export async function runAcpTurn(
 			configOptions = created.configOptions
 		}
 		const id = sessionId!
+		options.onThread?.(id)
 		options.signal?.throwIfAborted()
 
 		// The model first: the reasoning option depends on it (OpenCode lists its variants).

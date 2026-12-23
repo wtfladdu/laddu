@@ -595,6 +595,7 @@ export async function runAgyTurn(options: TurnOptions): Promise<TurnResult> {
 		container,
 		turnId,
 	)
+	options.onOutbox?.(outbox)
 	options.signal?.throwIfAborted()
 
 	// Images go in as data; every file is also saved in the workspace.
@@ -672,6 +673,7 @@ export async function runAgyTurn(options: TurnOptions): Promise<TurnResult> {
 		},
 		{
 			sessionId: options.threadId,
+			onThread: options.onThread,
 			prompt: [
 				text(
 					[

@@ -581,6 +581,7 @@ export async function runClaudeTurn(options: TurnOptions): Promise<TurnResult> {
 		container,
 		turnId,
 	)
+	options.onOutbox?.(outbox)
 	options.signal?.throwIfAborted()
 
 	// Images go in as data; every file is also saved in the workspace.
@@ -745,7 +746,10 @@ export async function runClaudeTurn(options: TurnOptions): Promise<TurnResult> {
 			options.onAttribution?.(attribution)
 		}
 		for await (const event of events(proc.stdout)) {
-			if (event.session_id) sessionId = event.session_id
+			if (event.session_id && event.session_id !== sessionId) {
+				sessionId = event.session_id
+				options.onThread?.(sessionId)
+			}
 			if (event.parent_tool_use_id) continue
 			if (helpers.update(event) && waitingForHelpers) {
 				helpersStep(helpers.running ? "in_progress" : "complete")
