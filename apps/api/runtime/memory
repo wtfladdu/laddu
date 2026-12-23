@@ -30,13 +30,15 @@ STORES = {
 SEP = "\n§\n"
 
 
-def public_audience():
-    return os.environ.get("LADDU_AUDIENCE", "").strip() == "public"
+def restricted_audience():
+    # The settings UI runs outside a turn and needs direct access to the owner's stores.
+    audience = os.environ.get("LADDU_AUDIENCE", "").strip()
+    return audience in ("public", "unknown") or (not audience and bool(os.environ.get("LADDU_TURN")))
 
 
-def refuse_public_write():
-    if public_audience():
-        fail("memory is unavailable in a public audience")
+def refuse_restricted_write():
+    if restricted_audience():
+        fail("memory is unavailable in a public or unverified audience")
 
 _F = r"(?:\w+\s+){0,8}"
 THREATS = [
@@ -125,26 +127,26 @@ def main(args):
         print(__doc__.strip())
         return
     if args[:1] == ["show"]:
-        if public_audience():
-            print("(memory is unavailable in a public audience)")
+        if restricted_audience():
+            print("(memory is unavailable in a public or unverified audience)")
             return
         blocks = [render(store, entries) for store in STORES if (entries := load(store))]
         print("\n\n".join(blocks) if blocks else "(memory is empty)")
         return
     if args[:1] == ["json"]:
-        if public_audience():
+        if restricted_audience():
             print("{}")
             return
         import json
         print(json.dumps({store: load(store) for store in STORES}))
         return
     if args[:1] == ["clear"]:
-        refuse_public_write()
+        refuse_restricted_write()
         for store in STORES:
             save(store, [])
         return
     if args[:1] == ["forget"] and len(args) == 3 and args[1] in STORES and args[2].isdigit():
-        refuse_public_write()
+        refuse_restricted_write()
         entries = load(args[1])
         index = int(args[2]) - 1
         if not 0 <= index < len(entries):
@@ -153,7 +155,7 @@ def main(args):
         save(args[1], entries)
         return
     if args[:1] == ["set"] and len(args) == 4 and args[1] in STORES and args[2].isdigit():
-        refuse_public_write()
+        refuse_restricted_write()
         entries = load(args[1])
         index = int(args[2]) - 1
         if not 0 <= index < len(entries):
@@ -164,7 +166,7 @@ def main(args):
     if len(args) < 3 or args[0] not in ("add", "replace", "remove") or args[1] not in STORES:
         fail(__doc__.split("\n\n")[1].strip())
     action, store, text = args[0], args[1], args[2]
-    refuse_public_write()
+    refuse_restricted_write()
     entries = load(store)
     if action == "add":
         entry = check(text)

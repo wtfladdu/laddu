@@ -131,7 +131,7 @@ export function turnEnv(
 					...(api ? { LADDU_API: api } : {}),
 				}
 			: {}),
-		...(audience ? { LADDU_AUDIENCE: audience } : {}),
+		LADDU_AUDIENCE: audience || "unknown",
 	}
 }
 
@@ -191,8 +191,11 @@ export const memoryNote = (memory: string | null) =>
 
 /** The person's saved memory, rendered; null when empty or unreadable (never fails the turn). */
 export async function loadMemory(
+	audience: string | undefined,
 	show: () => Promise<string>,
 ): Promise<string | null> {
+	if (!audience || audience === "public" || audience === "unknown")
+		return null
 	try {
 		const text = (await show()).trim()
 		return text && text !== "(memory is empty)" ? text : null

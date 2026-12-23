@@ -15,7 +15,7 @@
 # ~/.agents/skills, a Codex skill root; personal skills live in $CODEX_HOME/skills; skills others
 # shared with them (read-only, /opt/laddu/shared) are linked into ~/.agents/skills/shared unless they
 # already have one of that name (`share link-skills`). The process is named codex[turn=$LADDU_TURN] so a cancelled turn can end exactly this run.
-exec docker exec -i -e LADDU_CALLER -e LADDU_KEY_CHOICE -e LADDU_API -e LADDU_TIMEZONE -e LADDU_TURN "$LADDU_CONTAINER" bash -c '
+exec docker exec -i -e LADDU_CALLER -e LADDU_KEY_CHOICE -e LADDU_API -e LADDU_TIMEZONE -e LADDU_AUDIENCE -e LADDU_TURN "$LADDU_CONTAINER" bash -c '
   rm -f "$CODEX_HOME/AGENTS.md" &&
   { cat /opt/laddu/runtime/persona.md
     notes=/opt/laddu/persona-local; [ -d "$notes" ] || notes=/opt/laddu/persona

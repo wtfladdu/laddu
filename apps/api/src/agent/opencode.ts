@@ -317,12 +317,9 @@ export async function runOpenCodeTurn(
 		text: value,
 	})
 
-const memory =
-		options.audience === "public"
-			? null
-			: await loadMemory(() =>
-				runTool(config, user, ["memory", "show"]),
-			)
+	const memory = await loadMemory(options.audience, () =>
+		runTool(config, user, ["memory", "show"]),
+	)
 	const { note, images } = await attach(options.files ?? [])
 	const mcpServers: McpServer[] = config.desktop
 		? [

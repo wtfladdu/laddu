@@ -640,12 +640,9 @@ export async function runCodexTurn(options: TurnOptions): Promise<TurnResult> {
 		options.onAttribution?.(attribution)
 		options.signal?.throwIfAborted()
 
-const memory =
-			options.audience === "public"
-				? null
-				: await loadMemory(() =>
-						runTool(config, options.user, ["memory", "show"]),
-					)
+		const memory = await loadMemory(options.audience, () =>
+			runTool(config, options.user, ["memory", "show"]),
+		)
 		const { note, images } = await attach(options.files ?? [])
 		const recalled = memoryNote(memory)
 		const notes = [note, outboxNote(outbox)].filter(Boolean)

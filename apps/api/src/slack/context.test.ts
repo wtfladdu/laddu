@@ -547,11 +547,49 @@ test("new top-level DM includes only the triggering message and excludes older D
 	expect(turn.transcript).not.toContain("Old task from last week")
 })
 
+test.each([
+	[undefined, "unknown"],
+	[{ id: "C123" }, "unknown"],
+	[{ id: "C123", is_channel: true }, "unknown"],
+	[{ id: "C123", is_private: true }, "private-channel:C123"],
+	[{ id: "C123", is_mpim: true, is_private: true }, "group-dm:C123"],
+] as const)(
+	"channel metadata %j scopes the turn to %s",
+	async (channel, expected) => {
+		const client = baseClient({
+			info: async () => {
+				if (!channel) throw slackError("channel_not_found")
+				return { channel }
+			},
+		})
+		const turn = await buildTurnInput({
+			client: client as unknown as App["client"],
+			trigger: {
+				channel: "C123",
+				ts: "1.001",
+				isDm: false,
+				teamId: "T123",
+				userId: "U0ALICE01",
+			},
+			session: undefined,
+			botUserId: "U0BOT0003",
+			contextMessages: 20,
+		})
+		expect(turn.audience).toBe(expected)
+		expect(client.conversations.info).toHaveBeenCalledTimes(1)
+	},
+)
+
 test("top-level channel mention still includes surrounding channel messages", async () => {
 	const historyCalls: Record<string, unknown>[] = []
 	const client = baseClient({
 		info: async () => ({
-			channel: { id: "C0GEN0001", name: "general" },
+			channel: {
+				id: "C0GEN0001",
+				name: "general",
+				is_channel: true,
+				is_private: false,
+			},
 		}),
 		history: async args => {
 			historyCalls.push(args)

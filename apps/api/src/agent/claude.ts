@@ -608,12 +608,9 @@ export async function runClaudeTurn(options: TurnOptions): Promise<TurnResult> {
 			}),
 		}
 	}
-const memory =
-		options.audience === "public"
-			? null
-			: await loadMemory(() =>
-				runTool(config, user, ["memory", "show"]),
-			)
+	const memory = await loadMemory(options.audience, () =>
+		runTool(config, user, ["memory", "show"]),
+	)
 	const { note, images } = await attach(options.files ?? [])
 
 	const mcp = [`${CONTAINER_HOME}/.laddu/claude-mcp.json`]

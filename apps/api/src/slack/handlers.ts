@@ -41,7 +41,7 @@ import {
 } from "../sessions"
 import {
 	buildTurnInput,
-	destinationAudience,
+	slackDestination,
 	SKIP,
 	steerInput,
 	threadMembers,
@@ -1841,13 +1841,7 @@ export function scheduledRunner(
 		const user = { teamId: job.teamId, userId: runnerOf(job) }
 		const label = `_:alarm_clock: ${job.name}_`
 		const target = await jobTarget(client, job)
-		const audience = await destinationAudience(client, {
-			channel: target.channel,
-			ts: job.threadTs,
-			isDm: target.channel.startsWith("D"),
-			teamId: job.teamId,
-			userId: user.userId,
-		})
+		const { audience } = await slackDestination(client, target.channel)
 		const where =
 			job.post === "dm"
 				? "to them in a direct message"

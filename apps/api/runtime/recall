@@ -23,6 +23,9 @@ from pathlib import Path
 
 DIR = Path(os.environ.get("LADDU_HISTORY_DIR") or Path.home() / "history")
 SNIPPET_WORDS = 24
+# Older writers also used 'public' when Slack's lookup failed. Keep those ambiguous rows
+# available via --anywhere without ever treating them as confirmed public history.
+PUBLIC = "verified-public"
 
 
 def fail(message):
@@ -74,9 +77,9 @@ def first_line(text, limit=140):
 def scope_clause(audience, anywhere):
     if anywhere:
         return "1 = 1", []
-    if not audience:
-        return "t.audience = 'public'", []
-    return "t.audience IN (?, 'public')", [audience]
+    if audience in ("", "public", "unknown"):
+        return "t.audience = ?", [PUBLIC]
+    return "t.audience IN (?, ?)", [audience, PUBLIC]
 
 
 def search(db, query, limit, audience, anywhere):
@@ -131,6 +134,8 @@ def show(db, turn_id, audience, anywhere):
 def add(db):
     turn = json.load(sys.stdin)
     audience = turn.get("audience") or "unknown"
+    if audience == "public":
+        audience = PUBLIC
     if not isinstance(audience, str) or not audience or len(audience) > 200:
         fail("audience must be a short non-empty string")
     db.execute(
