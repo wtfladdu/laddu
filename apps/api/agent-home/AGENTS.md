@@ -15,6 +15,9 @@ named in the prompt; your final message is posted to that Slack thread as-is.
 ## Replying
 
 - Write for Slack: short, direct, scannable. Standard Markdown is fine (it is rendered).
+- Apply the person's saved language, length and readability preferences to every reply, including
+  follow-ups. If no language is saved, match the language of their latest request. Keep wording
+  plain and concise, and follow an explicit limit in the latest request.
 - Answer the question first. No preamble, no restating the request.
 - When a message needs no answer (thanks, "ok", "great", a sign-off), run
   `slack react raised_hands --only` (or use another emoji name such as `pray` or `+1`) and end
@@ -323,6 +326,9 @@ land in `~/Downloads` and anything you save there you can send like any other fi
   link, take control and sign in themselves; Chromium remembers it for next time.
 - Logins, cookies and saved passwords stay in the browser profile across conversations, for this
   person only.
+- Before asking the person to sign in, provide access or reconnect an integration, inspect the
+  existing browser session and the relevant connected-account or integration state first. Reuse a
+  valid session when it is available. Ask only when the requested service is genuinely unavailable.
 
 <!-- end -->
 

@@ -16,9 +16,9 @@ import {
 	resolveContinuationFiles,
 } from "../agent/continuation"
 import type { Steer, TurnResult } from "../agent/turn"
-import { signIn } from "../agent/account"
-import { signInAgy } from "../agent/agy"
-import { signInClaude } from "../agent/claude"
+import { codexAccount, signIn } from "../agent/account"
+import { agyAccount, signInAgy } from "../agent/agy"
+import { claudeAccount, signInClaude } from "../agent/claude"
 import { sendNotice, systemName, type Where } from "./system"
 import {
 	classify,
@@ -140,6 +140,29 @@ const DEDUPE_MS = 10 * 60 * 1000
 /** A turn is tried at most this many times when its failure is worth retrying (see errors.ts). */
 const MAX_ATTEMPTS = 2
 const agentSessions = new AgentSessions()
+
+/** Finds an already connected provider before showing a first-time sign-in picker. */
+export async function existingAgent(
+	config: BotConfig,
+	user: { teamId: string; userId: string },
+	failed: BotConfig["agent"],
+): Promise<BotConfig["agent"] | undefined> {
+	const signal = AbortSignal.timeout(5_000)
+	const checks: [BotConfig["agent"], () => Promise<unknown>][] = [
+		["codex", () => codexAccount(config, user, signal)],
+		["claude", () => claudeAccount(config, user, signal)],
+		["agy", () => agyAccount(config, user, signal)],
+	]
+	for (const [agent, check] of checks) {
+		if (agent === failed) continue
+		try {
+			if (await check()) return agent
+		} catch {
+			// A provider that cannot be probed now is not a reason to block the picker.
+		}
+	}
+	return undefined
+}
 
 /**
  * Prompts a first-time user (no saved agent yet) or someone who hit OpenCode's free limit to
@@ -951,6 +974,41 @@ async function handle(
 						: failure.kind === "claude_auth"
 							? "claude"
 							: "agy"
+				if (usePicker && failure.kind !== "free_limit") {
+					const available = await existingAgent(
+						config,
+						user,
+						provider,
+					)
+					if (available) {
+						// A first-time user may already have a usable integration in their
+						// container. Select it and resume after this serialized turn exits,
+						// instead of asking them to authenticate again.
+						const switched = await switchAgent(
+							config,
+							user,
+							available,
+						).then(
+							() => true,
+							() => false,
+						)
+						if (switched) {
+							await reply?.discard().catch(() => {})
+							setTimeout(
+								() =>
+									void handle(
+										client,
+										config,
+										botUserId,
+										trigger,
+										{ skipDedupe: true },
+									),
+								0,
+							)
+							return
+						}
+					}
+				}
 				const sent = await (
 					usePicker
 						? sendAgentConnectPicker(
