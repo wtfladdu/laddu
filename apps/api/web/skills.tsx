@@ -36,7 +36,7 @@ import {
 	Tag,
 	toneOf,
 } from "./parts"
-import { type Logo, LogoButton, OwnLogo, usePicture } from "./logo"
+import { type Logo, LogoButton, LogoSite, OwnLogo, usePicture } from "./logo"
 import { Share } from "./share"
 import { NothingIn, type Tab, Tabs } from "./tabs"
 import { Button } from "./ui/button"
@@ -284,6 +284,8 @@ function Editor({
 	)
 	const task = useTask()
 	const picture = usePicture(skill?.logo)
+	const [site, setSite] = useState(skill?.logo?.site ?? "")
+	const [savedSite, setSavedSite] = useState(skill?.logo?.site ?? "")
 	const locked = !!skill?.linked
 	const saved: Draft | null = !name
 		? BLANK
@@ -299,7 +301,8 @@ function Editor({
 		(draft.title !== saved.title ||
 			draft.description !== saved.description ||
 			draft.steps !== saved.steps)
-	const dirty = written || picture.changed
+	const siteChanged = site.trim() !== savedSite
+	const dirty = written || picture.changed || siteChanged
 	const ready = !!(
 		now?.title.trim() &&
 		now.description.trim() &&
@@ -335,13 +338,17 @@ function Editor({
 						steps: now!.steps,
 						...(name ? { was: name, before: data!.text } : {}),
 					})
-			if (picture.changed) {
+			if (picture.changed || siteChanged) {
+				const logo = await picture.read()
 				await ask("/api/logos/save", {
 					kind: "skill",
 					id: answer.name,
-					...(await picture.read()),
+					...logo,
+					site: site.trim(),
 				})
 				picture.saved()
+				setSite(site.trim())
+				setSavedSite(site.trim())
 			}
 			drafts.delete(id)
 			forget(path)
@@ -434,7 +441,12 @@ function Editor({
 										</OwnLogo>
 									)
 								) : (
-									<LogoButton picture={picture} large>
+									<LogoButton
+										picture={picture}
+										name={now.title}
+										site={site}
+										large
+									>
 										{now.title.trim() ? (
 											<span className="font-semibold">
 												{now.title
@@ -461,6 +473,13 @@ function Editor({
 								/>
 							</div>
 							<Problem>{picture.problem}</Problem>
+							{!locked && (
+								<LogoSite
+									picture={picture}
+									site={site}
+									onChange={setSite}
+								/>
+							)}
 							<textarea
 								aria-label="When it’s used"
 								maxLength={1000}

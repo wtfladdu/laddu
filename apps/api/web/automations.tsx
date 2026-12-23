@@ -37,7 +37,7 @@ import {
 	Tag,
 	type Tone,
 } from "./parts"
-import { type Logo, LogoButton, OwnLogo, usePicture } from "./logo"
+import { type Logo, LogoButton, LogoSite, OwnLogo, usePicture } from "./logo"
 import { Choose } from "./picker"
 import { MarkdownEditor } from "./markdown-editor"
 import { NothingIn, type Tab, Tabs } from "./tabs"
@@ -121,6 +121,8 @@ function Editor({
 }) {
 	const task = useTask()
 	const picture = usePicture(item.logo)
+	const [site, setSite] = useState(item.logo?.site ?? "")
+	const [savedSite, setSavedSite] = useState(item.logo?.site ?? "")
 	const saved: Draft = { name: item.name, text: item.text ?? "" }
 	const [draft, setDraft] = useState(() => drafts.get(item.id) ?? null)
 	/** The version they started changing: saving is refused if there's a newer one. */
@@ -128,7 +130,8 @@ function Editor({
 	const now = draft ?? saved
 	const written =
 		!!draft && (draft.name !== saved.name || draft.text !== saved.text)
-	const dirty = written || picture.changed
+	const siteChanged = site.trim() !== savedSite
+	const dirty = written || picture.changed || siteChanged
 	const ready = !!now.name.trim() && (item.text === null || !!now.text.trim())
 	const change = (part: Partial<Draft>) => {
 		if (!draft) setFrom(item.revision)
@@ -158,13 +161,17 @@ function Editor({
 					...(now.name !== saved.name ? { name: now.name } : {}),
 					...(now.text !== saved.text ? { text: now.text } : {}),
 				})
-			if (picture.changed) {
+			if (picture.changed || siteChanged) {
+				const logo = await picture.read()
 				await ask("/api/logos/save", {
 					kind: "automation",
 					id: item.id,
-					...(await picture.read()),
+					...logo,
+					site: site.trim(),
 				})
 				picture.saved()
+				setSite(site.trim())
+				setSavedSite(site.trim())
 			}
 			drafts.delete(item.id)
 			await onDone()
@@ -248,7 +255,12 @@ function Editor({
 				<div className="grid gap-2">
 					<div className="flex items-center gap-3.5">
 						{item.canEdit ? (
-							<LogoButton picture={picture} large>
+							<LogoButton
+								picture={picture}
+								name={now.name}
+								site={site}
+								large
+							>
 								<Icon />
 							</LogoButton>
 						) : (
@@ -271,6 +283,13 @@ function Editor({
 						/>
 					</div>
 					<Problem>{picture.problem}</Problem>
+					{item.canEdit && (
+						<LogoSite
+							picture={picture}
+							site={site}
+							onChange={setSite}
+						/>
+					)}
 					<p className="text-muted-foreground">
 						{item.when}
 						{item.shared &&
