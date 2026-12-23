@@ -64,6 +64,7 @@ import {
 	postMarkdownMessage,
 	type Reply,
 } from "./reply"
+import { readReaction } from "./reaction"
 import { AgentSessions } from "./agent-sessions"
 import {
 	beginEngineRetryRequest,
@@ -817,15 +818,17 @@ async function handle(
 				return
 			}
 			closeDeferredQuestions()
-			// A standalone [REACT:emoji] replaces the text reply. Files still upload below.
+			// A standalone [REACT:emoji] replaces the text reply; next to a real answer it's dropped.
+			// Files still upload below.
 			// Asking them for a key: the private request is its message, and it carries on once they've
 			// added it.
+			const answer = readReaction(result.text)
 			const reaction = askedForKey(
 				{ ...user, channel: trigger.channel, threadTs },
 				turnStarted,
 			)
 				? "speech_balloon"
-				: result.text.trim().match(/^\[REACT:([a-z0-9_+'-]+)\]$/i)?.[1]
+				: answer.reaction
 			if (reaction) {
 				await reply.discard()
 				if (
@@ -833,7 +836,7 @@ async function handle(
 						client,
 						trigger.channel,
 						trigger.ts,
-						reaction.toLowerCase(),
+						reaction,
 					))
 				)
 					await react(client, trigger.channel, trigger.ts, "+1")
@@ -843,7 +846,7 @@ async function handle(
 							result.attribution ?? currentAttribution,
 						)
 					: undefined
-				await reply.finish(result.text, footer)
+				await reply.finish(answer.text, footer)
 			}
 			void afterTurn(
 				config,
@@ -854,7 +857,7 @@ async function handle(
 					messages: [turn.transcript, ...steered.lines].join("\n"),
 					reply: reaction
 						? `(reacted :${reaction}:)`
-						: result.text ||
+						: answer.text ||
 							`(sent files: ${result.files.map(file => file.name).join(", ")})`,
 				},
 			).catch(error =>
@@ -1803,7 +1806,7 @@ export function scheduledRunner(
 			await postTo(
 				client,
 				target,
-				`${label}\n\n${result.text}`,
+				`${label}\n\n${readReaction(result.text).text || result.text}`,
 				user,
 				footer,
 			)

@@ -9,7 +9,8 @@
  *
  * A turn speaks Claude Code's stream-json over stdin and stdout: the prompt goes in as a user
  * message, more messages mid-turn steer it (Claude Code queues them for its next step), and an
- * interrupt stops it.
+ * interrupt stops it. Helpers it starts run in the background, so its first result isn't always its
+ * answer: the turn lasts until they're done and it has answered with what they found (Helpers).
  */
 import type { App } from "@slack/bolt"
 import type { ThreadItem } from "@openai/codex-sdk"
@@ -457,9 +458,15 @@ type ClaudeEvent = {
 	errors?: string[]
 	queued_turn_count?: number
 	user_message_uuids?: string[]
+	/** What a result answers, when that isn't one of laddu's messages (a helper that finished). */
+	origin?: { kind?: string; runId?: string }
+	/** On `system` / `background_tasks_changed`: everything running in the background now. */
+	tasks?: BackgroundTask[]
 	// control_response
 	response?: { response?: Record<string, unknown> }
 }
+
+type BackgroundTask = { task_id: string; run_id?: string; task_type?: string }
 
 type ContentBlock = {
 	type: string
@@ -507,6 +514,42 @@ export function claudeRetryNotice(event: {
 			: "",
 	].filter(Boolean)
 	return parts.length ? { title, details: parts.join(" · ") } : { title }
+}
+
+/** Background work a turn waits for. Not shells (`local_bash`): a dev server never finishes. */
+const HELPER_TASKS = new Set(["local_agent", "local_workflow"])
+
+/**
+ * The helpers (sub-agents) Claude Code runs in the background. It ends its turn while they work,
+ * and starts another by itself as each one finishes, but only as long as it's still running.
+ */
+class Helpers {
+	running = 0
+	/** Runs no result has answered yet, finished ones included. */
+	private unanswered = new Set<string>()
+
+	/** Takes in an event; true if how many are running changed. */
+	update(event: ClaudeEvent): boolean {
+		if (event.type === "result" && event.origin?.runId)
+			this.unanswered.delete(event.origin.runId)
+		if (event.subtype !== "background_tasks_changed") return false
+		const helpers = (event.tasks ?? []).filter(task =>
+			HELPER_TASKS.has(task.task_type ?? ""),
+		)
+		for (const task of helpers)
+			this.unanswered.add(task.run_id ?? task.task_id)
+		const before = this.running
+		this.running = helpers.length
+		return this.running !== before
+	}
+
+	/**
+	 * All done, but maybe not all answered: one that finished during the turn's last step gets a
+	 * turn of its own, one that finished earlier was already read. Claude Code doesn't say which.
+	 */
+	get maybeUnanswered() {
+		return !this.running && this.unanswered.size > 0
+	}
 }
 
 const IMAGE_TYPES: Record<string, string> = {
@@ -654,6 +697,18 @@ export async function runClaudeTurn(options: TurnOptions): Promise<TurnResult> {
 		})
 
 		const tools = new Tools(track)
+		const helpers = new Helpers()
+		const helpersStep = (status: "in_progress" | "complete") =>
+			options.onStep?.({
+				id: `claude-helpers-${turnId}`,
+				title:
+					status === "complete"
+						? "Waited for helpers to finish"
+						: `Waiting for ${helpers.running} helper${helpers.running === 1 ? "" : "s"} to finish`,
+				status,
+				notice: true,
+			})
+		let waitingForHelpers = false
 		let sessionId = options.threadId ?? ""
 		let failure: string | undefined
 		let result: ClaudeEvent | undefined
@@ -684,6 +739,10 @@ export async function runClaudeTurn(options: TurnOptions): Promise<TurnResult> {
 		for await (const event of events(proc.stdout)) {
 			if (event.session_id) sessionId = event.session_id
 			if (event.parent_tool_use_id) continue
+			if (helpers.update(event) && waitingForHelpers) {
+				helpersStep(helpers.running ? "in_progress" : "complete")
+				waitingForHelpers = helpers.running > 0
+			}
 			if (event.type === "system") {
 				if (event.model) updateModel(event.model)
 				if (event.subtype === "api_retry") {
@@ -724,7 +783,21 @@ export async function runClaudeTurn(options: TurnOptions): Promise<TurnResult> {
 				result = event
 				// More of laddu's messages still to answer (steering that came in late).
 				if (event.queued_turn_count || waiting.size) continue
-				break
+				if (event.is_error || options.signal?.aborted) break
+				if (helpers.running) {
+					waitingForHelpers = true
+					helpersStep("in_progress")
+					continue
+				}
+				if (helpers.maybeUnanswered && !finished) {
+					// With its input closed, Claude Code answers what's left and exits, which ends
+					// this loop. Nothing more can be added to the turn from here.
+					finished = true
+					options.onSteerable?.(null)
+					proc.stdin.end()
+					continue
+				}
+				if (!finished) break
 			}
 		}
 		finished = true
