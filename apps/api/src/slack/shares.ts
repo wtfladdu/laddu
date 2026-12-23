@@ -809,7 +809,7 @@ export async function prepareShare(
 	console.log(
 		`[shares] ${personKey(asker)}: asked to share ${kind} ${name} with ${pending.qualifier}`,
 	)
-	return `Not shared yet: they have a private card with exactly what will be shared and with whom (Approve / Something else… / Deny). Don't retry it or share it another way. End your turn now, replying with just [REACT:hourglass_flowing_sand]: the card is your message. Their decision comes back to you as their next message.`
+	return `Not shared yet: they have a private card with exactly what will be shared and with whom (Approve / Something else… / Deny). Don't retry it or share it another way. Run slack react hourglass_flowing_sand --only. End your turn now: the card is your message. Their decision comes back to you as their next message.`
 }
 
 /**
@@ -1504,7 +1504,7 @@ async function askKey(client: WebClient, caller: Caller, name: string) {
 	await saveShares()
 	return reply(
 		200,
-		"A private key chooser is open. End this turn now with [REACT:hourglass_flowing_sand]. Selecting a key resumes their request. Resetting the default only changes future requests.",
+		"A private key chooser is open. Run slack react hourglass_flowing_sand --only. End your turn now. Selecting a key resumes their request. Resetting the default only changes future requests.",
 	)
 }
 function registerKeyPicker(

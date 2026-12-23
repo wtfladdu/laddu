@@ -226,7 +226,7 @@ export async function requestOk(
 		risky,
 		typeof action === "function" ? { run: action } : { payload: action },
 	)
-	return `Not done yet: this needs their OK, so Allow / Don't allow buttons are in the thread now. Don't retry it or do it another way. End your turn now, replying with just [REACT:hourglass_flowing_sand]: the request in the thread is your message, so don't say it's waiting or repeat it. Their decision (and the result, if they allow it) comes back to you as their next message.`
+	return `Not done yet: this needs their OK, so Allow / Don't allow buttons are in the thread now. Don't retry it or do it another way. Run slack react hourglass_flowing_sand --only. End your turn now: the request in the thread is your message, so don't say it's waiting or repeat it. Their decision (and the result, if they allow it) comes back to you as their next message.`
 }
 
 // Git needs the original connection for its binary response. Never persist the pack or

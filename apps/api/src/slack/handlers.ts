@@ -686,7 +686,7 @@ async function handle(
 			// and no run-wide blocker, resume the same thread before posting a partial reply.
 			for (let continuations = 0; ; continuations++) {
 				// Yield immediately if the person already queued a follow-up message in this thread.
-				if (hasQueued(key)) break
+				if (hasQueued(key) || result.reaction?.only) break
 				const nudge = earlyStopContinuation({
 					text: result.text,
 					steps: subturnSteps,
@@ -818,19 +818,21 @@ async function handle(
 				return
 			}
 			closeDeferredQuestions()
-			// A standalone [REACT:emoji] replaces the text reply; next to a real answer it's dropped.
+			// Older sessions can still answer with a reaction marker.
 			// Files still upload below.
 			// Asking them for a key: the private request is its message, and it carries on once they've
 			// added it.
 			const answer = readReaction(result.text)
-			const reaction = askedForKey(
+			const keyRequested = askedForKey(
 				{ ...user, channel: trigger.channel, threadTs },
 				turnStarted,
 			)
+			const reaction = keyRequested
 				? "speech_balloon"
-				: answer.reaction
+				: (result.reaction?.name ?? answer.reaction)
+			const only =
+				keyRequested || !!answer.reaction || !!result.reaction?.only
 			if (reaction) {
-				await reply.discard()
 				if (
 					!(await react(
 						client,
@@ -840,7 +842,9 @@ async function handle(
 					))
 				)
 					await react(client, trigger.channel, trigger.ts, "+1")
-			} else {
+			}
+			if (only) await reply.discard()
+			else {
 				const footer = showAttribution
 					? formatAttribution(
 							result.attribution ?? currentAttribution,
@@ -855,7 +859,7 @@ async function handle(
 					place: turn.place,
 					thread: `${trigger.channel}:${threadTs}`,
 					messages: [turn.transcript, ...steered.lines].join("\n"),
-					reply: reaction
+					reply: only
 						? `(reacted :${reaction}:)`
 						: answer.text ||
 							`(sent files: ${result.files.map(file => file.name).join(", ")})`,

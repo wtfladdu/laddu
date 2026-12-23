@@ -134,7 +134,14 @@ test.each([undefined, "file_share", "thread_broadcast"])(
 	},
 )
 
-test.each(["success", "reaction with file", "failure", "stop"] as const)(
+test.each([
+	"success",
+	"reaction with file",
+	"tool with file",
+	"tool with answer",
+	"failure",
+	"stop",
+] as const)(
 	"agent DM lifecycle: %s clears working status and persists only successful work",
 	async outcome => {
 		serialized.mockImplementation(async (_key, task) => task())
@@ -157,7 +164,9 @@ test.each(["success", "reaction with file", "failure", "stop"] as const)(
 			cancel: mock(async () => {}),
 			discard: mock(async () => {}),
 		}
-		const withReaction = outcome === "reaction with file"
+		const withReaction =
+			outcome === "reaction with file" || outcome === "tool with file"
+		const written = outcome === "success" || outcome === "tool with answer"
 		const files = [{ name: "Report.xlsx", data: new Uint8Array([1]) }]
 		const uploaded = spyOn(attachments, "uploadFiles").mockResolvedValue(
 			undefined,
@@ -178,7 +187,18 @@ test.each(["success", "reaction with file", "failure", "stop"] as const)(
 				if (outcome === "failure") throw new Error("Example failure")
 				return {
 					threadId: "codex-thread",
-					text: withReaction ? "[REACT:speech_balloon]" : "Done",
+					text:
+						outcome === "reaction with file"
+							? "[REACT:speech_balloon]"
+							: "Done",
+					...(outcome.startsWith("tool")
+						? {
+								reaction: {
+									name: "speech_balloon",
+									only: withReaction,
+								},
+							}
+						: {}),
 					files: withReaction ? files : [],
 					skipped: [],
 				}
@@ -285,9 +305,13 @@ test.each(["success", "reaction with file", "failure", "stop"] as const)(
 				},
 			)
 			expect(run).toHaveBeenCalledTimes(1)
-			expect(save).toHaveBeenCalledTimes(
-				outcome === "success" || withReaction ? 1 : 0,
-			)
+			expect(save).toHaveBeenCalledTimes(written || withReaction ? 1 : 0)
+			if (outcome === "tool with answer")
+				expect(client.reactions.add).toHaveBeenCalledWith({
+					channel: "D_AGENT",
+					timestamp: ts,
+					name: "speech_balloon",
+				})
 			if (withReaction) {
 				expect(reply.discard).toHaveBeenCalledTimes(1)
 				expect(client.reactions.add).toHaveBeenCalledWith({
@@ -304,9 +328,7 @@ test.each(["success", "reaction with file", "failure", "stop"] as const)(
 					expect.anything(),
 				)
 			}
-			expect(reply.finish).toHaveBeenCalledTimes(
-				outcome === "success" ? 1 : 0,
-			)
+			expect(reply.finish).toHaveBeenCalledTimes(written ? 1 : 0)
 			expect(reply.fail).toHaveBeenCalledTimes(
 				outcome === "failure" ? 1 : 0,
 			)

@@ -23,6 +23,7 @@ send you this:".
   slack code show [<checkout>] [--base main] [--pr <url>] [--pr-status open|draft|merged|closed|blocked]
   slack code close --summary "<result>"
   slack ask '<question>' [--choice 'A' --choice 'B' ...] [--danger 'Deny'] [--multiple | --buttons | --radio] [--no-other]
+  slack react <emoji_name> [--only]   react to the triggering message; --only replaces the text reply
   slack post "text" [--file <path>]...                    a message in this thread now, as you
   slack todo "done: First" "now: Second" "Third" [--title "Task name"]   your to-do list here
   slack ask '<JSON question>'                              a form: several fields in a popup
@@ -39,8 +40,8 @@ or single-quote the text so bash doesn't expand `$` amounts. Up to 5 short singl
 automatically render as one-click buttons (first green, destructive labels or `--danger` red); use
 `--radio` for radio buttons, `--multiple` for checkboxes, or >10 choices for a dropdown. "Something
 else..." is offered for a typed answer unless `--no-other`. No choices asks for a typed answer. Use
-it instead of asking in your reply when you need their answer to carry on. It doesn't wait: end your
-turn right after it, replying with just [REACT:speech_balloon] (the question is your message). Their
+it instead of asking in your reply when you need their answer to carry on. It doesn't wait: run slack react speech_balloon --only
+and end your turn (the question is your message). Their
 answer comes to you as a new message.
 
 post sends part of your answer while you keep working: when they ask for results as each one is
@@ -167,7 +168,7 @@ def ask(body):
             sys.exit(f"error: couldn't reach the bot ({error.reason}).")
 
     send(urllib.request.Request(f"{API}/slack/ask", method="POST", data=json.dumps(body).encode(), headers=headers))
-    print("Asked in the thread. End your turn now, replying with just [REACT:speech_balloon]; their answer comes to you as a new message.")
+    print("Asked in the thread. Run slack react speech_balloon --only and end your turn; their answer comes to you as a new message.")
 
 
 def json_input(value):
@@ -296,6 +297,9 @@ def main():
     send.add_argument("text")
     send.add_argument("--thread")
     send.add_argument("--as", dest="identity", choices=["auto", "user", "laddu"], default="auto")
+    reaction = commands.add_parser("react")
+    reaction.add_argument("name")
+    reaction.add_argument("--only", action="store_true")
     posting = commands.add_parser("post")
     posting.add_argument("text")
     posting.add_argument("--file", action="append", default=[])
@@ -386,6 +390,8 @@ def main():
         if args.thread:
             parameters["thread_ts"] = args.thread
         call("/slack/api", {"method": "chat.postMessage", "args": parameters, "as": args.identity})
+    elif args.command == "react":
+        call("/slack/react", {"name": args.name, "only": args.only})
     elif args.command == "post":
         post(args.text, args.file)
     elif args.command == "todo":
