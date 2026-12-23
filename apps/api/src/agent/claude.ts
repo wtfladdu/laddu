@@ -608,10 +608,11 @@ export async function runClaudeTurn(options: TurnOptions): Promise<TurnResult> {
 			}),
 		}
 	}
-	// Loaded once per conversation, like a system prompt; resumed ones already have it.
-	const memory = options.threadId
-		? null
-		: await loadMemory(() => runTool(config, user, ["memory", "show"]))
+	// Reload on every turn so saved preferences and instructions changed in Slack take effect
+	// without requiring a new provider conversation.
+	const memory = await loadMemory(() =>
+		runTool(config, user, ["memory", "show"]),
+	)
 	const { note, images } = await attach(options.files ?? [])
 
 	const mcp = [`${CONTAINER_HOME}/.laddu/claude-mcp.json`]

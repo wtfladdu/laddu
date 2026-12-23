@@ -640,12 +640,11 @@ export async function runCodexTurn(options: TurnOptions): Promise<TurnResult> {
 		options.onAttribution?.(attribution)
 		options.signal?.throwIfAborted()
 
-		// Loaded once per Codex thread, like a system prompt; resumed threads already have it.
-		const memory = options.threadId
-			? null
-			: await loadMemory(() =>
-					runTool(config, options.user, ["memory", "show"]),
-				)
+		// Reload on every turn. Preferences and saved instructions can change while a Slack
+		// conversation is open, and a resumed provider thread otherwise keeps stale memory forever.
+		const memory = await loadMemory(() =>
+			runTool(config, options.user, ["memory", "show"]),
+		)
 		const { note, images } = await attach(options.files ?? [])
 		const recalled = memoryNote(memory)
 		const notes = [note, outboxNote(outbox)].filter(Boolean)

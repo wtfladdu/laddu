@@ -28,7 +28,12 @@ import {
 	rememberToolSignIn,
 	resumeAfterSignIn,
 } from "./continuations"
-import { registerHandlers, scheduledRunner, triggerKey } from "./handlers"
+import {
+	existingAgent,
+	registerHandlers,
+	scheduledRunner,
+	triggerKey,
+} from "./handlers"
 
 const botUserId = "U_LADDU"
 const userId = "U_PERSON"
@@ -45,6 +50,31 @@ beforeEach(() => {
 afterEach(() => {
 	started.mockRestore()
 	serialized.mockRestore()
+})
+
+test("probes other connected providers before asking a first-time user to sign in", async () => {
+	const codex = spyOn(account, "codexAccount").mockResolvedValue(null)
+	const claudeSpy = spyOn(claude, "claudeAccount").mockResolvedValue({
+		method: "plan",
+		email: "alice@example.com",
+		plan: "pro",
+	})
+	const agySpy = spyOn(agy, "agyAccount").mockResolvedValue(null)
+	try {
+		expect(
+			await existingAgent(
+				{ agent: "codex" } as BotConfig,
+				{ teamId: "T_TEAM", userId: "U_PERSON" },
+				"codex",
+			),
+		).toBe("claude")
+		expect(codex).not.toHaveBeenCalled()
+		expect(claudeSpy).toHaveBeenCalledTimes(1)
+	} finally {
+		codex.mockRestore()
+		claudeSpy.mockRestore()
+		agySpy.mockRestore()
+	}
 })
 
 type Message = {

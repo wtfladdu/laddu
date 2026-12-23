@@ -1,5 +1,5 @@
 import { afterAll, beforeEach, expect, mock, test } from "bun:test"
-import { ruleRevision, SlackAutomations } from "./automations"
+import { expandTemplate, ruleRevision, SlackAutomations } from "./automations"
 import type { SlackClient } from "./api"
 import { ShareChanged } from "./channel-share-card"
 
@@ -46,6 +46,57 @@ const welcome = {
 	text: "Welcome <@{user}>!",
 }
 const join = { type: "member_joined_channel", user: "U_NEW", channel: "C123" }
+
+test("saved templates expand event data consistently", () => {
+	expect(
+		expandTemplate(
+			"Notify {user} in {channel}: {text} ({reaction}) {file}",
+			{
+				type: "message",
+				id: "event-1",
+				teamId: owner.teamId,
+				user: "U_NEW",
+				channel: "C123",
+				text: "New prospect",
+				reaction: "eyes",
+				file: "F123",
+			},
+			"C_FALLBACK",
+		),
+	).toBe("Notify U_NEW in C123: New prospect (eyes) F123")
+})
+
+test("task deliveries use the current saved template and isolate event data", async () => {
+	const saved = (await rules.manage(owner, {
+		operation: "add",
+		event: "message",
+		channel: "C123",
+		action: "task",
+		text: "Use the current cap of 10 leads for {text}.",
+	})) as { id: string }
+	await rules.receive(owner.teamId, "task-event", {
+		type: "message",
+		channel: "C123",
+		user: "U_NEW",
+		ts: "123.456",
+		text: "Acme",
+	})
+	await rules.manage(owner, {
+		operation: "update",
+		id: saved.id,
+		text: "Use the current cap of 20 leads for {text}.",
+	})
+	await rules.tick()
+	expect(task).toHaveBeenCalledTimes(1)
+	const prompt = String(
+		(task.mock.calls[0]?.[0] as { task?: string } | undefined)?.task,
+	)
+	expect(prompt).toContain("<saved-automation-instruction>")
+	expect(prompt).toContain("Use the current cap of 20 leads for Acme.")
+	expect(prompt).toContain(
+		"Do not carry constraints, spending caps, providers or intent from memory",
+	)
+})
 
 test("welcome rules survive restart and duplicate event deliveries post once", async () => {
 	await rules.manage(owner, welcome)

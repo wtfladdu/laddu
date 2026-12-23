@@ -598,6 +598,13 @@ test("top-level channel mention still includes surrounding channel messages", as
 	expect(turn.text).toContain(
 		"Alice Chen: @you summarize what was just decided",
 	)
+	expect(turn.text).toContain("Workspace: T0TEST001")
+	expect(turn.text).toContain("Channel: C0GEN0001 (#general)")
+	expect(turn.text).toContain("Thread: 1796800100.000200")
+	expect(turn.text).toContain("<current-slack-request>")
+	expect(turn.text).toContain(
+		"saved memory and saved templates are context only",
+	)
 })
 
 test("reply inside a DM thread still includes that thread's messages", async () => {
