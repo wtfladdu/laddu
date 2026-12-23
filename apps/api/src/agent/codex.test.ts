@@ -7,6 +7,7 @@ import {
 	isCodexAuthError,
 	isCodexUsageLimit,
 	parseCodexRetryLog,
+	type CodexErrorPayload,
 } from "./codex"
 import type { Step } from "./steps"
 
@@ -343,4 +344,121 @@ test("AppServer.listenStderr streams stderr lines without duplicating unterminat
 	expect(await pending).toBe(
 		"Codex app-server exited (1): first line\nsecond line\nlast line",
 	)
+})
+
+/** Small app-server fixture for protocol-level Codex lifecycle coverage. */
+const CODEX_LIFECYCLE_FIXTURE = `
+let buf = "";
+const mode = Bun.env.FIXTURE_MODE || "answer";
+const write = value => Bun.write(Bun.stdout, JSON.stringify(value) + "\\n");
+const notify = (method, params) => write({ jsonrpc: "2.0", method, params });
+for await (const chunk of Bun.stdin.stream().pipeThrough(new TextDecoderStream())) {
+  buf += chunk;
+  const lines = buf.split("\\n");
+  buf = lines.pop() ?? "";
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    const msg = JSON.parse(line);
+    const reply = result => write({ jsonrpc: "2.0", id: msg.id, result });
+    if (msg.method === "initialize") reply({});
+    else if (msg.method === "thread/start" || msg.method === "thread/resume") reply({ thread: { id: "fixture-thread" }, model: "fixture-model", reasoningEffort: "medium" });
+    else if (msg.method === "turn/start") {
+      reply({ turn: { id: "fixture-turn" } });
+      if (mode === "auth") {
+        notify("error", { threadId: "fixture-thread", willRetry: false, error: { message: "refresh token was revoked", codexErrorInfo: "unauthorized" } });
+        notify("turn/completed", { threadId: "fixture-thread", turn: { id: "fixture-turn", status: "failed", error: { message: "refresh token was revoked", codexErrorInfo: "unauthorized" } } });
+      } else if (mode === "usage") {
+        notify("error", { threadId: "fixture-thread", willRetry: false, error: { message: "usage limit exceeded", codexErrorInfo: "usageLimitExceeded" } });
+        notify("turn/completed", { threadId: "fixture-thread", turn: { id: "fixture-turn", status: "failed", error: { message: "usage limit exceeded", codexErrorInfo: "usageLimitExceeded" } } });
+      } else if (mode === "empty") {
+        notify("turn/completed", { threadId: "fixture-thread", turn: { id: "fixture-turn", status: "completed", error: null } });
+      } else {
+        notify("item/completed", { threadId: "fixture-thread", item: { id: "answer", type: "agentMessage", text: "fixture answer" } });
+        notify("turn/completed", { threadId: "fixture-thread", turn: { id: "fixture-turn", status: "completed", error: null } });
+      }
+    } else if (msg.method === "turn/interrupt") {
+      reply({});
+      notify("turn/completed", { threadId: "fixture-thread", turn: { id: "fixture-turn", status: "interrupted", error: null } });
+    }
+  }
+}
+`
+
+test.each(["answer", "empty", "auth", "usage"] as const)(
+	"Codex app-server fixture handles %s turn lifecycle",
+	async mode => {
+		const server = new AppServer(
+			[Bun.argv[0]!, "-e", CODEX_LIFECYCLE_FIXTURE],
+			{ FIXTURE_MODE: mode },
+		)
+		const events: { method: string; params: Record<string, unknown> }[] = []
+		const unlisten = server.listen(event => events.push(event))
+		try {
+			await server.request("initialize", {})
+			const started = await server.request<{ thread: { id: string } }>(
+				"thread/start",
+				{},
+			)
+			const turn = await server.request<{ turn: { id: string } }>(
+				"turn/start",
+				{ threadId: started.thread.id, input: [] },
+			)
+			expect(turn.turn.id).toBe("fixture-turn")
+			await Bun.sleep(10)
+			const completed = events.find(
+				event => event.method === "turn/completed",
+			)
+			expect(completed).toBeDefined()
+			if (mode === "answer")
+				expect(
+					events.some(event => event.method === "item/completed"),
+				).toBe(true)
+			if (mode === "empty")
+				expect(
+					events.some(event => event.method === "item/completed"),
+				).toBe(false)
+			if (mode === "auth")
+				expect(
+					isCodexAuthError(
+						(
+							completed?.params.turn as {
+								error?: CodexErrorPayload
+							}
+						).error,
+					),
+				).toBe(true)
+			if (mode === "usage")
+				expect(
+					isCodexUsageLimit(
+						(
+							completed?.params.turn as {
+								error?: CodexErrorPayload
+							}
+						).error,
+					),
+				).toBe(true)
+		} finally {
+			unlisten()
+			server.close()
+			await server.exited
+		}
+	},
+)
+
+test("Codex app-server fixture can interrupt and resume a thread", async () => {
+	const server = new AppServer(
+		[Bun.argv[0]!, "-e", CODEX_LIFECYCLE_FIXTURE],
+		{ FIXTURE_MODE: "empty" },
+	)
+	try {
+		await server.request("initialize", {})
+		await server.request("thread/resume", { threadId: "fixture-thread" })
+		await server.request("turn/interrupt", {
+			threadId: "fixture-thread",
+			turnId: "fixture-turn",
+		})
+	} finally {
+		server.close()
+		await server.exited
+	}
 })

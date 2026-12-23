@@ -7,12 +7,38 @@ import {
 	CodexLimitError,
 	formatRetryDelay,
 	markUsagePauseNotified,
+	NotSignedInError,
+	OpenCodeLimitError,
 	parseUsagePauseMs,
 	pauseForUsageLimit,
 	retryStepTitle,
 	shouldNotifyUsagePause,
 	usagePause,
 } from "./errors"
+
+test.each([
+	["codex", "ChatGPT"],
+	["claude", "Claude"],
+	["agy", "Antigravity"],
+	["opencode", "OpenCode"],
+] as const)("offline auth fixture for %s names the provider", (agent, name) => {
+	const failure = classify(new NotSignedInError(agent))
+	expect(failure.kind).toMatch(/auth/)
+	expect(failure.retry).toBe(false)
+	expect(failure.message).toContain(name)
+})
+
+test.each([
+	["codex", new CodexLimitError("usage limit")],
+	["claude", new ClaudeLimitError("resets in 10 minutes")],
+	["agy", new AgyLimitError("quota reached")],
+	["opencode", new OpenCodeLimitError("usage limit reached")],
+] as const)("offline usage fixture for %s is non-retryable", (agent, error) => {
+	const failure = classify(error)
+	expect(failure.kind).toBe("usage_limit")
+	expect(failure.retry).toBe(false)
+	expect(failure.message).not.toContain("Something went wrong")
+})
 
 test("classifies 429 and rate limits explicitly instead of as generic connection drops", () => {
 	for (const message of [

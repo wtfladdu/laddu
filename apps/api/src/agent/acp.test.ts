@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import type { AcpContentBlock } from "./acp"
 import {
 	AuthRequiredError,
 	LostSessionError,
@@ -315,4 +316,105 @@ for await (const chunk of Bun.stdin.stream().pipeThrough(new TextDecoderStream()
 	)
 	expect(deltas).toEqual(["Hello ", "world!"])
 	expect(result.text).toBe("Hello world!")
+})
+/** A deterministic ACP agent used for the cross-provider lifecycle fixtures below. */
+const LIFECYCLE_ACP = `
+let buf = "";
+let promptCount = 0;
+let pendingPrompt = null;
+let cancelled = false;
+const mode = Bun.env.FIXTURE_MODE || "answer";
+const write = value => Bun.write(Bun.stdout, JSON.stringify(value) + "\\n");
+for await (const chunk of Bun.stdin.stream().pipeThrough(new TextDecoderStream())) {
+  buf += chunk;
+  const lines = buf.split("\\n");
+  buf = lines.pop() ?? "";
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    const msg = JSON.parse(line);
+    const reply = result => write({ jsonrpc: "2.0", id: msg.id, result });
+    if (msg.method === "initialize") reply({ protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {} } } });
+    else if (msg.method === "session/new") reply({ sessionId: "fixture-session", configOptions: [] });
+    else if (msg.method === "session/cancel") {
+      cancelled = true;
+      if (pendingPrompt) { write({ jsonrpc: "2.0", id: pendingPrompt, result: { stopReason: "cancelled" } }); pendingPrompt = null; }
+    } else if (msg.method === "session/prompt") {
+      promptCount++;
+      if (mode === "empty") reply({ stopReason: "end_turn" });
+      else if (mode === "steer" && promptCount === 1) {
+        pendingPrompt = msg.id;
+        write({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "fixture-session", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "first answer" } } } });
+      } else {
+        write({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "fixture-session", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: cancelled ? "steered answer" : "fixture answer" } } } });
+        reply({ stopReason: "end_turn" });
+      }
+    }
+  }
+}
+`
+
+const lifecycleAcp = (mode: string) => ({
+	command: [Bun.argv[0]!, "-e", LIFECYCLE_ACP],
+	env: { FIXTURE_MODE: mode },
+	cwd: "/tmp",
+	mcpServers: [],
+	stop: async () => {},
+})
+
+test.each(["agy", "opencode"] as const)(
+	"%s ACP fixture returns a stable answer and handles an empty reply",
+	async provider => {
+		for (const [mode, expected] of [
+			["answer", "fixture answer"],
+			["empty", ""],
+		] as const) {
+			const result = await runAcpTurn(lifecycleAcp(mode), {
+				prompt: [{ type: "text", text: `${provider} fixture` }],
+				onItem: () => {},
+			})
+			expect(result).toMatchObject({
+				sessionId: "fixture-session",
+				text: expected,
+			})
+		}
+	},
+)
+
+test("ACP fixture cancels the current prompt before accepting a follow-up", async () => {
+	let steerable: ((prompt: AcpContentBlock[]) => boolean) | null = null
+	const pending = runAcpTurn(lifecycleAcp("steer"), {
+		prompt: [{ type: "text", text: "start" }],
+		onItem: () => {},
+		onSteerable: steer => {
+			steerable = steer
+		},
+	})
+	await Bun.sleep(30)
+	// The fixture leaves the first prompt open until the harness asks it to steer.
+	expect(steerable).not.toBeNull()
+	// This callback is installed synchronously before session/prompt is sent, so the real
+	// cancellation path is exercised without a provider account.
+	expect(steerable!([{ type: "text", text: "follow up" }])).toBe(true)
+	const result = await pending
+	expect(result.text).toBe("steered answer")
+})
+
+test("ACP fixture aborts a running prompt and does not turn Stop into an answer", async () => {
+	const controller = new AbortController()
+	let stopped = false
+	const agent = {
+		...lifecycleAcp("steer"),
+		stop: async () => {
+			stopped = true
+		},
+	}
+	const pending = runAcpTurn(agent, {
+		prompt: [{ type: "text", text: "start" }],
+		signal: controller.signal,
+		onItem: () => {},
+	})
+	await Bun.sleep(30)
+	controller.abort(new Error("stopped"))
+	await expect(pending).rejects.toThrow("stopped")
+	expect(stopped).toBe(true)
 })

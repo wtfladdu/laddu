@@ -8,7 +8,8 @@
 		"start": "bun run src/index.ts",
 		"dev": "bun --watch run src/index.ts",
 		"typecheck": "tsc --noEmit && tsc --noEmit -p web",
-		"test": "bun test"
+		"test": "bun test",
+		"test:evals": "bun test src/agent/evals.test.ts src/agent/acp.test.ts src/agent/claude-helpers.test.ts src/agent/codex.test.ts src/agent/errors.test.ts src/slack/provider-matrix.test.ts"
 	},
 	"dependencies": {
 		"@agentclientprotocol/sdk": "2.0.0",
