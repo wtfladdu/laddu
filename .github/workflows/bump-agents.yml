@@ -1,0 +1,76 @@
+# Checks every 6 hours for newer releases of the agent CLIs (Codex, Claude Code, OpenCode,
+# Antigravity) and opens a PR so people always have the latest model catalogs.
+name: Bump agent CLIs
+
+on:
+  schedule:
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: bump-agent-clis
+  cancel-in-progress: true
+
+jobs:
+  bump:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - name: Check for newer agent CLIs
+        id: check
+        run: |
+          summary="$(bun apps/api/scripts/bump-agents.ts)"
+          if [ -z "$summary" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          {
+            echo "summary<<EOF"
+            echo "$summary"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+      - name: Open or update PR
+        if: steps.check.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SUMMARY: ${{ steps.check.outputs.summary }}
+        run: |
+          branch="chore/bump-agent-clis"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$branch"
+          git add apps/api/docker/Dockerfile apps/api/package.json bun.lock
+          git commit -m "chore(api): bump agent CLIs for latest model catalogs"
+          git push --force-with-lease origin "$branch"
+
+          body="$(cat <<EOF
+          ## Problem
+          Agent CLIs in the runtime image are behind the latest published releases, which can hide newly released models or effort levels.
+
+          ## Change
+          $SUMMARY
+
+          ## Scope
+          Automated version bump only. Merging triggers the Runtime images workflow to publish the updated container image.
+
+          ## Verification
+          - CI and runtime image build checks run on this PR.
+          Not checked: live Slack turn against each newly bumped CLI.
+          EOF
+          )"
+
+          existing="$(gh pr list --head "$branch" --state open --json number --jq '.[0].number')"
+          if [ -n "$existing" ]; then
+            gh pr edit "$existing" --body "$body"
+          else
+            gh pr create --base main --head "$branch" \
+              --title "chore(api): bump agent CLIs for latest model catalogs" \
+              --body "$body"
+          fi
+          gh pr merge "$branch" --auto --squash || true

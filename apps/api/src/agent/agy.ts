@@ -30,6 +30,7 @@ import {
 	stopRun,
 } from "./containers"
 import { AgyLimitError, NotSignedInError } from "./errors"
+import { ModelCache } from "./model-cache"
 import { stepTracker } from "./steps"
 import { runTool } from "./tools"
 import {
@@ -76,9 +77,7 @@ const accounts = new Map<
 	{ account: Promise<AgyAccount | null>; at: number }
 >()
 
-const MODELS_MS = 6 * 3600_000
-const models = new Map<string, { list: Promise<ModelOption[]>; at: number }>()
-const resolvedModels = new Map<string, ModelOption[]>()
+const models = new ModelCache<ModelOption[]>()
 
 // Gemini CLI's google_accounts.json can belong to a different Google account.
 // Only return the display email to the host, never the OAuth token.
@@ -161,13 +160,7 @@ export function agyAccount(
 					stop: () => stopRun(container, turnId),
 				})
 				const parsed = parseAgyModels(session)
-				if (parsed.length) {
-					resolvedModels.set(key(user), parsed)
-					models.set(key(user), {
-						list: Promise.resolve(parsed),
-						at: Date.now(),
-					})
-				}
+				if (parsed.length) models.set(key(user), parsed)
 				return { method: "plan", email: stored.email }
 			} catch (error) {
 				if (!(error instanceof AuthRequiredError)) throw error
@@ -183,11 +176,15 @@ export function agyAccount(
 	return account
 }
 
+/** Forgets their cached model list (e.g. on manual refresh). */
+export function forgetAgyModels(user: TurnUser) {
+	models.forget(key(user))
+}
+
 /** Forgets what's cached about their Antigravity connection (after it changes). */
 export function forgetAgy(user: TurnUser) {
 	accounts.delete(key(user))
-	models.delete(key(user))
-	resolvedModels.delete(key(user))
+	forgetAgyModels(user)
 }
 
 /** A sign-in waiting in their container: its link, and where the code they paste goes. */
@@ -540,52 +537,43 @@ export function parseAgyModels(session: AcpSessionInfo): ModelOption[] {
 }
 
 /**
- * The models Antigravity offers them, with each one's thinking levels, cached for a few hours.
- * Empty if they aren't connected or the list can't be read.
+ * The models Antigravity offers them, with each one's thinking levels, refreshed in the background
+ * when stale. Empty if they aren't connected or the list can't be read.
  */
 export function listAgyModels(
 	config: BotConfig,
 	user: TurnUser,
 ): Promise<ModelOption[]> {
-	const cached = models.get(key(user))
-	if (cached && Date.now() - cached.at < MODELS_MS) return cached.list
-	const entry: { list: Promise<ModelOption[]>; at: number } = {
-		list: Promise.resolve([]),
-		at: Date.now(),
-	}
-	entry.list = (async (): Promise<ModelOption[]> => {
-		const account = await agyAccount(config, user)
-		if (!account) {
-			if (models.get(key(user)) === entry) models.delete(key(user))
-			return []
-		}
-		// agyAccount() already populated the cache when it verified an OAuth session.
-		const warmed = models.get(key(user))
-		if (warmed && warmed !== entry && Date.now() - warmed.at < MODELS_MS)
-			return warmed.list
-		const container = await ensureContainer(
-			config,
-			user.teamId,
-			user.userId,
-		)
-		const turnId = `ask-${crypto.randomUUID().slice(0, 8)}`
-		const session = await probeAcpSession({
-			command: [AGY_DOCKER_WRAPPER, ...ACP_ARGS],
-			env: childEnv({ LADDU_CONTAINER: container, LADDU_TURN: turnId }),
-			cwd: CONTAINER_WORKDIR,
-			authMethod: account.method === "key" ? "gemini-api-key" : undefined,
-			stop: () => stopRun(container, turnId),
+	return models
+		.get(key(user), async () => {
+			const account = await agyAccount(config, user)
+			if (!account) return []
+			// agyAccount() may have already populated the cache when it verified an OAuth session.
+			const warmed = models.peek(key(user))
+			if (warmed?.length) return warmed
+			const container = await ensureContainer(
+				config,
+				user.teamId,
+				user.userId,
+			)
+			const turnId = `ask-${crypto.randomUUID().slice(0, 8)}`
+			const session = await probeAcpSession({
+				command: [AGY_DOCKER_WRAPPER, ...ACP_ARGS],
+				env: childEnv({
+					LADDU_CONTAINER: container,
+					LADDU_TURN: turnId,
+				}),
+				cwd: CONTAINER_WORKDIR,
+				authMethod:
+					account.method === "key" ? "gemini-api-key" : undefined,
+				stop: () => stopRun(container, turnId),
+			})
+			return parseAgyModels(session)
 		})
-		const parsed = parseAgyModels(session)
-		resolvedModels.set(key(user), parsed)
-		return parsed
-	})().catch(error => {
-		console.warn("[agy] couldn't list models:", error)
-		if (models.get(key(user)) === entry) models.delete(key(user))
-		return []
-	})
-	models.set(key(user), entry)
-	return entry.list
+		.catch(error => {
+			console.warn("[agy] couldn't list models:", error)
+			return []
+		})
 }
 
 // ---- turns -----------------------------------------------------------------------------------
@@ -666,7 +654,7 @@ export async function runAgyTurn(options: TurnOptions): Promise<TurnResult> {
 	}): Attribution => {
 		const modelId = resolved.model || config.model || undefined
 		const known = modelId
-			? resolvedModels.get(key(user))?.find(entry => entry.id === modelId)
+			? models.peek(key(user))?.find(entry => entry.id === modelId)
 			: undefined
 		return {
 			agent: "agy",

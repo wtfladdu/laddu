@@ -513,12 +513,24 @@ export async function agentSection(
 	blocks.push(...attributionRow)
 	blocks.push(
 		Object.keys(picked).length
-			? row(
-					"_Your picks apply from your next message._",
-					button("Reset", "home_defaults", "defaults"),
-				)
-			: hint("The bot's defaults. Changes apply from your next message."),
+			? {
+					type: "actions",
+					elements: [
+						button(
+							"Refresh models",
+							"home_models_refresh",
+							"refresh",
+						),
+						button("Reset", "home_defaults", "defaults"),
+					],
+				}
+			: row(
+					"The bot's defaults. Changes apply from your next message.",
+					button("Refresh models", "home_models_refresh", "refresh"),
+				),
 	)
+	if (Object.keys(picked).length)
+		blocks.push(hint("Your picks apply from your next message."))
 	return blocks
 }
 
@@ -1916,6 +1928,11 @@ export function registerHome(app: App, given: Deps) {
 		setPreferences(person, { attribution: value === "on" }),
 	)
 	control("home_defaults", async ({ person }) => resetPreferences(person))
+	control("home_models_refresh", async ({ person }) => {
+		const agent = agentFor(config, await preferences(person))
+		AGENTS[agent].forgetModels(person)
+		notices.set(personKey(person), "Refreshed the model list.")
+	})
 
 	control("home_look", async ({ person, client, body }) => {
 		await client.views.open({
