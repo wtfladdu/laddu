@@ -531,7 +531,7 @@ export async function runCodexTurn(options: TurnOptions): Promise<TurnResult> {
 	const { server, container } = await openCodex(
 		config,
 		options.user,
-		makeTurnEnv(turnId, options.user, slack),
+		makeTurnEnv(turnId, options.user, slack, options.audience),
 		{
 			...(config.fast ? { service_tier: "fast" } : {}),
 			model_reasoning_effort: config.reasoningEffort,
@@ -640,11 +640,12 @@ export async function runCodexTurn(options: TurnOptions): Promise<TurnResult> {
 		options.onAttribution?.(attribution)
 		options.signal?.throwIfAborted()
 
-		// Reload on every turn. Preferences and saved instructions can change while a Slack
-		// conversation is open, and a resumed provider thread otherwise keeps stale memory forever.
-		const memory = await loadMemory(() =>
-			runTool(config, options.user, ["memory", "show"]),
-		)
+const memory =
+			options.audience === "public"
+				? null
+				: await loadMemory(() =>
+						runTool(config, options.user, ["memory", "show"]),
+					)
 		const { note, images } = await attach(options.files ?? [])
 		const recalled = memoryNote(memory)
 		const notes = [note, outboxNote(outbox)].filter(Boolean)

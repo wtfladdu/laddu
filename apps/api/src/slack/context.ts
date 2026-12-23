@@ -104,6 +104,8 @@ export type Trigger = {
 	teamId: string
 	/** Who asked; the turn runs for them, in their container. */
 	userId: string
+	/** The first time this person is handed the shared thread, explain the per-person boundary. */
+	handoff?: boolean
 	/** How they asked. Absent means a mention or DM. */
 	via?: "reaction" | "command" | "shortcut" | "answer"
 	/**
@@ -832,12 +834,30 @@ export type TurnInput = {
 	/** Just the formatted messages, and where they were ("#general"), for the person's history. */
 	transcript: string
 	place: string
+	/** Destination audience used to scope recall and explain the per-person boundary. */
+	audience?: string
 	/** Linked conversations given to Codex this turn ("channel:ts"), to remember in the session. */
 	linked: string[]
 	/** True for a plain message trigger with no unseen messages left (already seen or deleted). */
 	empty?: boolean
 	/** The version of the triggering Slack message, for a later explicit retry. */
 	sourceVersion?: string
+}
+
+/** Stable audience key for a Slack destination. Public messages are visible from every destination. */
+export async function destinationAudience(
+	client: WebClient,
+	trigger: Trigger,
+): Promise<string> {
+	if (trigger.isDm) return `dm:${trigger.channel}`
+	if (typeof client.conversations?.info !== "function") return "public"
+	const info = await client.conversations
+		.info({ channel: trigger.channel })
+		.catch(() => ({ channel: undefined }))
+	const channel = info.channel
+	if (channel?.is_mpim) return `group-dm:${trigger.channel}`
+	if (channel?.is_private) return `private-channel:${trigger.channel}`
+	return "public"
 }
 
 /**
@@ -948,9 +968,10 @@ export async function buildTurnInput(options: {
 				all.findIndex(other => other.id === attachment.id) === index,
 		)
 		.slice(-MAX_ATTACHMENTS)
-	const [where, requester] = await Promise.all([
+	const [where, requester, audience] = await Promise.all([
 		channelName(client, trigger),
 		userName(client, trigger.userId),
+		destinationAudience(client, trigger),
 	])
 	// Slack only notifies on <@ID>; a typed "@Name" is plain text.
 	const directory = await Promise.all(
@@ -998,6 +1019,7 @@ export async function buildTurnInput(options: {
 	].join("\n")
 	const sections = [
 		scope,
+		`Audience boundary: this reply is visible in ${where}. You are working for ${requester}, using only that person's private memory and files. Do not reveal private context belonging to anyone else in this shared thread unless they explicitly ask for it and it is safe to do so.`,
 		...(lines.length ? [`${header}\n\n${lines.join("\n")}`] : []),
 		...linkedSections,
 		...channelSections,
@@ -1012,6 +1034,7 @@ export async function buildTurnInput(options: {
 			.filter(Boolean)
 			.join("\n\n"),
 		place: where,
+		audience,
 		linked: linked
 			.filter(conversation => "messages" in conversation)
 			.map(conversation => linkKey(conversation.link)),

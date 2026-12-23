@@ -21,6 +21,8 @@ export type TurnRecord = {
 	/** The Slack messages this turn answered. */
 	messages: string
 	reply: string
+	/** Stable destination audience for recall's default boundary. */
+	audience?: string
 }
 
 const countsFile = `${paths.dataDir}/review-counts.json`
@@ -66,16 +68,22 @@ export async function afterTurn(
 		!usagePause(user, personal.agent)
 	if (due) counts[owner] = 0
 	await writeJsonPrivate(countsFile, counts).catch(() => {})
-	if (due) void review(personal, user, owner)
+	if (due) void review(personal, user, owner, record.audience)
 }
 
-async function review(config: BotConfig, user: TurnUser, owner: string) {
+async function review(
+	config: BotConfig,
+	user: TurnUser,
+	owner: string,
+	audience?: string,
+) {
 	reviewing.add(owner)
 	try {
 		// A couple of extra turns of overlap, in case the last review ran before a turn finished.
 		const { text } = await runTurn({
 			config: { ...config, reasoningEffort: "low" },
 			user,
+			audience,
 			input: reviewPrompt(config.memoryReviewEvery + 2),
 		})
 		console.log(

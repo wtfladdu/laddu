@@ -12,6 +12,7 @@ import * as sharing from "./shares"
 import * as learning from "../agent/learning"
 import {
 	AgyLimitError,
+	CodexLimitError,
 	classify,
 	clearUsagePause,
 	NotSignedInError,
@@ -497,6 +498,21 @@ test("with others in the thread laddu decides whether it's for it", async () => 
 	expect(started).toHaveBeenCalledWith(
 		`${channel}:${ts}`,
 		expect.objectContaining({ untagged: "group" }),
+	)
+})
+
+test("a new person in a shared thread is marked for the boundary handoff", async () => {
+	const { ts } = await replyInThread(
+		"please continue",
+		[
+			{ user: userId, text: `<@${botUserId}> pull the numbers` },
+			{ user: botUserId, text: "Here they are" },
+		],
+		{ author: "U0COLLEAGUE" },
+	)
+	expect(started).toHaveBeenCalledWith(
+		`${channel}:${ts}`,
+		expect.objectContaining({ handoff: true }),
 	)
 })
 
@@ -1434,6 +1450,113 @@ test("surfaces a visible retry step on transient failures and cancels retry wait
 	}
 })
 
+test("untagged group failures give the requester a private recovery notice", async () => {
+	serialized.mockImplementation(async (_key, task) => task())
+	const extraSpies: { mockRestore(): void }[] = []
+	let finished!: () => void
+	const done = new Promise<void>(resolve => {
+		finished = resolve
+	})
+	const reply = {
+		ts: "10.001",
+		streaming: true,
+		step: mock(() => {}),
+		todos: mock(() => {}),
+		finish: mock(async () => {}),
+		fail: mock(async () => {}),
+		cancel: mock(async () => {}),
+		discard: mock(async () => {}),
+	}
+	extraSpies.push(
+		spyOn(agents, "runTurn").mockRejectedValue(
+			new CodexLimitError("usage limit"),
+		),
+		spyOn(sessions, "getSession").mockResolvedValue(undefined),
+		spyOn(replies, "openReply").mockResolvedValue(reply),
+		spyOn(context, "buildTurnInput").mockResolvedValue({
+			text: "follow up",
+			transcript: "follow up",
+			attachments: [],
+			linked: [],
+			place: "#general",
+		}),
+		spyOn(context, "userTimezone").mockResolvedValue("UTC"),
+		spyOn(attachments, "downloadAttachments").mockResolvedValue([]),
+		spyOn(learning, "afterTurn").mockResolvedValue(undefined),
+		spyOn(inflight, "markDone").mockImplementation(async () => {
+			finished()
+		}),
+	)
+	try {
+		let onMessage!: (args: unknown) => Promise<void>
+		const postEphemeral = mock(async () => ({ ok: true }))
+		const client = {
+			reactions: { add: mock(async () => ({ ok: true })) },
+			chat: {
+				postEphemeral,
+				postMessage: mock(async () => ({ ok: true })),
+			},
+			conversations: {
+				replies: mock(async () => ({
+					messages: [
+						{
+							ts: "10.000",
+							user: userId,
+							text: `<@${botUserId}> pull numbers`,
+						},
+						{
+							ts: "10.0001",
+							user: botUserId,
+							text: "Here they are",
+						},
+						{ ts: "10.0002", user: "U_OTHER", text: "thanks" },
+					],
+				})),
+			},
+		}
+		const app = {
+			event: () => {},
+			message: (handler: typeof onMessage) => {
+				onMessage = handler
+			},
+			action: () => {},
+			command: () => {},
+			shortcut: () => {},
+			view: () => {},
+		} as unknown as App
+		registerHandlers(
+			app,
+			{ allowedUsers: "*", agent: "codex" } as BotConfig,
+			botUserId,
+		)
+		await onMessage({
+			message: {
+				channel,
+				channel_type: "channel",
+				user: "U_OTHER",
+				text: "please handle this",
+				ts: "10.003",
+				thread_ts: "10.000",
+			},
+			client,
+			context: { teamId: "T_TEAM" },
+		})
+		await done
+		expect(postEphemeral).toHaveBeenCalledWith(
+			expect.objectContaining({
+				channel,
+				user: "U_OTHER",
+				thread_ts: "10.000",
+				text: expect.stringContaining("Usage limit reached"),
+			}),
+		)
+		expect(reply.discard).toHaveBeenCalledTimes(1)
+		expect(reply.fail).not.toHaveBeenCalled()
+	} finally {
+		for (const spy of extraSpies) spy.mockRestore()
+	}
+})
+
 test("retry notices stay silent on untagged group messages that skip and do not count as work steps", async () => {
 	serialized.mockImplementation(async (_key, task) => task())
 	const extraSpies: { mockRestore(): void }[] = []
@@ -1889,7 +2012,9 @@ test("explicit @mention steered into a quiet group turn promotes status and surf
 		releaseTurn()
 		await done
 		expect(reply.finish).toHaveBeenCalledWith(
-			"Here is your WhatsApp draft.",
+			expect.stringContaining(
+				"I'm working for <@U_PERSON> in this thread.",
+			),
 			"Codex",
 		)
 	} finally {

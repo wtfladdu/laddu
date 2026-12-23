@@ -52,6 +52,123 @@ test.each(["--help", "-h", "help"])(
 	},
 )
 
+test("recall keeps private audiences out of default searches and shows them with --anywhere", async () => {
+	const command = Bun.fileURLToPath(
+		new URL("../../runtime/recall", import.meta.url),
+	)
+	const directory = `/tmp/laddu-recall-test-${crypto.randomUUID()}`
+	const env = { ...Bun.env, LADDU_HISTORY_DIR: directory }
+	const add = async (audience: string, text: string) => {
+		const child = Bun.spawn(["python3", command, "add"], {
+			env,
+			stdin: "pipe",
+			stdout: "pipe",
+			stderr: "pipe",
+		})
+		child.stdin.write(
+			JSON.stringify({
+				at: "2026-12-24T00:00:00Z",
+				place: audience,
+				thread: `${audience}:1`,
+				audience,
+				messages: text,
+				reply: `reply ${text}`,
+			}),
+		)
+		child.stdin.end()
+		const [code, stderr] = await Promise.all([
+			child.exited,
+			new Response(child.stderr).text(),
+		])
+		expect(code).toBe(0)
+		expect(stderr).toBe("")
+	}
+	const run = async (args: string[], audience: string) => {
+		const child = Bun.spawn(["python3", command, ...args], {
+			env: { ...env, LADDU_AUDIENCE: audience },
+			stdout: "pipe",
+			stderr: "pipe",
+		})
+		const [code, stdout, stderr] = await Promise.all([
+			child.exited,
+			new Response(child.stdout).text(),
+			new Response(child.stderr).text(),
+		])
+		expect(code).toBe(0)
+		expect(stderr).toBe("")
+		return stdout
+	}
+	try {
+		await add("private-channel:C_SECRET", "private decision")
+		await add("public", "public decision")
+		const publicResults = await run(["search", "decision"], "public")
+		expect(publicResults).toContain("public [decision]")
+		expect(publicResults).not.toContain("private [decision]")
+		const privateResults = await run(
+			["search", "decision"],
+			"private-channel:C_SECRET",
+		)
+		expect(privateResults).toContain("private [decision]")
+		expect(privateResults).toContain("public [decision]")
+		const anywhere = await run(
+			["search", "decision", "--anywhere"],
+			"public",
+		)
+		expect(anywhere).toContain("private [decision]")
+	} finally {
+		await Bun.$`rm -rf ${directory}`.quiet()
+	}
+})
+
+test("memory is unavailable in public audiences", async () => {
+	const command = Bun.fileURLToPath(
+		new URL("../../runtime/memory", import.meta.url),
+	)
+	const directory = `/tmp/laddu-memory-test-${crypto.randomUUID()}`
+	await Bun.write(`${directory}/USER.md`, "private profile", {
+		createPath: true,
+	})
+	try {
+		const shown = Bun.spawn(["python3", command, "show"], {
+			env: {
+				...Bun.env,
+				LADDU_MEMORY_DIR: directory,
+				LADDU_AUDIENCE: "public",
+			},
+			stdout: "pipe",
+			stderr: "pipe",
+		})
+		const [showCode, showOut] = await Promise.all([
+			shown.exited,
+			new Response(shown.stdout).text(),
+		])
+		expect(showCode).toBe(0)
+		expect(showOut).toContain("unavailable in a public audience")
+		expect(showOut).not.toContain("private profile")
+
+		const add = Bun.spawn(
+			["python3", command, "add", "notes", "new fact"],
+			{
+				env: {
+					...Bun.env,
+					LADDU_MEMORY_DIR: directory,
+					LADDU_AUDIENCE: "public",
+				},
+				stdout: "pipe",
+				stderr: "pipe",
+			},
+		)
+		const [addCode, addErr] = await Promise.all([
+			add.exited,
+			new Response(add.stderr).text(),
+		])
+		expect(addCode).not.toBe(0)
+		expect(addErr).toContain("unavailable in a public audience")
+	} finally {
+		await Bun.$`rm -rf ${directory}`.quiet()
+	}
+})
+
 test("desktop exec supplies the desktop session and preserves the child exit code", async () => {
 	const command = Bun.fileURLToPath(
 		new URL("../../runtime/desktop", import.meta.url),
