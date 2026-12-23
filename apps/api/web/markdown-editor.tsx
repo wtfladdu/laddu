@@ -17,8 +17,6 @@ import { GFM } from "@lezer/markdown"
 import {
 	Bold,
 	Code,
-	Code2,
-	Eye,
 	Heading1,
 	Heading2,
 	Heading3,
@@ -31,16 +29,13 @@ import {
 	Quote,
 	Strikethrough,
 } from "lucide-react"
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react"
-import { Segmented } from "./segmented"
+import { type ReactNode, useEffect, useMemo, useRef } from "react"
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip"
 import {
 	baseEditorTheme,
-	type EditorMode,
 	insertHorizontalRule,
 	insertLink,
-	modeCompartment,
-	modeExtensions,
+	livePreview,
 	setHeadingLevel,
 	toggleLinePrefix,
 	toggleWrap,
@@ -116,7 +111,6 @@ export function MarkdownEditor({
 	onChangeRef.current = onChange
 	onSaveRef.current = onSave
 
-	const [mode, setMode] = useState<EditorMode>("live")
 	const isMac = useMemo(
 		() =>
 			typeof navigator !== "undefined"
@@ -182,7 +176,7 @@ export function MarkdownEditor({
 						]
 					: []),
 				baseEditorTheme,
-				modeCompartment.of(modeExtensions(mode)),
+				livePreview,
 				saveKeymap,
 				keymap.of([
 					...markdownKeymap,
@@ -226,15 +220,6 @@ export function MarkdownEditor({
 		}
 	}, [value])
 
-	// Switch Live Preview <-> Source mode instantaneously without losing cursor or history
-	useEffect(() => {
-		const view = viewRef.current
-		if (!view) return
-		view.dispatch({
-			effects: modeCompartment.reconfigure(modeExtensions(mode)),
-		})
-	}, [mode])
-
 	const run = (fn: (view: EditorView) => void) => {
 		const view = viewRef.current
 		if (view) fn(view)
@@ -247,144 +232,129 @@ export function MarkdownEditor({
 				className,
 			)}
 		>
-			{/* Formatting toolbar + Obsidian Live/Source toggle */}
-			<div className="bg-background/40 flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2">
-				<div
-					className={cn(
-						"flex flex-wrap items-center gap-0.5",
-						readOnly && "invisible",
-					)}
-					role="toolbar"
-					aria-label="Formatting"
-				>
-					<ToolbarButton
-						label="Heading 1"
-						onClick={() => run(v => setHeadingLevel(v, 1))}
+			{!readOnly && (
+				<div className="bg-background/40 flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2">
+					<div
+						className="flex flex-wrap items-center gap-0.5"
+						role="toolbar"
+						aria-label="Formatting"
 					>
-						<Heading1 className="size-3.5" />
-					</ToolbarButton>
-					<ToolbarButton
-						label="Heading 2"
-						onClick={() => run(v => setHeadingLevel(v, 2))}
-					>
-						<Heading2 className="size-3.5" />
-					</ToolbarButton>
-					<ToolbarButton
-						label="Heading 3"
-						onClick={() => run(v => setHeadingLevel(v, 3))}
-					>
-						<Heading3 className="size-3.5" />
-					</ToolbarButton>
+						<ToolbarButton
+							label="Heading 1"
+							onClick={() => run(v => setHeadingLevel(v, 1))}
+						>
+							<Heading1 className="size-3.5" />
+						</ToolbarButton>
+						<ToolbarButton
+							label="Heading 2"
+							onClick={() => run(v => setHeadingLevel(v, 2))}
+						>
+							<Heading2 className="size-3.5" />
+						</ToolbarButton>
+						<ToolbarButton
+							label="Heading 3"
+							onClick={() => run(v => setHeadingLevel(v, 3))}
+						>
+							<Heading3 className="size-3.5" />
+						</ToolbarButton>
 
-					<ToolbarDivider />
+						<ToolbarDivider />
 
-					<ToolbarButton
-						label="Bold"
-						shortcut={`${modKey}B`}
-						onClick={() => run(v => toggleWrap(v, "**"))}
-					>
-						<Bold className="size-3.5" />
-					</ToolbarButton>
-					<ToolbarButton
-						label="Italic"
-						shortcut={`${modKey}I`}
-						onClick={() => run(v => toggleWrap(v, "*"))}
-					>
-						<Italic className="size-3.5" />
-					</ToolbarButton>
-					<ToolbarButton
-						label="Strikethrough"
-						shortcut={`${modKey}⇧X`}
-						onClick={() => run(v => toggleWrap(v, "~~"))}
-					>
-						<Strikethrough className="size-3.5" />
-					</ToolbarButton>
-					<ToolbarButton
-						label="Inline code"
-						shortcut={`${modKey}E`}
-						onClick={() => run(v => toggleWrap(v, "`"))}
-					>
-						<Code className="size-3.5" />
-					</ToolbarButton>
-					<ToolbarButton
-						label="Link"
-						shortcut={`${modKey}K`}
-						onClick={() => run(v => insertLink(v))}
-					>
-						<Link2 className="size-3.5" />
-					</ToolbarButton>
+						<ToolbarButton
+							label="Bold"
+							shortcut={`${modKey}B`}
+							onClick={() => run(v => toggleWrap(v, "**"))}
+						>
+							<Bold className="size-3.5" />
+						</ToolbarButton>
+						<ToolbarButton
+							label="Italic"
+							shortcut={`${modKey}I`}
+							onClick={() => run(v => toggleWrap(v, "*"))}
+						>
+							<Italic className="size-3.5" />
+						</ToolbarButton>
+						<ToolbarButton
+							label="Strikethrough"
+							shortcut={`${modKey}⇧X`}
+							onClick={() => run(v => toggleWrap(v, "~~"))}
+						>
+							<Strikethrough className="size-3.5" />
+						</ToolbarButton>
+						<ToolbarButton
+							label="Inline code"
+							shortcut={`${modKey}E`}
+							onClick={() => run(v => toggleWrap(v, "`"))}
+						>
+							<Code className="size-3.5" />
+						</ToolbarButton>
+						<ToolbarButton
+							label="Link"
+							shortcut={`${modKey}K`}
+							onClick={() => run(v => insertLink(v))}
+						>
+							<Link2 className="size-3.5" />
+						</ToolbarButton>
 
-					<ToolbarDivider />
+						<ToolbarDivider />
 
-					<ToolbarButton
-						label="Bullet list"
-						onClick={() =>
-							run(v =>
-								toggleLinePrefix(v, "- ", /^(\s*)[-*+]\s+/),
-							)
-						}
-					>
-						<List className="size-3.5" />
-					</ToolbarButton>
-					<ToolbarButton
-						label="Numbered list"
-						onClick={() =>
-							run(v =>
-								toggleLinePrefix(v, "1. ", /^(\s*)\d+\.\s+/),
-							)
-						}
-					>
-						<ListOrdered className="size-3.5" />
-					</ToolbarButton>
-					<ToolbarButton
-						label="Checklist"
-						onClick={() =>
-							run(v =>
-								toggleLinePrefix(
-									v,
-									"- [ ] ",
-									/^(\s*)[-*+]\s+\[[ xX]\]\s+/,
-								),
-							)
-						}
-					>
-						<ListChecks className="size-3.5" />
-					</ToolbarButton>
-					<ToolbarButton
-						label="Blockquote"
-						onClick={() =>
-							run(v => toggleLinePrefix(v, "> ", /^(\s*)>\s?/))
-						}
-					>
-						<Quote className="size-3.5" />
-					</ToolbarButton>
-					<ToolbarButton
-						label="Horizontal rule"
-						onClick={() => run(v => insertHorizontalRule(v))}
-					>
-						<Minus className="size-3.5" />
-					</ToolbarButton>
+						<ToolbarButton
+							label="Bullet list"
+							onClick={() =>
+								run(v =>
+									toggleLinePrefix(v, "- ", /^(\s*)[-*+]\s+/),
+								)
+							}
+						>
+							<List className="size-3.5" />
+						</ToolbarButton>
+						<ToolbarButton
+							label="Numbered list"
+							onClick={() =>
+								run(v =>
+									toggleLinePrefix(
+										v,
+										"1. ",
+										/^(\s*)\d+\.\s+/,
+									),
+								)
+							}
+						>
+							<ListOrdered className="size-3.5" />
+						</ToolbarButton>
+						<ToolbarButton
+							label="Checklist"
+							onClick={() =>
+								run(v =>
+									toggleLinePrefix(
+										v,
+										"- [ ] ",
+										/^(\s*)[-*+]\s+\[[ xX]\]\s+/,
+									),
+								)
+							}
+						>
+							<ListChecks className="size-3.5" />
+						</ToolbarButton>
+						<ToolbarButton
+							label="Blockquote"
+							onClick={() =>
+								run(v =>
+									toggleLinePrefix(v, "> ", /^(\s*)>\s?/),
+								)
+							}
+						>
+							<Quote className="size-3.5" />
+						</ToolbarButton>
+						<ToolbarButton
+							label="Horizontal rule"
+							onClick={() => run(v => insertHorizontalRule(v))}
+						>
+							<Minus className="size-3.5" />
+						</ToolbarButton>
+					</div>
 				</div>
-
-				<Segmented<EditorMode>
-					label="Editor mode"
-					value={mode}
-					onChange={setMode}
-					small
-					options={[
-						{
-							value: "live",
-							label: "Live",
-							icon: <Eye aria-hidden />,
-						},
-						{
-							value: "source",
-							label: "Source",
-							icon: <Code2 aria-hidden />,
-						},
-					]}
-				/>
-			</div>
+			)}
 
 			{/* Editor surface */}
 			<div ref={hostRef} className="bg-background/60" />

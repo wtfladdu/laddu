@@ -1,12 +1,14 @@
 /** Automations and scheduled tasks: what they do, whose account they run on, and who can edit them. */
 import {
+	ArrowLeftIcon,
 	CalendarClockIcon,
+	CircleAlertIcon,
 	FileIcon,
 	HashIcon,
-	ImageIcon,
 	LinkIcon,
 	MessageSquareIcon,
 	FileTextIcon,
+	PencilIcon,
 	SmileIcon,
 	Trash2Icon,
 	UserCheckIcon,
@@ -15,8 +17,8 @@ import {
 	UsersIcon,
 	ZapIcon,
 } from "lucide-react"
-import { type ComponentType, useState } from "react"
-import { ask, attempt, useData, useTask } from "./lib"
+import { type ComponentType, useEffect, useState } from "react"
+import { ask, attempt, go, useData, useTask } from "./lib"
 import {
 	Busy,
 	Confirm,
@@ -27,6 +29,7 @@ import {
 	Mark,
 	Modal,
 	More,
+	NoMatch,
 	Page,
 	Panel,
 	Problem,
@@ -34,9 +37,10 @@ import {
 	Tag,
 	type Tone,
 } from "./parts"
-import { type Logo, LogoEdit, OwnLogo } from "./logo"
+import { type Logo, LogoButton, OwnLogo, usePicture } from "./logo"
 import { Choose } from "./picker"
-import { Segmented } from "./segmented"
+import { MarkdownEditor } from "./markdown-editor"
+import { NothingIn, type Tab, Tabs } from "./tabs"
 import { Button } from "./ui/button"
 import { DropdownMenuItem, DropdownMenuSeparator } from "./ui/dropdown-menu"
 import { Switch } from "./ui/switch"
@@ -66,14 +70,7 @@ type Item = {
 	pending: { id: string; by: string; text: string; mine: boolean } | null
 }
 type Open = {
-	is:
-		| "instructions"
-		| "share"
-		| "remove"
-		| "review"
-		| "takeover"
-		| "unshare"
-		| "logo"
+	is: "share" | "remove" | "review" | "takeover" | "unshare"
 	item: Item
 }
 type Done = { item: Item; onClose: () => void; onDone: () => Promise<void> }
@@ -106,27 +103,209 @@ const markOf = (item: Item): [ComponentType, Tone] =>
 		? [CalendarClockIcon, "purple"]
 		: (KINDS[item.event ?? ""] ?? [ZapIcon, "plain"])
 
-/** A logo's place in its dialog, while there's none. */
-function PlainMark({ item }: { item: Item }) {
-	const [Icon] = markOf(item)
-	return <Icon />
-}
+type Draft = { name: string; text: string }
+/** Unsaved changes by automation, so looking at another page doesn't lose them. */
+const drafts = new Map<string, Draft>()
 
-/** All of what it does. laddu writes these for itself, so changing them goes through laddu too. */
-function Instructions({ item, bot, onClose }: Done & { bot: string }) {
+/** A page for one automation, like a skill's: its logo, name and what it does, changed in place. */
+function Editor({
+	item,
+	bot,
+	onDone,
+	open,
+}: {
+	item: Item
+	bot: string
+	onDone: () => Promise<void>
+	open: (open: Open) => void
+}) {
+	const task = useTask()
+	const picture = usePicture(item.logo)
+	const saved: Draft = { name: item.name, text: item.text ?? "" }
+	const [draft, setDraft] = useState(() => drafts.get(item.id) ?? null)
+	/** The version they started changing: saving is refused if there's a newer one. */
+	const [from, setFrom] = useState(item.revision)
+	const now = draft ?? saved
+	const written =
+		!!draft && (draft.name !== saved.name || draft.text !== saved.text)
+	const dirty = written || picture.changed
+	const ready = !!now.name.trim() && (item.text === null || !!now.text.trim())
+	const change = (part: Partial<Draft>) => {
+		if (!draft) setFrom(item.revision)
+		const next = { ...now, ...part }
+		setDraft(next)
+		drafts.set(item.id, next)
+	}
+	const drop = () => {
+		drafts.delete(item.id)
+		setDraft(null)
+		picture.undo()
+	}
+	useEffect(() => {
+		if (!dirty) return
+		const stay = (event: BeforeUnloadEvent) => event.preventDefault()
+		addEventListener("beforeunload", stay)
+		return () => removeEventListener("beforeunload", stay)
+	}, [dirty])
+	const save = () => {
+		if (!dirty || !ready || !item.canEdit) return
+		void task.run(async () => {
+			if (written)
+				await ask("/api/automations/update", {
+					kind: item.kind,
+					id: item.id,
+					revision: from,
+					...(now.name !== saved.name ? { name: now.name } : {}),
+					...(now.text !== saved.text ? { text: now.text } : {}),
+				})
+			if (picture.changed) {
+				await ask("/api/logos/save", {
+					kind: "automation",
+					id: item.id,
+					...(await picture.read()),
+				})
+				picture.saved()
+			}
+			drafts.delete(item.id)
+			await onDone()
+			setDraft(null)
+		})
+	}
+	const [Icon, tone] = markOf(item)
 	return (
-		<Panel title={item.name} about={item.when} onClose={onClose}>
-			<div className="grid gap-4">
-				<p className="leading-6 break-words whitespace-pre-wrap">
-					{item.text}
-				</p>
-				{item.canEdit && (
-					<p className="text-muted-foreground text-[13px] leading-5">
-						To change this, ask {bot} in Slack.
-					</p>
+		<>
+			<header className="bg-background/85 sticky top-0 z-30 border-b backdrop-blur">
+				<div className="mx-auto flex h-14 max-w-4xl items-center gap-2 px-4 sm:px-6">
+					<Button
+						variant="ghost"
+						size="sm"
+						className="text-muted-foreground -ml-2"
+						onClick={() => go("/automations")}
+					>
+						<ArrowLeftIcon /> Automations
+					</Button>
+					{item.canEdit && (
+						<div className="ml-auto flex items-center gap-2">
+							{dirty && (
+								<>
+									<Tag tone="amber">Unsaved</Tag>
+									<Button
+										variant="ghost"
+										size="sm"
+										disabled={task.busy}
+										onClick={drop}
+									>
+										Undo
+									</Button>
+								</>
+							)}
+							{(item.shared || item.shareable) && (
+								<Button
+									variant="outline"
+									size="sm"
+									onClick={() => open({ is: "share", item })}
+								>
+									<UserPlusIcon /> Share
+								</Button>
+							)}
+							<Button
+								size="sm"
+								disabled={!dirty || !ready || task.busy}
+								onClick={save}
+							>
+								<Busy on={task.busy} /> Save
+							</Button>
+						</div>
+					)}
+				</div>
+			</header>
+			<main className="mx-auto grid max-w-4xl gap-5 px-4 py-6 sm:px-6">
+				{task.error && (
+					<div
+						role="alert"
+						className="flex items-center gap-2 rounded-lg bg-red-950 px-3 py-2 text-red-200 [&_svg]:size-4 [&_svg]:shrink-0"
+					>
+						<CircleAlertIcon aria-hidden /> {task.error}
+					</div>
 				)}
-			</div>
-		</Panel>
+				{item.pending && (
+					<div className="bg-card flex flex-wrap items-center gap-3 rounded-xl border px-4 py-3">
+						<p className="min-w-0 flex-1 basis-60">
+							{item.pending.mine
+								? `${item.pending.by} wants to change what this does. It runs with your access.`
+								: `A change from ${item.pending.by} is waiting for ${item.runner} to approve it. Until then it does what’s below.`}
+						</p>
+						{item.pending.mine && (
+							<Button
+								size="sm"
+								onClick={() => open({ is: "review", item })}
+							>
+								Review change
+							</Button>
+						)}
+					</div>
+				)}
+				<div className="grid gap-2">
+					<div className="flex items-center gap-3.5">
+						{item.canEdit ? (
+							<LogoButton picture={picture} large>
+								<Icon />
+							</LogoButton>
+						) : (
+							<OwnLogo logo={item.logo}>
+								<Mark tone={tone}>
+									<Icon />
+								</Mark>
+							</OwnLogo>
+						)}
+						<input
+							aria-label="Name"
+							maxLength={100}
+							readOnly={!item.canEdit}
+							placeholder="Name this automation"
+							className="placeholder:text-muted-foreground/60 w-full min-w-0 bg-transparent text-2xl font-semibold tracking-tight outline-none focus-visible:shadow-none"
+							value={now.name}
+							onChange={event =>
+								change({ name: event.target.value })
+							}
+						/>
+					</div>
+					<Problem>{picture.problem}</Problem>
+					<p className="text-muted-foreground">
+						{item.when}
+						{item.shared &&
+							` · runs as ${item.runsAsMe ? "you" : item.runner}`}
+					</p>
+					{item.canEdit && item.shared && !item.runsAsMe && (
+						<p className="text-muted-foreground text-[13px]">
+							It runs with {item.runner}’s access, so they approve
+							changes to what it does.
+						</p>
+					)}
+					{!item.canEdit && (
+						<p className="text-muted-foreground text-[13px]">
+							You can read this one. {item.owner} chooses who can
+							edit it.
+						</p>
+					)}
+				</div>
+				{item.text === null ? (
+					<p className="text-muted-foreground">
+						It only adds a reaction. To change that, ask {bot} in
+						Slack.
+					</p>
+				) : (
+					<MarkdownEditor
+						ariaLabel="What it does"
+						placeholder="What should happen, step by step?"
+						readOnly={!item.canEdit}
+						value={now.text}
+						onChange={text => change({ text })}
+						onSave={save}
+					/>
+				)}
+			</main>
+		</>
 	)
 }
 
@@ -234,15 +413,22 @@ function Review({ item, onClose, onDone }: Done) {
 	)
 }
 
-export function Automations({ bot }: { bot: string }) {
+export function Automations({ bot, id }: { bot: string; id: string }) {
 	const { data, error, load, show } = useData<Item[]>("/api/automations")
 	const [open, setOpen] = useState<Open | null>(null)
-	const [which, setWhich] = useState<"all" | "mine" | "team">("all")
-	const team = data?.filter(item => item.shared) ?? []
-	const mine = data?.filter(item => !item.shared) ?? []
-	const both = !!team.length && !!mine.length
-	const shown =
-		!both || which === "all" ? data : which === "mine" ? mine : team
+	const [tab, setTab] = useState<Tab>("own")
+	const [query, setQuery] = useState("")
+	const tabOf = (item: Item): Tab =>
+		!item.shared ? "own" : item.mine ? "by" : "with"
+	const counts = { own: 0, with: 0, by: 0 }
+	for (const item of data ?? []) counts[tabOf(item)]++
+	const shown = (data ?? []).filter(
+		item =>
+			tabOf(item) === tab &&
+			`${item.name} ${item.when} ${item.text ?? ""}`
+				.toLowerCase()
+				.includes(query.trim().toLowerCase()),
+	)
 	const done = { onClose: () => setOpen(null), onDone: load }
 	const example = `Every Monday at 9, summarise #sales`
 
@@ -256,12 +442,13 @@ export function Automations({ bot }: { bot: string }) {
 
 	const row = (item: Item) => {
 		const show = (is: Open["is"]) => () => setOpen({ is, item })
+		const edit = () => go(`/automations/${item.id}`)
 		const [Icon, tone] = markOf(item)
 		const shareable = item.shared ? item.canEdit : item.shareable
 		return (
 			<li
 				key={item.id}
-				className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-x-3.5 p-4"
+				className="hover:bg-foreground/[0.03] relative grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3.5 p-4 transition-colors"
 			>
 				<span
 					className={`transition-opacity ${item.on ? "" : "opacity-40"}`}
@@ -276,7 +463,15 @@ export function Automations({ bot }: { bot: string }) {
 					className={`grid min-w-0 gap-1 transition-opacity ${item.on ? "" : "opacity-60"}`}
 				>
 					<div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-						<h3 className="truncate font-medium">{item.name}</h3>
+						<h3 className="min-w-0 font-medium">
+							<button
+								type="button"
+								onClick={edit}
+								className="block max-w-full cursor-pointer truncate text-left after:absolute after:inset-0"
+							>
+								{item.name}
+							</button>
+						</h3>
 						{item.shared && (
 							<Tag icon={<UsersIcon />}>
 								Runs as {item.runsAsMe ? "you" : item.runner}
@@ -286,24 +481,14 @@ export function Automations({ bot }: { bot: string }) {
 							<Tag tone="amber">Waiting for {item.runner}</Tag>
 						)}
 					</div>
-					{item.text && (
-						<p
-							className="line-clamp-2 leading-5 break-words"
-							title={item.text}
-						>
-							{item.text}
-						</p>
-					)}
 					<p className="text-muted-foreground line-clamp-2 text-[13px] leading-[18px]">
 						{item.when}
 						{item.next &&
 							item.on &&
 							` · next ${when.format(new Date(item.next))}`}
-						{!!item.editorNames.length &&
-							` · ${item.editorNames.join(", ")} can edit`}
 					</p>
 				</div>
-				<div className="flex h-9 items-center gap-2">
+				<div className="relative z-10 flex h-9 items-center gap-2">
 					{item.pending?.mine && (
 						<Button size="sm" onClick={show("review")}>
 							Review change
@@ -314,54 +499,41 @@ export function Automations({ bot }: { bot: string }) {
 						checked={item.on}
 						onCheckedChange={on => void toggle(item, on)}
 					/>
-					{(item.text ||
-						shareable ||
-						item.canEdit ||
-						item.shared) && (
-						<More label={item.name}>
-							{item.text && (
+					<More label={item.name}>
+						<DropdownMenuItem onClick={edit}>
+							{item.canEdit ? <PencilIcon /> : <FileTextIcon />}
+							{item.canEdit ? "Edit…" : "See instructions"}
+						</DropdownMenuItem>
+						{shareable && (
+							<DropdownMenuItem onClick={show("share")}>
+								<UserPlusIcon />{" "}
+								{item.shared
+									? "Who can edit…"
+									: "Share with the channel…"}
+							</DropdownMenuItem>
+						)}
+						{item.shared && !item.runsAsMe && (
+							<DropdownMenuItem onClick={show("takeover")}>
+								<UserCheckIcon /> Run as me…
+							</DropdownMenuItem>
+						)}
+						{item.shared && item.mine && (
+							<DropdownMenuItem onClick={show("unshare")}>
+								<UserMinusIcon /> Stop sharing…
+							</DropdownMenuItem>
+						)}
+						{item.canEdit && (
+							<>
+								<DropdownMenuSeparator />
 								<DropdownMenuItem
-									onClick={show("instructions")}
+									variant="destructive"
+									onClick={show("remove")}
 								>
-									<FileTextIcon /> See instructions
+									<Trash2Icon /> Remove…
 								</DropdownMenuItem>
-							)}
-							{shareable && (
-								<DropdownMenuItem onClick={show("share")}>
-									<UserPlusIcon />{" "}
-									{item.shared
-										? "Who can edit…"
-										: "Share with the channel…"}
-								</DropdownMenuItem>
-							)}
-							{item.canEdit && (
-								<DropdownMenuItem onClick={show("logo")}>
-									<ImageIcon /> Change logo…
-								</DropdownMenuItem>
-							)}
-							{item.shared && !item.runsAsMe && (
-								<DropdownMenuItem onClick={show("takeover")}>
-									<UserCheckIcon /> Run as me…
-								</DropdownMenuItem>
-							)}
-							{item.shared && item.mine && (
-								<DropdownMenuItem onClick={show("unshare")}>
-									<UserMinusIcon /> Stop sharing…
-								</DropdownMenuItem>
-							)}
-							{item.canEdit && (
-								<>
-									<DropdownMenuSeparator />
-									<DropdownMenuItem
-										variant="destructive"
-										onClick={show("remove")}
-									>
-										<Trash2Icon /> Remove…
-									</DropdownMenuItem>
-								</>
-							)}
-						</More>
-					)}
+							</>
+						)}
+					</More>
 				</div>
 			</li>
 		)
@@ -378,74 +550,10 @@ export function Automations({ bot }: { bot: string }) {
 		await ask(path, of(open!.item))
 		await load()
 	}
-	return (
-		<Page title="Automations">
-			{error && <LoadFailed retry={load}>{error}</LoadFailed>}
-			{!data && !error && <SkeletonRows rows={2} />}
-			{data && !data.length && (
-				<Empty
-					icon={<ZapIcon />}
-					title="No automations yet"
-					action={ask1}
-				>
-					Ask {bot} in Slack to do something on a schedule or whenever
-					something happens in a channel. Try:
-				</Empty>
-			)}
-			{!!data?.length && (
-				<div className="grid min-w-0 gap-4">
-					{both && (
-						<div className="flex">
-							<Segmented
-								label="Which automations"
-								value={which}
-								onChange={setWhich}
-								stretch
-								options={[
-									{
-										value: "all",
-										label: "All",
-										count: data.length,
-									},
-									{
-										value: "mine",
-										label: "Only you",
-										count: mine.length,
-									},
-									{
-										value: "team",
-										label: "Shared",
-										count: team.length,
-									},
-								]}
-							/>
-						</div>
-					)}
-					<ul className="bg-card divide-y overflow-hidden rounded-xl border">
-						{shown!.map(row)}
-					</ul>
-				</div>
-			)}
-			{open?.is === "instructions" && (
-				<Instructions item={open.item} bot={bot} {...done} />
-			)}
+	const dialogs = (
+		<>
 			{open?.is === "share" && <Share item={open.item} {...done} />}
 			{open?.is === "review" && <Review item={open.item} {...done} />}
-			{open?.is === "logo" && (
-				<LogoEdit
-					of={{ kind: "automation", id: open.item.id }}
-					title={open.item.name}
-					about={
-						open.item.shared
-							? `Everyone in ${open.item.channel} sees it.`
-							: undefined
-					}
-					logo={open.item.logo}
-					{...done}
-				>
-					<PlainMark item={open.item} />
-				</LogoEdit>
-			)}
 			{open?.is === "takeover" && (
 				<Confirm
 					calm
@@ -482,6 +590,90 @@ export function Automations({ bot }: { bot: string }) {
 						: "It won’t run again. This can’t be undone."}
 				</Confirm>
 			)}
+		</>
+	)
+	const chosen = data?.find(item => item.id === id)
+	if (id && chosen)
+		return (
+			<>
+				<Editor
+					key={id}
+					item={chosen}
+					bot={bot}
+					onDone={load}
+					open={setOpen}
+				/>
+				{dialogs}
+			</>
+		)
+	if (id && !error)
+		return (
+			<Page title="Automations">
+				{data ? (
+					<Empty
+						icon={<ZapIcon />}
+						title="This automation is gone"
+						action={
+							<Button onClick={() => go("/automations")}>
+								See the others
+							</Button>
+						}
+					>
+						It was removed, or isn’t shared with you any more.
+					</Empty>
+				) : (
+					<SkeletonRows rows={2} />
+				)}
+			</Page>
+		)
+	return (
+		<Page title="Automations">
+			{error && <LoadFailed retry={load}>{error}</LoadFailed>}
+			{!data && !error && <SkeletonRows rows={2} />}
+			{data && !data.length && (
+				<Empty
+					icon={<ZapIcon />}
+					title="No automations yet"
+					action={ask1}
+				>
+					Ask {bot} in Slack to do something on a schedule or whenever
+					something happens in a channel. Try:
+				</Empty>
+			)}
+			{!!data?.length && (
+				<div className="grid min-w-0 gap-4">
+					<Tabs
+						what="automations"
+						tab={tab}
+						onTab={setTab}
+						counts={counts}
+						query={query}
+						onQuery={setQuery}
+					/>
+					{!shown.length ? (
+						query.trim() ? (
+							<NoMatch
+								what="automations"
+								query={query}
+								clear={() => setQuery("")}
+							/>
+						) : (
+							<NothingIn>
+								{tab === "own"
+									? "Every automation here is shared."
+									: tab === "with"
+										? "Nobody has shared an automation with you yet."
+										: "You haven’t shared an automation yet."}
+							</NothingIn>
+						)
+					) : (
+						<ul className="bg-card divide-y overflow-hidden rounded-xl border">
+							{shown.map(row)}
+						</ul>
+					)}
+				</div>
+			)}
+			{dialogs}
 		</Page>
 	)
 }

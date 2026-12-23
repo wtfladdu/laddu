@@ -269,3 +269,42 @@ test("only people who can edit a shared automation change its logo, for everyone
 	expect((await save(sam, { site: "" })).status).toBe(200)
 	expect((await list(priya))[0].logo).toEqual({})
 })
+
+test("an automation is edited on the page by its editors only, and never over a newer version", async () => {
+	const [mine] = await list(sam)
+	const edit = (person: typeof sam, more: object) =>
+		call(person, "/api/automations/update", {
+			kind: "rule",
+			id: mine.id,
+			...more,
+		})
+	const { revision } = mine
+	expect((await edit(sam, { revision, text: "Say hi." })).status).toBe(200)
+	// What was on screen before that isn't what's there now.
+	expect((await edit(sam, { revision, text: "Old." })).status).toBe(409)
+	const [now] = await list(sam)
+	expect(now.text).toBe("Say hi.")
+	expect(
+		(await edit(sam, { revision: now.revision, text: " " })).status,
+	).toBe(400)
+
+	// Everyone in the channel can read it; only people picked can change it.
+	const share = async (editors: string[]) =>
+		call(sam, "/api/automations/share", {
+			...(await list(sam))[0],
+			editors,
+		})
+	await share([])
+	const [seen] = await list(priya)
+	expect(seen).toMatchObject({ canEdit: false, text: "Say hi." })
+	const theirs = { revision: seen.revision, text: "Say bye." }
+	expect((await edit(priya, theirs)).status).toBe(403)
+	expect((await edit(leo, theirs)).status).toBe(404)
+	await share([priya.userId])
+	expect((await edit(priya, theirs)).status).toBe(200)
+	// It runs as Sam, so it waits for Sam.
+	expect((await list(sam))[0]).toMatchObject({
+		text: "Say hi.",
+		pending: { by: "Priya", text: "Say bye.", mine: true },
+	})
+})

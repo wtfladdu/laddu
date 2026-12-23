@@ -305,6 +305,7 @@ export function Modal({
 	title: string
 	about?: ReactNode
 	action: ReactNode
+	/** False: not done yet, so it stays open. */
 	submit: () => Promise<unknown>
 	ready?: boolean
 	wide?: boolean
@@ -341,8 +342,7 @@ export function Modal({
 						event.preventDefault()
 						if (!ready) return
 						void task.run(async () => {
-							await submit()
-							setOpen(false)
+							if ((await submit()) !== false) setOpen(false)
 						})
 					}}
 				>
@@ -377,7 +377,8 @@ export const FieldText = ({
 	hint,
 	...props
 }: { label: string; hint?: string } & React.ComponentProps<"textarea">) => {
-	const id = useId()
+	const made = useId()
+	const id = props.id ?? made
 	return (
 		<div className="grid gap-2">
 			<Label htmlFor={id}>
@@ -389,9 +390,9 @@ export const FieldText = ({
 				)}
 			</Label>
 			<textarea
-				id={id}
 				ref={caretAtEnd}
 				{...props}
+				id={id}
 				className={`border-input bg-input/30 placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-ring/50 field-sizing-content max-h-[45dvh] min-h-24 w-full resize-y rounded-lg border px-3 py-2 text-base transition-colors outline-none focus-visible:ring-3 md:text-sm ${props.className ?? ""}`}
 			/>
 		</div>
@@ -713,15 +714,6 @@ const named = (node: ReactElement, name: string) => (
 		<TooltipContent>{name}</TooltipContent>
 	</Tooltip>
 )
-
-/** More about something small, on hover. */
-export const Hint = ({
-	text,
-	children,
-}: {
-	text: string
-	children: ReactNode
-}) => named(<span className="inline-flex">{children}</span>, text)
 
 /** Someone's picture, with their name on hover. */
 export const Face = ({ name, large }: { name: string; large?: boolean }) =>

@@ -1,11 +1,6 @@
 /** Someone's own logo for a key, skill or automation: showing it, and picking one. */
-import { ImageUpIcon, Loader2Icon } from "lucide-react"
+import { ImageUpIcon, Loader2Icon, XIcon } from "lucide-react"
 import { type ReactNode, useEffect, useRef, useState } from "react"
-import { ask } from "./lib"
-import { Modal, Problem } from "./parts"
-import { Button } from "./ui/button"
-import { Input } from "./ui/input"
-import { Label } from "./ui/label"
 
 export type Logo = { picture?: string; site?: string }
 
@@ -41,6 +36,24 @@ export async function squarePicture(
 	} finally {
 		URL.revokeObjectURL(url)
 	}
+}
+
+/** Still ones become a small square; one that moves goes as it is, as drawing it keeps one frame. */
+async function logoPicture(file: File): Promise<string> {
+	const bytes = new Uint8Array(await file.arrayBuffer())
+	// Only the start says so: an animated PNG's "acTL" and WebP's "ANIM" come before any picture.
+	const start = new TextDecoder("latin1").decode(bytes.subarray(0, 4096))
+	const moves =
+		start.startsWith("GIF8") ||
+		(start.startsWith("\x89PNG") && start.includes("acTL")) ||
+		(start.startsWith("RIFF") && start.includes("ANIM"))
+	if (!moves) return squarePicture(file, 256, true)
+	if (bytes.length > 5 * 1024 * 1024)
+		throw new Error("That moving picture is over 5 MB. Try a smaller one.")
+	let text = ""
+	for (let at = 0; at < bytes.length; at += 8192)
+		text += String.fromCharCode(...bytes.subarray(at, at + 8192))
+	return btoa(text)
 }
 
 /** Pictures dropped anywhere on the page or pasted. One that misses must not make the browser open it. */
@@ -143,10 +156,12 @@ export function Loaded({
 /** Long enough to finish a word, short enough to feel live. */
 const TYPING_MS = 400
 
-/** A picture being picked: the one it has, a new file, or none. */
-export function usePicture(was?: string) {
+/** A logo being picked: the one it has, a new picture, or none. */
+export function usePicture(was: Logo = {}) {
 	const [file, setFile] = useState<File | null>(null)
 	const [kept, setKept] = useState(was)
+	const [cleared, setCleared] = useState(false)
+	const [clean, setClean] = useState(false)
 	const [preview, setPreview] = useState("")
 	const [problem, setProblem] = useState("")
 	useEffect(() => {
@@ -155,50 +170,68 @@ export function usePicture(was?: string) {
 		setPreview(url)
 		return () => URL.revokeObjectURL(url)
 	}, [file])
-	const take = (picture: File | null) => {
-		if (picture) setFile(picture)
-		setProblem(picture ? "" : "That isn’t a picture.")
-	}
 	return {
-		src: preview || (kept ? pictureAt(kept) : ""),
+		src: preview || (kept.picture ? pictureAt(kept.picture) : ""),
+		/** The website it takes its logo from, which the agent can set. */
+		site: kept.site ?? "",
 		problem,
-		take,
-		clear: () => {
+		take: (picture: File | null) => {
+			if (picture) {
+				setFile(picture)
+				setClean(false)
+			}
+			setProblem(picture ? "" : "That isn’t a picture.")
+		},
+		clear:
+			file || kept.picture || kept.site
+				? () => {
+						setFile(null)
+						setKept({})
+						setCleared(true)
+						setClean(false)
+						setProblem("")
+					}
+				: undefined,
+		changed: (!!file || cleared) && !clean,
+		undo: () => {
 			setFile(null)
-			setKept(undefined)
+			setKept(was)
+			setCleared(false)
 			setProblem("")
 		},
-		changed: !!file || kept !== was,
+		/** What they picked is what it has now. */
+		saved: () => setClean(true),
 		/** What to send: nothing when it's as it was. */
-		read: async (): Promise<{ picture?: string | null }> =>
-			file
-				? { picture: await squarePicture(file, 256, true) }
-				: kept !== was
-					? { picture: null }
-					: {},
+		read: async (): Promise<{
+			picture?: string | null
+			site?: string
+		}> => ({
+			...(cleared ? { picture: null, site: "" } : {}),
+			...(file ? { picture: await logoPicture(file) } : {}),
+		}),
 	}
 }
 
 /**
- * The logo as it will be, and the button to pick a picture. Without a picture it follows the website
- * and name as they're typed, with a spinner while it's looked for. Its place never moves.
+ * The logo as it will be, and the button to pick a picture for it. Without a picture it follows the
+ * name as it's typed, with a spinner while it's looked for. Its place never moves.
  */
 export function LogoButton({
 	picture,
 	name = "",
-	site,
+	large,
 	children,
 }: {
 	picture: ReturnType<typeof usePicture>
 	name?: string
-	site: string
+	large?: boolean
 	/** Until there's a logo. */
 	children: ReactNode
 }) {
 	const picker = useRef<HTMLInputElement>(null)
 	const over = useDropped(true, picture.take)
-	const typed = site.trim()
-	const src = picture.src || (name || typed ? iconAt(name, typed) : "")
+	const src =
+		picture.src || (name || picture.site ? iconAt(name, picture.site) : "")
 	const [settled, setSettled] = useState(src)
 	const [found, setFound] = useState<{ src: string; ok: boolean } | null>(
 		null,
@@ -212,13 +245,13 @@ export function LogoButton({
 	const done = !src || found?.src === src
 	const shown = !!src && done && !!found?.ok
 	return (
-		<>
+		<span className="group relative shrink-0">
 			<button
 				type="button"
 				aria-label="Choose a logo"
 				title="Choose, drop or paste a picture"
 				onClick={() => picker.current?.click()}
-				className={`group text-muted-foreground focus-visible:border-ring focus-visible:ring-ring/50 relative grid size-10 shrink-0 cursor-pointer place-items-center overflow-hidden rounded-lg border outline-none focus-visible:ring-3 [&_svg]:size-[18px] ${over ? "border-foreground/60 bg-accent" : "bg-input/30"}`}
+				className={`text-muted-foreground focus-visible:border-ring focus-visible:ring-ring/50 relative grid cursor-pointer place-items-center overflow-hidden rounded-lg border outline-none focus-visible:ring-3 [&_svg]:size-[18px] ${large ? "size-12 text-lg" : "size-10"} ${over ? "border-foreground/60 bg-accent" : "bg-input/30"}`}
 			>
 				{done ? (
 					!shown && children
@@ -235,10 +268,21 @@ export function LogoButton({
 						className={`absolute inset-0 size-full object-contain p-1 ${shown ? "" : "opacity-0"}`}
 					/>
 				)}
-				<span className="text-foreground absolute inset-0 grid place-items-center bg-black/65 opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
+				<span className="text-foreground absolute inset-0 grid place-items-center bg-black/65 opacity-0 transition-opacity group-hover:opacity-100 in-focus-visible:opacity-100">
 					<ImageUpIcon aria-hidden />
 				</span>
 			</button>
+			{picture.clear && (
+				<button
+					type="button"
+					aria-label="Remove the logo"
+					title="Remove the logo"
+					onClick={picture.clear}
+					className="bg-popover text-muted-foreground hover:text-foreground absolute -top-1.5 -right-1.5 grid size-5 cursor-pointer place-items-center rounded-full border opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100 [&_svg]:size-3"
+				>
+					<XIcon aria-hidden />
+				</button>
+			)}
 			<span role="status" className="sr-only">
 				{done ? "" : "Finding its logo"}
 			</span>
@@ -255,118 +299,6 @@ export function LogoButton({
 					if (chosen) picture.take(chosen)
 				}}
 			/>
-		</>
-	)
-}
-
-/** Where the logo comes from, when there's no picture. With one, a way to take it away. */
-export function LogoSite({
-	picture,
-	site,
-	onChange,
-}: {
-	picture: ReturnType<typeof usePicture>
-	site: string
-	onChange: (site: string) => void
-}) {
-	return (
-		<div className="grid gap-2">
-			<Label htmlFor="logo-site">
-				Website
-				<span className="text-muted-foreground font-normal">
-					optional, for its logo
-				</span>
-			</Label>
-			<Input
-				id="logo-site"
-				maxLength={200}
-				inputMode="url"
-				autoCapitalize="none"
-				autoComplete="off"
-				spellCheck={false}
-				placeholder="linear.app"
-				value={site}
-				onChange={event => onChange(event.target.value)}
-			/>
-			{picture.src && (
-				<p className="text-muted-foreground flex flex-wrap items-center gap-x-2 text-[13px]">
-					Your picture is used instead.
-					<Button
-						variant="link"
-						size="sm"
-						className="h-auto p-0 text-[13px]"
-						onClick={picture.clear}
-					>
-						Remove picture
-					</Button>
-				</p>
-			)}
-			<Problem>{picture.problem}</Problem>
-		</div>
-	)
-}
-
-/** A skill's or automation's logo. Emptying it goes back to the letter or icon it started with. */
-export function LogoEdit({
-	of,
-	title,
-	about,
-	logo = {},
-	onClose,
-	onDone,
-	children,
-}: {
-	of: { kind: "skill" | "automation"; id: string }
-	title: string
-	about?: string
-	logo?: Logo
-	onClose: () => void
-	onDone: () => Promise<void>
-	children: ReactNode
-}) {
-	const picture = usePicture(logo.picture)
-	const [site, setSite] = useState(logo.site ?? "")
-	const picker = useRef<HTMLDivElement>(null)
-	return (
-		<Modal
-			title={`Logo for ${title}`}
-			about={about}
-			action="Save"
-			ready={picture.changed || site.trim() !== (logo.site ?? "")}
-			submit={async () => {
-				await ask("/api/logos/save", {
-					...of,
-					site,
-					...(await picture.read()),
-				})
-				await onDone()
-			}}
-			onClose={onClose}
-		>
-			<div ref={picker} className="flex items-center gap-3">
-				<LogoButton picture={picture} site={site}>
-					{children}
-				</LogoButton>
-				<div className="min-w-0">
-					<Button
-						variant="outline"
-						size="sm"
-						onClick={() =>
-							picker.current
-								?.querySelector<HTMLInputElement>(
-									"input[type=file]",
-								)
-								?.click()
-						}
-					>
-						<ImageUpIcon /> Choose a picture
-					</Button>
-					<p className="text-muted-foreground mt-1 text-[13px] pointer-coarse:hidden">
-						or drop or paste one here
-					</p>
-				</div>
-			</div>
-			<LogoSite picture={picture} site={site} onChange={setSite} />
-		</Modal>
+		</span>
 	)
 }

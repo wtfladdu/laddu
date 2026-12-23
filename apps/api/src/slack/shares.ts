@@ -1395,6 +1395,34 @@ async function stopTurnsUsing(
 	}
 }
 
+/** Ends the cards asking people to add it, for everyone or only `whose`, so they can't be answered. */
+async function closeOffers(
+	client: WebClient,
+	store: Store,
+	item: SharedItem,
+	whose?: string[],
+) {
+	const closed = store.offers.filter(
+		offer =>
+			offer.itemId === item.id &&
+			(!whose || whose.includes(offer.userId)),
+	)
+	store.offers = store.offers.filter(offer => !closed.includes(offer))
+	for (const { channel, ts } of closed)
+		await client.chat
+			.update({
+				channel,
+				ts,
+				text: "No longer shared",
+				blocks: [
+					section(
+						`:wastebasket:  <@${item.publisher}> stopped sharing *${escape(item.name)}*.`,
+					),
+				],
+			})
+			.catch(() => {})
+}
+
 /** A place as the web app's pickers name it. */
 export const targetOf = (place: Place): string =>
 	place.type === "everyone"
@@ -1405,31 +1433,56 @@ export const targetOf = (place: Place): string =>
 				? `group:${place.groupId}`
 				: place.userId
 
-/** Every share of one of their keys. */
-export const keyShares = (store: Store, person: Person, name: string) =>
+/** Every way they share one of their keys or skills. */
+export const sharesOf = (
+	store: Store,
+	person: Person,
+	kind: ShareKind,
+	name: string,
+) =>
 	store.items.filter(
 		item =>
-			item.kind === "key" &&
+			item.kind === kind &&
+			!item.stopped &&
 			item.name === name &&
 			item.teamId === person.teamId &&
 			item.publisher === person.userId,
 	)
 
 /**
- * Makes `to`, minus `except`, exactly who has one of their keys, over all its shares. A share that
- * only loses people is changed where it is, so nobody who keeps the key is told or asked again and a
- * key they removed stays removed. New places are a new share, checked like any other. Without
+ * Makes `to`, minus `except`, exactly who one of their keys or skills is shared with, over all its
+ * shares. A share that only loses people is changed where it is, so nobody who keeps it is told or
+ * asked again and what they removed stays removed. New places are a new share, checked like any
+ * other. A skill they changed since is offered as an update to everyone who keeps it. Without
  * `agreed` it only says who that would reach; with it, nothing happens unless that's still them.
  */
-export async function changeKeyShares(
+export async function changeShares(
 	client: WebClient,
 	cfg: BotConfig,
 	person: Person,
-	input: { name: string; to: string[]; except: string[]; note: string },
+	input: {
+		kind: ShareKind
+		name: string
+		to: string[]
+		except: string[]
+		note: string
+	},
 	agreed?: string[],
-): Promise<{ people: string[]; lost: string[]; done: boolean }> {
+): Promise<{
+	people: string[]
+	lost: string[]
+	/** A skill's files, and the version they'd get if it's not the one they were offered. */
+	files: string[]
+	update: number | null
+	done: boolean
+}> {
+	const { kind, name } = input
 	const store = await shares()
-	const mine = keyShares(store, person, input.name)
+	const mine = sharesOf(store, person, kind, name)
+	// A key's own changes reach everyone when it's saved (republishKey).
+	const files = kind === "skill" ? await exportSkill(cfg, person, name) : []
+	const hash = kind === "skill" ? hashFiles(files) : ""
+	const old = kind === "skill" ? mine.filter(item => item.hash !== hash) : []
 	const exceptOf = ({ scope }: SharedItem) =>
 		scope.type === "audience" ? scope.except : []
 	const had = new Set(
@@ -1493,49 +1546,61 @@ export async function changeKeyShares(
 	const before = await reach(mine.map(item => item.scope))
 	const after = await reach([...next.map(({ scope }) => scope), added])
 	const lost = [...before.difference(after)]
-	const answer = { people: [...after], lost }
+	const answer = {
+		people: [...after],
+		lost,
+		files: files.map(file => file.path).sort(),
+		update: old.length
+			? Math.max(...old.map(item => item.version)) + 1
+			: null,
+	}
 	if (!agreed || !sameSet(agreed, answer.people))
 		return { ...answer, done: false }
 
 	const note = input.note.trim()
 	if (to.size) {
-		if (!note) throw new ShareError("Say what the key is for.")
+		if (kind === "key" && !note)
+			throw new ShareError("Say what the key is for.")
 		if (note.length > MAX_NOTE)
 			throw new ShareError(`Keep the note under ${MAX_NOTE} characters.`)
-		const [file] = await exportKey(cfg, person, input.name)
-		if (leaksValue(note, file!.data))
+		const [key] = kind === "key" ? await exportKey(cfg, person, name) : []
+		if (key && leaksValue(note, key.data))
 			throw new ShareError(
 				"That has the key itself in it, or part of it. Everyone you share it with sees it, so say only what the key is for.",
 			)
 	}
-	if (added) {
+	/** False: it reaches other people by now. */
+	const offer = async (scope: Scope) => {
 		const { pending } = await draftShare(
 			client,
 			cfg,
 			{ ...person, channel: "", threadTs: "" },
-			{ kind: "key", name: input.name, scope: added, note },
+			{ kind, name, scope, note },
 			true,
 		)
 		try {
 			await approve(client, cfg, pending)
+			return true
 		} catch (error) {
 			await dropStaged(pending.id)
-			if (error instanceof AudienceChanged)
-				return changeKeyShares(client, cfg, person, input)
+			if (error instanceof AudienceChanged) return false
 			throw error
 		}
 	}
+	if (added && !(await offer(added)))
+		return changeShares(client, cfg, person, input)
 	const affected = new Set([...before, ...after])
 	const ended: SharedItem[] = []
 	const moved: SharedItem[] = []
 	for (const { item, scope } of next) {
 		if (!store.items.includes(item)) continue
-		if (scope) item.note = note
+		if (scope && kind === "key") item.note = note
 		if (scope && sameScope(scope, item.scope)) continue
 		for (const { userId } of holders(store, item.id)) affected.add(userId)
 		for (const mount of Object.values(store.mounts))
 			if (mount.items.includes(item.id)) affected.add(mount.userId)
 		if (scope) {
+			await closeOffers(client, store, item, lost)
 			rescope(
 				store,
 				item,
@@ -1545,13 +1610,14 @@ export async function changeKeyShares(
 			)
 			moved.push(item)
 		} else {
+			await closeOffers(client, store, item)
 			revoke(store, item.id)
 			ended.push(item)
 		}
 	}
-	if (!(await saveShares())) throw new Error("couldn't save who has the key")
-	// It was in the environment of turns already running for them.
-	for (const item of [...ended, ...moved])
+	if (!(await saveShares())) throw new Error("couldn't save who has it")
+	// A key was in the environment of turns already running for them.
+	for (const item of kind === "key" ? [...ended, ...moved] : [])
 		await stopTurnsUsing(client, item, userId => !after.has(userId))
 	for (const item of ended)
 		await closeOtherCards(
@@ -1574,9 +1640,12 @@ export async function changeKeyShares(
 		client,
 		[...affected].map(userId => ({ teamId: person.teamId, userId })),
 	)
+	// Last, so nobody who just lost it is offered the new one.
+	for (const item of old)
+		if (store.items.includes(item)) await offer(item.scope)
 	await pruneContent(versionsInUse(store))
 	console.log(
-		`[shares] ${personKey(person)}: changed who has the key ${input.name} (${after.size} now, ${lost.length} fewer)`,
+		`[shares] ${personKey(person)}: changed who has the ${kind} ${name} (${after.size} now, ${lost.length} fewer)`,
 	)
 	return { ...answer, done: true }
 }
