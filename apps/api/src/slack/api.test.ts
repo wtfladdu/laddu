@@ -155,6 +155,36 @@ test("channel names resolve exactly and bot calls cannot impersonate a person", 
 	).rejects.toThrow("Unsupported argument")
 })
 
+test("scheduled Slack writes default to laddu while explicit user writes still use the connected account", async () => {
+	connection.mockResolvedValue({
+		token: "private-token",
+		scopes: ["chat:write"],
+		connectedAt: "today",
+	})
+	await callSlack(client, person, {
+		method: "chat.postMessage",
+		args: { channel: "#general", text: "scheduled report" },
+		as: "auto",
+		scheduled: true,
+	})
+	expect(apiCall).toHaveBeenLastCalledWith("chat.postMessage", {
+		channel: "C00000001",
+		text: "scheduled report",
+	})
+	apiCall.mockClear()
+	await callSlack(client, person, {
+		method: "chat.postMessage",
+		args: { channel: "#general", text: "explicit user report" },
+		as: "user",
+		scheduled: true,
+	})
+	expect(apiCall).toHaveBeenLastCalledWith("chat.postMessage", {
+		token: "private-token",
+		channel: "C00000001",
+		text: "explicit user report",
+	})
+})
+
 test("missing scopes produce reconnect guidance without discarding a valid token", async () => {
 	connection.mockResolvedValue({
 		token: "private-token",

@@ -328,7 +328,7 @@ export function pendingApprovalsInThread(
 	return [...counts]
 		.map(
 			([userId, count]) =>
-				`${count} ${count === 1 ? "request is" : "requests are"} waiting for <@${userId}>. Only <@${userId}> can choose Allow or Don’t allow on ${count === 1 ? "that card" : "those cards"} in this thread.`,
+				`${count} ${count === 1 ? "request is" : "requests are"} waiting for <@${userId}>. This request belongs to <@${userId}>. Only <@${userId}> can choose Allow or Don’t allow on ${count === 1 ? "that card" : "those cards"} in this thread.`,
 		)
 		.join("\n")
 }

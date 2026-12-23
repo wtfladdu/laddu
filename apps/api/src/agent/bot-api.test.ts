@@ -8,6 +8,7 @@ const dataDir = (await Bun.$`mktemp -d`.text()).trim()
 const previousDataDir = Bun.env.DATA_DIR
 Bun.env.DATA_DIR = dataDir
 const { callerCredential, startBotApi } = await import("./bot-api")
+const { takeScheduledPosts } = await import("../inflight")
 const { sendDesktopLink } = await import("./desktop")
 const { oauthCallback } = await import("../slack/user-tokens")
 const microsoft = await import("../integrations/microsoft")
@@ -180,6 +181,32 @@ test("scheduled runs cannot start sign-in or send an unconnected DM", async () =
 	expect(response.status).toBe(400)
 	expect(posts).toHaveLength(0)
 	expect(opens).toHaveLength(0)
+})
+
+test("scheduled Slack API writes with auto identity use laddu without opening a person approval", async () => {
+	const response = await fetch(`${api.url}/slack/api`, {
+		method: "POST",
+		headers: {
+			"content-type": "application/json",
+			"x-laddu-caller": callerCredential({ ...caller, scheduled: true }),
+		},
+		body: JSON.stringify({
+			method: "chat.postMessage",
+			args: { channel: caller.channel, text: "scheduled report" },
+			as: "auto",
+		}),
+	})
+	expect(response.status).toBe(200)
+	expect(slackCalls).toEqual([
+		{
+			method: "chat.postMessage",
+			args: { channel: caller.channel, text: "scheduled report" },
+		},
+	])
+	expect(posts).toHaveLength(0)
+	expect(takeScheduledPosts({ ...caller, scheduled: true })).toEqual([
+		"scheduled report",
+	])
 })
 
 test("invalid messages do not start sign-in", async () => {
