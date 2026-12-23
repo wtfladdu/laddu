@@ -1,0 +1,84 @@
+#!/usr/bin/env bun
+const helper = (await Bun.file("/opt/laddu/runtime/research-lib.ts").exists())
+	? "/opt/laddu/runtime/research-lib.ts"
+	: new URL("./research-lib.ts", import.meta.url).pathname
+const { validateRow } = await import(helper)
+type ResearchRow = import("./research-lib.ts").ResearchRow
+
+const help = `research — validate prospect research before reporting it
+
+Usage:
+  research validate <json-file|->
+
+Input is one row or {"rows": [row, ...]}. A row has:
+  {"name", "sources": ["source"], "attempts": [{"source", "outcome", "detail"}],
+   "evidence": {"identity", "role", "company", "corroboratingSources", "contact"}}
+
+Outcomes are found, not_found, source_blocked, account_not_connected, quota_exhausted,
+and not_attempted. A no-match is valid only after every configured source was attempted.
+Scores use identity (0–3), role (−1–2), company (−1–2), contact reliability (0–2), and
+corroboration (0–1). Red means contradictory evidence or 0–3, Green means 7–10 with a ready
+contact, and Gray is the remaining range.
+The output includes machine-readable status, score, category, contact labels, and Slack text.`
+
+const fail = (message: string): never => {
+	console.error(`error: ${message}`)
+	process.exit(1)
+}
+
+const input = async (path: string) =>
+	path === "-"
+		? await new Response(Bun.stdin.stream()).text()
+		: await Bun.file(path).text()
+
+const main = async () => {
+	const [, , command, path] = Bun.argv
+	if (command === "--help" || command === "-h" || command === "help") {
+		console.log(help)
+		return
+	}
+	if (command !== "validate" || !path) fail(help)
+	let parsed: unknown
+	try {
+		parsed = JSON.parse(await input(path))
+	} catch (error) {
+		fail(
+			`input is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
+		)
+	}
+	const rows = Array.isArray(parsed)
+		? parsed
+		: parsed &&
+			  typeof parsed === "object" &&
+			  Array.isArray((parsed as { rows?: unknown }).rows)
+			? (parsed as { rows: unknown[] }).rows
+			: [parsed]
+	if (!rows.length) fail("input must contain at least one row")
+	const results = rows.map((row, index) => {
+		if (!row || typeof row !== "object")
+			return { index, valid: false, errors: ["row must be an object"] }
+		try {
+			return { index, ...validateRow(row as ResearchRow) }
+		} catch (error) {
+			return {
+				index,
+				valid: false,
+				errors: [
+					error instanceof Error ? error.message : String(error),
+				],
+			}
+		}
+	})
+	console.log(
+		JSON.stringify(
+			{ valid: results.every(result => result.valid), results },
+			null,
+			2,
+		),
+	)
+	if (results.some(result => !result.valid)) process.exit(2)
+}
+
+void main().catch(error =>
+	fail(error instanceof Error ? error.message : String(error)),
+)

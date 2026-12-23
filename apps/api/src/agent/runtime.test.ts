@@ -1,21 +1,24 @@
 import { expect, test } from "bun:test"
 
-for (const tool of ["desktop", "memory", "recall", "tailnet"]) {
+for (const tool of ["desktop", "memory", "recall", "research", "tailnet"]) {
 	test.each(["--help", "-h", "help"])(
 		`${tool} %s exits successfully without touching user data`,
 		async flag => {
 			const command = Bun.fileURLToPath(
 				new URL(`../../runtime/${tool}`, import.meta.url),
 			)
-			const child = Bun.spawn(["python3", command, flag], {
-				env: {
-					...Bun.env,
-					LADDU_HISTORY_DIR: "/dev/null/history",
-					LADDU_MEMORY_DIR: "/dev/null/memory",
+			const child = Bun.spawn(
+				[tool === "research" ? Bun.argv[0]! : "python3", command, flag],
+				{
+					env: {
+						...Bun.env,
+						LADDU_HISTORY_DIR: "/dev/null/history",
+						LADDU_MEMORY_DIR: "/dev/null/memory",
+					},
+					stdout: "pipe",
+					stderr: "pipe",
 				},
-				stdout: "pipe",
-				stderr: "pipe",
-			})
+			)
 			const [code, stdout, stderr] = await Promise.all([
 				child.exited,
 				new Response(child.stdout).text(),
