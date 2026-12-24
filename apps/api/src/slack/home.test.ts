@@ -239,3 +239,48 @@ test("short skills keep one field and oversized skills cannot save a partial cop
 		skillEditView({ ...skill, body: "x".repeat(250000) }).submit,
 	).toBeUndefined()
 })
+
+test("the Home tab shows proactive work with a way to pause, change and stop each part", async () => {
+	const { proactiveSection } = await import("./home")
+	const { pauseProactive, startWatch, turnOnInbox } =
+		await import("./proactive")
+	const { listJobs } = await import("../scheduler")
+	const person = {
+		teamId: `T_${crypto.randomUUID().slice(0, 8)}`,
+		userId: "U_ANA",
+	}
+	const config = { proactiveDailyRuns: 48 } as BotConfig
+	const client = {
+		users: { info: async () => ({ user: { tz: "UTC" } }) },
+	} as never
+	const place = { channel: "D_ANA", threadTs: "1.2" }
+	const page = async () =>
+		JSON.stringify(await proactiveSection(config, client, person))
+	expect(await page()).toContain("home_inbox_on")
+	expect(await page()).toContain("No watches")
+
+	await turnOnInbox(client, config, person, place, "UTC")
+	await startWatch(config, person, place, {
+		task: "Tell me when it's live",
+		name: "Deploy <41>",
+		timezone: "UTC",
+		watch: {},
+	})
+	const jobs = await listJobs(person.teamId, person.userId)
+	const shown = await page()
+	for (const job of jobs) expect(shown).toContain(`pause|${job.id}`)
+	expect(shown).toContain("Deploy &lt;41&gt;")
+	expect(shown).toContain("Stop watching")
+	expect(shown).toContain("Edit what matters")
+	expect(shown).toContain("Pause all")
+	expect(shown).toContain("home_quiet")
+	await pauseProactive(person, true)
+	expect(await page()).toContain("Resume all")
+	expect(
+		await proactiveSection(
+			{ proactiveDailyRuns: 0 } as BotConfig,
+			client,
+			person,
+		),
+	).toEqual([])
+})

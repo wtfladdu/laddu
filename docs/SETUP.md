@@ -402,6 +402,7 @@ The service decides who may click: `ALLOWED_SLACK_USERS` doesn't apply.
 | `CODEX_WORKDIR`          | `agent-home`            | Codex's working directory; its `AGENTS.md` is the persona                                                        |
 | `CONTEXT_MESSAGES`       | `20`                    | Channel messages read before a top-level tag                                                                     |
 | `MEMORY_REVIEW_EVERY`    | `3`                     | Turns per person between background memory reviews; `"0"` turns them off                                         |
+| `PROACTIVE_DAILY_RUNS`   | `48`                    | Most watch and inbox checks a day per person, on their own plan; `"0"` turns them off                            |
 | `TRIGGER_EMOJI`          | `robot_face`            | Reacting with this emoji to a message asks laddu to handle it                                                      |
 | `INTERACTION_FORWARDS` | none | `prefix=url,…`: clicks and forms whose action or callback ID starts with the prefix go to that service; see above |
 | `INTERACTION_FORWARD_SECRET` | none | Signs those requests; required with `INTERACTION_FORWARDS` |

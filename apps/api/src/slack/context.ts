@@ -120,6 +120,8 @@ export type Trigger = {
 	/** For `answer`: the ID of what was answered, when several answers can come to one thread. */
 	answerId?: string
 	keyChoice?: KeyChoice
+	/** This turn does the first job they picked from the welcome (onboarding.ts): which attempt. */
+	firstJob?: string
 	/**
 	 * For `command`/`shortcut`: what they typed. For `reaction`: the emoji's name. For `answer`:
 	 * their answer to a question laddu asked with `slack ask`.

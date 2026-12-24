@@ -69,6 +69,8 @@ apps/
                        `slack`, `desktop link`, `appearance`, `share`), signed per turn
       agent/desktop.ts laddu's computer, bot side: signed watch/control links, viewer gateway, idle stop
       scheduler.ts     scheduled tasks: store, cron/time-zone maths, 30-second check
+      proactive.ts     watches and inbox checks: limits, each person's switch, quiet hours, count and log
+      inbox.ts         each person's event inbox: Slack messages waiting for the next check
       integrations/microsoft.ts one Microsoft sign-in per person: device code, tokens per API
       integrations/azure-devops.ts Azure DevOps requests as the person
       integrations/codecommit.ts CodeCommit Git + PRs using each person's assigned host AWS profile
@@ -84,6 +86,8 @@ apps/
       slack/api.ts      Slack Free method catalog + bot/user identity and channel access checks
       slack/transfers.ts user-authorized file downloads and external uploads
       slack/automations.ts persisted event rules, delivery queue, retries and history
+      slack/onboarding.ts a new person's one welcome and the first job they pick from it
+      slack/proactive.ts fills the inboxes; runs watches and inbox checks
       slack/forms.ts    persistent button/modal forms; submissions run as their submitter
       slack/approvals.ts the person's Allow / Don't allow before risky actions as them
       agent/actions.ts which bot API requests need that OK, and which changed something outside
@@ -627,6 +631,60 @@ in "the thread" works there without knowing about it.
 
 It belongs to the person whose laddu opened it, as the checkout is in their container. What they write
 there needs no mention; anyone else who tags laddu gets their own, in a thread.
+
+## First job
+
+The first time someone opens laddu (its DM or Home tab, `app_home_opened`), it DMs them one welcome:
+"What should I handle for you?" with three or four ready-made jobs (`FIRST_JOBS` in
+`slack/onboarding.ts`; which ones depends on what the bot is set up with, and all of them carry on
+after the first result).
+
+- **Once per person.** `.data/onboarding.json` holds where each person is: `known`, `welcomed`,
+  `picked` or `done`. The welcome is claimed in the file before it's sent, and the claim is dropped
+  only when Slack answered that it refused the message, so no crash or lost answer can send two. The
+  first start with this feature marks everyone who already uses laddu as `known`.
+- **One account.** A job names the one account it needs (Slack, Microsoft or none). If it isn't
+  connected they get that sign-in in the thread, and connecting starts the job (`firstJob` on the
+  sign-in continuation). An AI plan they haven't connected is asked for by the turn itself, as ever.
+- **The first result.** The job runs once, straight away, as a normal turn in the welcome's thread
+  (`firstJob` on its trigger names the attempt). It's told to only look things up. When its answer is
+  in Slack the state becomes `done` and the repeating part is set up, with **Turn it off** under it.
+  Without an answer nothing is set up, and the welcome offers **Try again** and **Pick something
+  else**, which also work after a restart.
+
+## Proactive work
+
+Watches and the inbox check are scheduled jobs with a `proactive` field (`proactive.ts`), so listing,
+pausing, editing and removing them is what it is for any job, in Slack, on the Home tab and in the web
+app. `slack/proactive.ts` runs them; other jobs pass straight through it. They're personal and can't
+be shared.
+
+- **Watches** ("tell me when the deploy finishes", `schedule watch`). Each check is a fresh turn that
+  gets the task, its number, and the note the last check left. It answers `[SILENT]`, `[DONE]` with
+  the news, or a progress message (ten at most). It always ends: on `[DONE]`, at `until` (14 days at
+  most) or at `maxChecks`. The last check is told it's the last and reports how things stand. Because
+  everything is in `schedules.json`, a watch carries on after a restart.
+- **The inbox** (`schedule inbox on`, or Home). Off until they turn it on. `collectMessage` sees every
+  message event the bot gets and keeps the ones that mention them, or are in a channel they follow,
+  if they're in that channel (`.data/inbox.json`: 50 messages, three days). Answering in the
+  conversation, or deleting the message, takes it out. Every half hour, or once a day, a check looks
+  at everything waiting: first a low-effort turn that only sees the text and the person's checklist
+  (the job's task) and has no bot access, then a full turn for the ones it picked, which reads the
+  threads and DMs them. With nothing waiting there's no turn and no Slack call. Channel membership is
+  checked again before anything is read.
+- **The gate** before each check: their switch (**Pause all**), quiet hours, Slack's Do Not Disturb, a
+  usage or sign-in pause, and `PROACTIVE_DAILY_RUNS` (48 a day per person, on their own plan). A held
+  check isn't used up; the next one that may run picks up from there.
+- **No loops.** A run is counted before it starts, so one that takes the bot down still uses up its
+  check, and messages leave the inbox before the follow-up on them starts. After a failure the next
+  try waits 30 minutes, then an hour; the third failure in a row pauses it and says so once.
+  Scheduled runs can't start watches or change any of this. Bots' messages never reach an inbox.
+- **Stopping.** Pausing or removing the job, or **Pause all**, aborts a check that's running (`live`
+  in `scheduler.ts`) and nothing it found is posted.
+- **What laddu did** lists the last 50 things, on the Home tab, in the web app and in
+  `schedule background status`.
+
+Azure DevOps and Microsoft 365 events aren't collected yet; a watch or scheduled task can look there.
 
 ## Scheduled tasks
 

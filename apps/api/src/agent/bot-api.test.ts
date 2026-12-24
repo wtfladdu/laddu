@@ -111,6 +111,7 @@ const api = startBotApi("127.0.0.1", {
 			tailnetUsers: new Map<string, string>(),
 		},
 		slackSignIn: settings,
+		proactiveDailyRuns: 48,
 		microsoft: {
 			clientId: "test-ms-client",
 			tenant: "organizations",
@@ -1677,4 +1678,92 @@ test("slack react is scoped to one successful attempt, even in the same thread",
 		}),
 	).rejects.toThrow("stopped")
 	expect((await react(stale, "eyes")).status).toBe(403)
+})
+
+/** Runs `schedule …` the way an agent in the container does. */
+async function schedule(args: string[], scheduled = false) {
+	const command = Bun.spawn(
+		[
+			"python3",
+			Bun.fileURLToPath(
+				new URL("../../runtime/schedule", import.meta.url),
+			),
+			...args,
+		],
+		{
+			env: {
+				...Bun.env,
+				LADDU_API: api.url,
+				LADDU_CALLER: callerCredential({ ...caller, scheduled }),
+				LADDU_TIMEZONE: "UTC",
+			},
+			stdout: "pipe",
+			stderr: "pipe",
+		},
+	)
+	const [out, problem, code] = await Promise.all([
+		new Response(command.stdout).text(),
+		new Response(command.stderr).text(),
+		command.exited,
+	])
+	return { code, out, problem }
+}
+
+test("an agent can start, see and stop a watch, within its bounds", async () => {
+	const watch = ["watch", "--task", "Tell me when build 41 is live"]
+	const started = await schedule([...watch, "--every", "10m", "--for", "2h"])
+	expect(started.code).toBe(0)
+	const id = /Watching (\w+):/.exec(started.out)![1]!
+	expect(started.out).toContain("every 10 minutes")
+	expect(started.out).toContain("0 of 12 checks used")
+	const listed = await schedule(["background", "status"])
+	expect(listed.out).toContain(id)
+	expect(listed.out).toContain("of 48")
+	expect((await schedule(["remove", id])).out).toContain(`Removed ${id}`)
+
+	const tooOften = await schedule([...watch, "--every", "1m"])
+	expect(tooOften.code).not.toBe(0)
+	expect(tooOften.problem).toContain("Give --every as 5m")
+	expect((await schedule([...watch, "--for", "30d"])).problem).toContain(
+		"at most 14 days",
+	)
+})
+
+test("an agent can set up the inbox, quiet hours and the pause", async () => {
+	const on = await schedule([
+		"inbox",
+		"on",
+		"--digest",
+		"17:00",
+		"--checklist",
+		"Only deadlines.",
+	])
+	expect(on.out).toContain("daily at 17:00")
+	expect(on.out).toContain("Only deadlines.")
+	expect((await schedule(["inbox", "on", "--every", "3m"])).code).not.toBe(0)
+	expect(
+		(await schedule(["background", "quiet", "22:00-08:00"])).out,
+	).toContain("Quiet from 22:00 to 08:00")
+	expect((await schedule(["background", "quiet", "late"])).code).not.toBe(0)
+	await schedule(["background", "pause"])
+	const status = await schedule(["inbox", "status"])
+	expect(status.out).toContain("Proactive work: paused")
+	expect(status.out).toContain("22:00-08:00")
+	await schedule(["background", "resume"])
+	await schedule(["background", "quiet", "off"])
+	expect((await schedule(["inbox", "off"])).out).toContain("inbox is off")
+	expect((await schedule(["inbox", "status"])).out).toContain("No watches")
+})
+
+test("a run nobody asked for can't start more proactive work", async () => {
+	for (const args of [
+		["watch", "--task", "Keep going"],
+		["inbox", "on"],
+		["background", "resume"],
+	]) {
+		const refused = await schedule(args, true)
+		expect(refused.code).not.toBe(0)
+		expect(refused.problem).toContain("A scheduled run can't")
+	}
+	expect((await schedule(["background", "status"], true)).code).toBe(0)
 })

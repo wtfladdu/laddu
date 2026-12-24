@@ -49,7 +49,8 @@ import {
 	setPreferences,
 	switchAgent,
 } from "../preferences"
-import { listJobs, nextRun, removeJob, type Job } from "../scheduler"
+import { controls, quietOf, runsToday, setQuiet } from "../proactive"
+import { editJob, listJobs, nextRun, removeJob, type Job } from "../scheduler"
 import { sessionKey } from "../sessions"
 import type { AgentSessions } from "./agent-sessions"
 import {
@@ -57,7 +58,14 @@ import {
 	type AutomationRule,
 	type SlackAutomations,
 } from "./automations"
-import { userFirstName } from "./context"
+import { userFirstName, userTimezone } from "./context"
+import {
+	describeProactive,
+	inboxJob,
+	pauseProactive,
+	turnOffInbox,
+	turnOnInbox,
+} from "./proactive"
 import { cancelSignInContinuations, resumeAfterSignIn } from "./continuations"
 import { noticeClicked, systemName, type Where } from "./system"
 import * as slackSignIn from "./user-tokens"
@@ -872,7 +880,7 @@ function jobWhen(job: Job): string {
 async function scheduledSection(person: Person): Promise<Block[]> {
 	// Shared ones are listed with the channel's, under "Shared in your channels".
 	const jobs = (await listJobs(person.teamId, person.userId)).filter(
-		job => !job.shared,
+		job => !job.shared && !job.proactive,
 	)
 	return [
 		header(":alarm_clock:  Scheduled"),
@@ -896,6 +904,126 @@ async function scheduledSection(person: Person): Promise<Block[]> {
 				]),
 	]
 }
+
+const QUIET = ["20:00-08:00", "22:00-07:00", "22:00-08:00", "23:00-07:00"]
+
+/** What laddu does without being asked (#78): one switch, quiet hours, their inbox and watches. */
+export async function proactiveSection(
+	config: BotConfig,
+	client: WebClient,
+	person: Person,
+): Promise<Block[]> {
+	const limit = config.proactiveDailyRuns
+	if (!limit) return []
+	const [mine, jobs, timezone] = await Promise.all([
+		controls(person),
+		listJobs(person.teamId, person.userId),
+		userTimezone(client, person.userId),
+	])
+	const inbox = jobs.find(job => job.proactive?.kind === "inbox")
+	const watches = jobs.filter(job => job.proactive?.kind === "watch")
+	const quiet = mine.quiet ? `${mine.quiet.from}-${mine.quiet.to}` : "off"
+	const paused = (job: Job) =>
+		job.paused ? ":double_vertical_bar:  _Paused_  ·  " : ""
+	const menu = (job: Job, options: [string, string][]) => ({
+		type: "overflow",
+		action_id: "home_proactive_job",
+		options: [
+			[job.paused ? "Resume" : "Pause", job.paused ? "resume" : "pause"],
+			...options,
+		].map(([text, operation]) => ({
+			text: plain(text!),
+			value: `${operation}|${job.id}`,
+		})),
+	})
+	return [
+		header(":eyes:  Proactive"),
+		row(
+			mine.paused
+				? `:double_vertical_bar:  *Paused*\nNothing below runs until you resume it.`
+				: `${ON}  *On*\n${runsToday(mine, timezone, limit)} of ${limit} checks used today. They run on your plan.`,
+			mine.paused
+				? button("Resume all", "home_proactive", "resume", {
+						style: "primary",
+					})
+				: button("Pause all", "home_proactive", "pause"),
+		),
+		inbox
+			? row(
+					`*Inbox check*\n${paused(inbox)}${describeProactive(inbox)}`,
+					menu(inbox, [
+						["Edit what matters…", "edit"],
+						["Turn off", "off"],
+					]),
+				)
+			: row(
+					`*Inbox check*\n${OFF}  Off. ${systemName()} can look through messages that mention you, in channels it's in, and DM you only the ones that need you.`,
+					button("Turn on", "home_inbox_on", "on", {
+						style: "primary",
+					}),
+				),
+		...watches.map(job =>
+			row(
+				`*${escape(job.name)}*\n${paused(job)}${describeProactive(job)}`,
+				menu(job, [["Stop watching", "remove"]]),
+			),
+		),
+		...(watches.length
+			? []
+			: [
+					hint(
+						`No watches. Ask ${systemName()}, e.g. _“watch this deploy and tell me when it's done”_.`,
+					),
+				]),
+		row(
+			"*Quiet hours*\nNothing here runs then, or while Slack's Do Not Disturb is on.",
+			select(
+				"home_quiet",
+				[
+					{ text: "None", value: "off" },
+					...[
+						...new Set([
+							...QUIET,
+							...(quiet === "off" ? [] : [quiet]),
+						]),
+					].map(value => ({
+						text: value.replace("-", " to "),
+						value,
+					})),
+				],
+				quiet,
+			),
+		),
+		{
+			type: "actions",
+			elements: [
+				button(`What ${systemName()} did`, "home_proactive_log", "log"),
+			],
+		},
+	]
+}
+
+const checklistView = (job: Job): types.ModalView => ({
+	type: "modal",
+	callback_id: "home_checklist_save",
+	title: plain("What matters"),
+	submit: plain("Save"),
+	close: plain("Cancel"),
+	blocks: [
+		{
+			type: "input",
+			block_id: "checklist",
+			label: plain(`When should ${systemName()} tell you?`),
+			element: {
+				type: "plain_text_input",
+				action_id: "value",
+				multiline: true,
+				max_length: 3000,
+				initial_value: job.task.slice(0, 3000),
+			},
+		},
+	],
+})
 
 type Rule = {
 	id: string
@@ -1319,6 +1447,7 @@ function buildTab(
 				"Working now",
 				() => workingSection(client, agentSessions, person),
 			],
+			["Proactive", () => proactiveSection(config, client, person)],
 			["Scheduled", () => scheduledSection(person)],
 			["Automations", () => automationsSection(automations, person)],
 			["Shared", () => sharedSection(client, automations, person)],
@@ -2229,6 +2358,80 @@ export function registerHome(app: App, given: Deps) {
 	})
 	control("home_job_remove", async ({ person, value }) => {
 		await removeJob(person.teamId, person.userId, value)
+	})
+	control("home_proactive", async ({ person, value }) =>
+		pauseProactive(person, value === "pause"),
+	)
+	control("home_quiet", async ({ person, value }) =>
+		setQuiet(person, quietOf(value)),
+	)
+	control("home_inbox_on", async ({ person, client }) => {
+		if (await inboxJob(person)) return
+		// Its DM is where anything it asks them about goes, so it starts with a message there.
+		const sent = await client.chat.postMessage({
+			channel: person.userId,
+			text: `Your inbox check is on. ${systemName()} looks through messages that mention you, in channels it's in, and DMs you only the ones that need you. Change what matters, or turn it off, under Proactive on the Home tab.`,
+		})
+		await turnOnInbox(
+			client,
+			config,
+			person,
+			{ channel: sent.channel!, threadTs: sent.ts! },
+			await userTimezone(client, person.userId),
+		)
+	})
+	control("home_proactive_job", async ({ person, client, value, body }) => {
+		const [operation, id] = value.split("|") as [string, string]
+		const job = (await listJobs(person.teamId, person.userId)).find(
+			job => job.id === id && job.proactive,
+		)
+		if (!job) return "That one has already ended."
+		if (operation === "off") return void (await turnOffInbox(person))
+		if (operation === "edit")
+			return void (await client.views.open({
+				trigger_id: body.trigger_id,
+				view: checklistView(job),
+			}))
+		await manageJob(client, person, id, { operation })
+	})
+	control("home_proactive_log", async ({ person, client, body }) =>
+		popup(client, body.trigger_id, "Activity", async () => {
+			const log = (await controls(person)).log ?? []
+			return {
+				type: "modal",
+				title: plain("Activity"),
+				close: plain("Close"),
+				blocks: log.length
+					? log
+							.slice(-30)
+							.reverse()
+							.map(({ at, name, what }) =>
+								row(
+									`*${escape(clip(name, 100))}*  ·  ${slackTime(new Date(at))}\n${escape(what)}`,
+								),
+							)
+					: [hint("Nothing yet.")],
+			}
+		}),
+	)
+	app.view("home_checklist_save", async ({ ack, body, view, client }) => {
+		const person = viewPerson(body)
+		if (!isAllowed(person.userId)) return ack()
+		const task = view.state.values.checklist?.value?.value?.trim()
+		if (!task)
+			return ack({
+				response_action: "errors",
+				errors: { checklist: "Say what matters." },
+			})
+		await ack()
+		await saved(client, person, async () => {
+			const job = await inboxJob(person)
+			if (!job)
+				return "Your inbox check is off now, so nothing was saved."
+			await editJob(job.id, stored => {
+				if (stored) stored.task = task
+			})
+		})
 	})
 	control("home_rule", async ({ person, value }) => {
 		const [operation, id] = value.split("|") as [string, string]

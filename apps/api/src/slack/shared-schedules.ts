@@ -163,6 +163,11 @@ export async function jobShareable(
 			`It's already shared in <#${job.channel}>.`,
 			409,
 		)
+	if (job.proactive)
+		throw new SlackToolError(
+			"Watches and inbox checks are personal; only ordinary scheduled tasks can be shared.",
+			409,
+		)
 	if (!/^[CG]/.test(job.channel) || job.post === "dm")
 		throw new SlackToolError(
 			"Only a task that posts in a channel (or a thread in one) can be shared to it; this one posts in a DM.",
@@ -364,7 +369,14 @@ export async function manageJob(
 				stored => stillShared(stored, person.userId),
 				stored => {
 					if (operation === "pause") stored.paused = true
-					else delete stored.paused
+					else {
+						delete stored.paused
+						// A fresh start for one that was paused after failing.
+						if (stored.proactive) {
+							delete stored.failures
+							delete stored.proactive.retryAt
+						}
+					}
 				},
 			)
 			return `${operation === "pause" ? "Paused" : "Resumed"} ${id}.`
@@ -383,6 +395,12 @@ export async function manageJob(
 			const name =
 				typeof input.name === "string" ? input.name.trim() : undefined
 			const when = newTime(input, job.timezone)
+			if (when && job.proactive)
+				throw new SlackToolError(
+					job.proactive.kind === "inbox"
+						? "Change how often with `schedule inbox on --every …` or `--digest …`."
+						: "A watch keeps its timing: remove it and start a new one.",
+				)
 			if (task === undefined && name === undefined && !when)
 				throw new SlackToolError(
 					"Give a new task, name, time or a mix.",

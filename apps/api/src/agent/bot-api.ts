@@ -90,6 +90,12 @@ import {
 	manageJob,
 	runnerCheck,
 } from "../slack/shared-schedules"
+import {
+	manageProactive,
+	proactiveStatus,
+	startWatch,
+} from "../slack/proactive"
+import { userTimezone } from "../slack/context"
 import { systemName } from "../slack/system"
 import { sendDesktopLink } from "./desktop"
 import { refreshHome } from "../slack/home"
@@ -203,6 +209,8 @@ type NewJob = {
 	at?: string
 	post?: string
 	timezone?: string
+	/** `schedule watch`: how often, for how long and how many checks at most. */
+	watch?: unknown
 }
 
 async function handleSchedule(
@@ -213,6 +221,37 @@ async function handleSchedule(
 ): Promise<Response> {
 	const { teamId, userId } = caller
 	const person = { teamId, userId }
+	const place = { channel: caller.channel, threadTs: caller.threadTs }
+	if (id === "inbox" || id === "background") {
+		const timezone = await userTimezone(deps.client, userId)
+		if (request.method === "GET")
+			return reply(
+				200,
+				await proactiveStatus(deps.config, person, timezone),
+			)
+		if (caller.scheduled)
+			return reply(403, "A scheduled run can't change proactive work.")
+		const body = await request.json().catch(() => null)
+		try {
+			return reply(
+				200,
+				await manageProactive(
+					deps.client,
+					deps.config,
+					person,
+					place,
+					id,
+					{
+						...(object(body) ? body : {}),
+						timezone,
+					},
+				),
+			)
+		} catch (error) {
+			const failure = slackFailure(error)
+			return reply(failure.status, failure.message)
+		}
+	}
 	if (request.method === "GET") {
 		const listing = await listForPerson(deps.client, person)
 		return reply(200, listing || "No scheduled tasks.")
@@ -255,6 +294,18 @@ async function handleSchedule(
 		)
 	const timezone =
 		body.timezone && validTimezone(body.timezone) ? body.timezone : "UTC"
+	if (object(body.watch)) {
+		const started = await startWatch(deps.config, person, place, {
+			task,
+			name: body.name,
+			post: body.post,
+			timezone,
+			watch: body.watch,
+		})
+		return typeof started === "string"
+			? reply(400, started)
+			: reply(200, started.text)
+	}
 	const post = (["thread", "channel", "dm"] as const).find(
 		where => where === (body.post ?? "thread"),
 	)

@@ -33,6 +33,8 @@ import { settingsApi } from "./web/settings"
 import { skillsApi } from "./web/skills"
 import { SlackAutomations } from "./slack/automations"
 import { SlackForms } from "./slack/forms"
+import { markExistingPeople } from "./slack/onboarding"
+import { proactiveRunner } from "./slack/proactive"
 import { setSystemName } from "./slack/system"
 import { runnerCheck, sharedScheduleRunner } from "./slack/shared-schedules"
 
@@ -149,16 +151,21 @@ await Promise.all([
 	loadCodeChannels(),
 ])
 
+await markExistingPeople(auth.team_id!)
+
 // Park the previous process’s turns before a reconnect can deliver new messages.
 await resumeInterrupted(app.client, config, auth.user_id!)
 await app.start()
-startScheduler(
-	sharedScheduleRunner(
-		app.client,
-		scheduledRunner(app.client, config),
-		canRun,
-	),
-)
+const scheduled = scheduledRunner(app.client, config)
+const shared = sharedScheduleRunner(app.client, scheduled, canRun)
+startScheduler({
+	...shared,
+	run: proactiveRunner(app.client, config, {
+		turn: scheduled.run,
+		others: shared.run,
+		allowed,
+	}),
+})
 await slack.automations.start()
 const who =
 	config.allowedUsers === "*"
