@@ -22,12 +22,6 @@ exec docker exec -i -e LADDU_CALLER -e LADDU_KEY_CHOICE -e LADDU_API -e LADDU_TI
   } > "$config/CLAUDE.md" &&
   mkdir -p "$HOME/.local/bin" && ln -sfn /opt/laddu/runtime/bin/* "$HOME/.local/bin/" &&
   export PATH="$HOME/.local/bin:$PATH" &&
-  find "$config/skills" -mindepth 1 -maxdepth 1 -type l -delete &&
-  for source in /opt/laddu/persona/skills "$notes/skills.local" "$CODEX_HOME/skills"; do
-    for skill in "$source"/*/; do
-      if [ -f "$skill/SKILL.md" ]; then ln -sfn "${skill%/}" "$config/skills/$(basename "$skill")"; fi
-    done
-  done &&
   for key in "$HOME"/.laddu/keys/*; do
     case "${key##*/}" in [A-Z]*) case "${key##*/}" in *[!A-Z0-9_]*) ;; *) export "${key##*/}=$(cat "$key")" 2>/dev/null || true ;; esac ;; esac
   done &&
@@ -42,7 +36,7 @@ exec docker exec -i -e LADDU_CALLER -e LADDU_KEY_CHOICE -e LADDU_API -e LADDU_TI
       unset "$name" 2>/dev/null || true
     fi
   done &&
-  { /opt/laddu/runtime/bin/share link-skills "$config/skills" --flat || true; } &&
+  /opt/laddu/runtime/bin/share link-skills "$config/skills" --own all &&
   { [ -f "$HOME/.laddu/claude-mcp.json" ] || connections sync; } &&
   printf "#!/bin/sh\nsetsid desktop exec chromium --app=\"\$1\" >/dev/null 2>&1 &\n(sleep 3; desktop exec wmctrl -r Claude -b add,fullscreen) >/dev/null 2>&1 &\n" > "$HOME/.laddu/browser" &&
   chmod +x "$HOME/.laddu/browser" &&

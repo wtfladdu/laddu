@@ -711,7 +711,9 @@ Adapted from [Hermes Agent](https://github.com/nousresearch/hermes-agent) (MIT, 
   publisher (`sales/lead-research (@kamal)`) only when two shares a person sees would read the
   same (`qualifiedNames`). Before every turn the wrappers run `share link-skills`, which links
   shared skills in for each agent (by `index.json`'s paths) under names still free: personal,
-  built-in and team skills take priority by default. Shared skills follow the current channel,
+  built-in and team skills take priority by default. For Claude Code, Antigravity and OpenCode it
+  links the person's own skills too. A person's turns share those folders and can start together,
+  so setups take turns (a lock on the parent folder) and change only the links that differ. Shared skills follow the current channel,
   then 1:1, other channels and Everyone. In Home → Skills, **Compare** shows file-level changes
   against the offered or pinned version after a live membership check. A preview leaves the
   subscription and files alone. After acceptance, **Use shared** selects that share by ID across conversations
