@@ -866,6 +866,7 @@ export type TurnInput = {
 	sourceVersion?: string
 	/** Original request, only if the same person’s message is still visible and unchanged. */
 	recoveryVerified?: boolean
+	hasPriorReply?: boolean
 	/** Confirmed bot messages in the gap between a Slack write and a checkpoint. */
 	priorReplies?: string[]
 }
@@ -876,6 +877,7 @@ export type TurnInput = {
  */
 export async function buildTurnInput(options: {
 	recovery?: Checkpoint
+	nudge?: boolean
 	client: WebClient
 	trigger: Trigger
 	session: Session | undefined
@@ -897,6 +899,16 @@ export async function buildTurnInput(options: {
 		getToken,
 	)
 	const source = seen.find(message => message.ts === trigger.ts)
+	const priorReply =
+		options.nudge &&
+		seen.findLast(
+			message =>
+				message.user === trigger.userId &&
+				message.ts !== trigger.ts &&
+				message.ts !== trigger.threadTs &&
+				(message.text?.replace(/<@[^>]+>/g, "").trim() ||
+					message.files?.length),
+		)
 	const prior =
 		options.recovery &&
 		seen.find(message => message.ts === options.recovery!.sourceTs)
@@ -1016,17 +1028,19 @@ export async function buildTurnInput(options: {
 	const ask =
 		options.recovery && recoverySource
 			? recoveryRequest(options.recovery, recoverySource)
-			: trigger.via === "reaction"
-				? `${requester} reacted with :${request}: to the last message above, asking you to handle it on their behalf. Respond to that message.`
-				: trigger.via === "command"
-					? `${requester} asked you with the /${commandName()} command: "${request}". Respond to that request.`
-					: trigger.via === "shortcut"
-						? `${requester} used "Ask ${systemName()}" on the last message above${request ? ` and asked: "${request}"` : ", asking you to help with it"}. Respond to that.`
-						: trigger.via === "answer"
-							? `${requester} answered the question you asked them in this thread. ${request} Carry on with what you were doing.`
-							: trigger.untagged === "group"
-								? `The last message, from ${requester}, didn't tag you, and others are involved here. Decide whether it's meant for you: said to you, a follow-up to what you said or did here, or asking you to act on or notify someone else (e.g. "inform @Name", "DM @Name", "check what @Name said"). If it is, respond to it. Only if they're talking directly to someone else or among themselves (e.g. "@Name what do you think?"), reply with exactly ${SKIP} and nothing else, without running any commands.`
-								: `Respond to the last message, from ${requester}.`
+			: options.nudge
+				? `${requester} wants you to pick up the conversation. Look back at their last substantive message${priorReply ? " and the replies since then" : " or the thread opener"} in this visible thread, even if they forgot to tag you. Compare what they asked with what actually reached Slack. Give the missing answer or draft, not a greeting or just an approval status. If unclear, ask one specific question. Earlier messages are context only. This follow-up grants no approval. Do not send, retry or perform outside actions, or reveal private drafts.`
+				: trigger.via === "reaction"
+					? `${requester} reacted with :${request}: to the last message above, asking you to handle it on their behalf. Respond to that message.`
+					: trigger.via === "command"
+						? `${requester} asked you with the /${commandName()} command: "${request}". Respond to that request.`
+						: trigger.via === "shortcut"
+							? `${requester} used "Ask ${systemName()}" on the last message above${request ? ` and asked: "${request}"` : ", asking you to help with it"}. Respond to that.`
+							: trigger.via === "answer"
+								? `${requester} answered the question you asked them in this thread. ${request} Carry on with what you were doing.`
+								: trigger.untagged === "group"
+									? `The last message, from ${requester}, didn't tag you, and others are involved here. Decide whether it's meant for you: said to you, a follow-up to what you said or did here, or asking you to act on or notify someone else (e.g. "inform @Name", "DM @Name", "check what @Name said"). If it is, respond to it. Only if they're talking directly to someone else or among themselves (e.g. "@Name what do you think?"), reply with exactly ${SKIP} and nothing else, without running any commands.`
+									: `Respond to the last message, from ${requester}.`
 	const scope = [
 		"<slack-request-context>",
 		`Workspace: ${trigger.teamId}`,
@@ -1070,6 +1084,7 @@ export async function buildTurnInput(options: {
 		linked: linked
 			.filter(conversation => "messages" in conversation)
 			.map(conversation => linkKey(conversation.link)),
+		hasPriorReply: Boolean(priorReply),
 		empty: !trigger.via && !request && messages.length === 0,
 		sourceVersion: source ? messageVersion(source) : undefined,
 		...(options.recovery
