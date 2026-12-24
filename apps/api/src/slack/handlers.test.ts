@@ -1924,6 +1924,9 @@ test("explicit @mention steered into a quiet group turn promotes status and surf
 		const mentionTs = `1793300002.${String(sequence).padStart(6, "0")}`
 		const client = {
 			apiCall,
+			users: {
+				info: mock(async () => ({ user: { real_name: "Kamal" } })),
+			},
 			reactions: { add: reactAdd },
 			conversations: {
 				replies: mock(async () => ({
@@ -2015,10 +2018,8 @@ test("explicit @mention steered into a quiet group turn promotes status and surf
 		releaseTurn()
 		await done
 		expect(reply.finish).toHaveBeenCalledWith(
-			expect.stringContaining(
-				"I'm working for <@U_PERSON> in this thread.",
-			),
-			"Codex",
+			"Here is your WhatsApp draft.",
+			"Codex · Working for Kamal, with only their memory and files",
 		)
 	} finally {
 		for (const spy of extraSpies) spy.mockRestore()
@@ -3687,5 +3688,129 @@ test("a scheduled run that hits a usage limit after the agent started acting isn
 		clearUsagePause(person, "agy")
 		runSpy.mockRestore()
 		configSpy.mockRestore()
+	}
+})
+
+test("someone joining a colleague's thread gets the streamed answer once, with whose laddu it is in the footer", async () => {
+	serialized.mockImplementation(async (_key, task) => task())
+	const answer = "PR #239 is ready to merge."
+	const joiner = "U_JOINER"
+	let finished!: () => void
+	const done = new Promise<void>(resolve => {
+		finished = resolve
+	})
+	const threadTs = `1793400000.${String(++sequence).padStart(6, "0")}`
+	const accept = () => mock(async (_args: unknown) => ({ ok: true }))
+	const chat = {
+		startStream: mock(async (_args: unknown) => ({
+			ok: true,
+			ts: "14.001",
+		})),
+		appendStream: accept(),
+		stopStream: accept(),
+		postMessage: accept(),
+	}
+	const spies = [
+		spyOn(agents, "runTurn").mockImplementation(
+			async ({ onStep, onText }) => {
+				onStep?.({ id: "s1", title: "Checking", status: "complete" })
+				await Bun.sleep(20)
+				onText?.(answer)
+				await Bun.sleep(350)
+				return {
+					threadId: "t-join",
+					text: answer,
+					files: [],
+					skipped: [],
+				}
+			},
+		),
+		spyOn(sessions, "getSession").mockResolvedValue(undefined),
+		spyOn(sessions, "saveSession").mockResolvedValue(undefined),
+		spyOn(inflight, "markDone").mockImplementation(async () => finished()),
+		spyOn(context, "buildTurnInput").mockResolvedValue({
+			text: "is it done?",
+			transcript: "is it done?",
+			attachments: [],
+			linked: [],
+			place: "#sales",
+		}),
+		spyOn(context, "userTimezone").mockResolvedValue("UTC"),
+		spyOn(attachments, "downloadAttachments").mockResolvedValue([]),
+		spyOn(attachments, "uploadFiles").mockResolvedValue(undefined),
+		spyOn(learning, "afterTurn").mockResolvedValue(undefined),
+	]
+	try {
+		let onMention!: (args: unknown) => Promise<void>
+		registerHandlers(
+			{
+				event: (name: string, handler: typeof onMention) => {
+					if (name === "app_mention") onMention = handler
+				},
+				message: () => {},
+				action: () => {},
+				command: () => {},
+				shortcut: () => {},
+				view: () => {},
+			} as unknown as App,
+			{ allowedUsers: "*", agent: "codex" } as BotConfig,
+			botUserId,
+		)
+		await onMention({
+			event: {
+				channel: "C_JOIN",
+				user: joiner,
+				text: `<@${botUserId}> is it done?`,
+				ts: `${threadTs}9`,
+				thread_ts: threadTs,
+			},
+			client: {
+				chat,
+				apiCall: accept(),
+				reactions: { add: accept(), remove: accept() },
+				users: {
+					info: mock(async () => ({ user: { real_name: "Kamal" } })),
+				},
+				conversations: {
+					replies: mock(async () => ({
+						messages: [
+							{
+								ts: threadTs,
+								user: "U_JATIN",
+								text: "find leads",
+							},
+							{
+								ts: `${threadTs}1`,
+								user: botUserId,
+								text: "Here",
+							},
+						],
+					})),
+				},
+			},
+			context: { teamId: "T_TEAM" },
+		})
+		await done
+		const sent = JSON.stringify(
+			[chat.startStream, chat.appendStream, chat.stopStream].map(
+				call => call.mock.calls,
+			),
+		)
+		expect(sent.split(answer)).toHaveLength(2)
+		expect(chat.postMessage).not.toHaveBeenCalled()
+		expect(chat.stopStream.mock.calls.at(-1)![0]).toMatchObject({
+			blocks: [
+				{
+					type: "context",
+					elements: [
+						{
+							text: "Codex · Working for Kamal, with only their memory and files",
+						},
+					],
+				},
+			],
+		})
+	} finally {
+		for (const spy of spies) spy.mockRestore()
 	}
 })

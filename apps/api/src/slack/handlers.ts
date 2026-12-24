@@ -1111,8 +1111,14 @@ async function handle(
 				: (result.reaction?.name ?? answer.reaction)
 			const only =
 				keyRequested || !!answer.reaction || !!result.reaction?.only
+			// In the footer, not the answer: the answer may be on screen already, and text put before it
+			// would make it a different answer, posted again.
 			const boundaryNote = trigger.handoff
-				? `I'm working for ${await userName(client, trigger.userId).catch(() => `<@${trigger.userId}>`)} in this thread. I can use their private memory and files, not anyone else's.`
+				? await userName(client, trigger.userId).then(
+						name =>
+							`Working for ${name}, with only their memory and files`,
+						() => "",
+					)
 				: ""
 			if (reaction) {
 				if (
@@ -1125,18 +1131,19 @@ async function handle(
 				)
 					await react(client, trigger.channel, trigger.ts, "+1")
 			}
-			if (only || (!boundaryNote && direct.matches(answer.text)))
-				await reply.discard()
+			if (only || direct.matches(answer.text)) await reply.discard()
 			else {
-				const footer = showAttribution
-					? formatAttribution(
-							result.attribution ?? currentAttribution,
-						)
-					: undefined
-				await reply.finish(
-					[boundaryNote, answer.text].filter(Boolean).join("\n\n"),
-					footer,
-				)
+				const footer = [
+					showAttribution
+						? formatAttribution(
+								result.attribution ?? currentAttribution,
+							)
+						: "",
+					boundaryNote,
+				]
+					.filter(Boolean)
+					.join(" · ")
+				await reply.finish(answer.text, footer || undefined)
 			}
 			void afterTurn(
 				config,
@@ -1148,9 +1155,7 @@ async function handle(
 					messages: [turn.transcript, ...steered.lines].join("\n"),
 					reply: only
 						? `(reacted :${reaction}:)`
-						: [boundaryNote, answer.text]
-								.filter(Boolean)
-								.join("\n\n") ||
+						: answer.text ||
 							`(sent files: ${result.files.map(file => file.name).join(", ")})`,
 				},
 			).catch(error =>

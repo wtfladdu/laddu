@@ -135,6 +135,15 @@ export function chunkMarkdown(
 	return chunks
 }
 
+/** What's left of an answer after the part already streamed; undefined if that was other text. */
+function unstreamed(answer: string, streamed: string): string | undefined {
+	const shown = streamed.trimStart()
+	const full = answer.trimStart()
+	if (!shown) return undefined
+	if (full.startsWith(shown)) return full.slice(shown.length)
+	return full.trimEnd() === shown.trimEnd() ? "" : undefined
+}
+
 const clip = (text: string, max: number) =>
 	text.length > max ? `${text.slice(0, max - 1)}…` : text
 
@@ -623,7 +632,14 @@ async function openStream(
 		return ts
 	}
 	let streamedChars = 0
+	// What Slack accepted of the current answer, across messages it rolled over to: `finish` sends
+	// only what follows it, so it must never have a gap.
 	let streamedSegment = ""
+	// Slack refused part of the answer: the rest waits for `finish`, which keeps it in order.
+	let textHeld = false
+	// Counts the texts a turn writes between its steps; an update still on its way when a step
+	// arrives belongs to the one before, not to the answer.
+	let segment = 0
 	let separatorPending = false
 	let ts: string
 	if ("step" in initial) {
@@ -633,6 +649,7 @@ async function openStream(
 		ts = await beginText(piece)
 		streamedChars = piece.length
 		streamedSegment = piece
+		textHeld = piece.length < initial.text.length
 		await target.onStreamed?.(piece)
 	}
 	let opened = Date.now()
@@ -783,7 +800,6 @@ async function openStream(
 			queue.filter(step => step.details).map(step => step.id),
 		)
 		streamedChars = 0
-		streamedSegment = ""
 		separatorPending = false
 		await onRolled({ ts, streaming: true })
 	}
@@ -794,8 +810,13 @@ async function openStream(
 			: `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s`
 	}
 	/** Sends an update; if the message had to roll over, the new one already shows it. */
-	const append = async (batch: Map<string, Step>, textBatch: string) => {
+	const append = async (
+		batch: Map<string, Step>,
+		textBatch: string,
+		from: number,
+	) => {
 		if (streamBroken) return
+		if (textHeld && from === segment) textBatch = ""
 		if (
 			hasPlan &&
 			(Date.now() - opened > STREAM_LIFETIME_MS ||
@@ -836,11 +857,15 @@ async function openStream(
 			for (const id of batch.keys()) sent.add(id)
 			if (sentPiece) {
 				streamedChars += sentPiece.length + (sentSep ? 2 : 0)
-				streamedSegment += sentPiece
+				if (from === segment) streamedSegment += sentPiece
 				await target.onStreamed?.((sentSep ? "\n\n" : "") + sentPiece)
-				if (sentSep) separatorPending = false
+				if (from !== segment) separatorPending = true
+				else if (sentSep) separatorPending = false
 			}
+			if (from === segment && sentPiece.length < textBatch.length)
+				textHeld = true
 		} catch (error) {
+			if (textBatch && from === segment) textHeld = true
 			if (!streamEnded(error)) throw error
 			if (hasPlan) await rollOver()
 			else streamBroken = true
@@ -855,9 +880,10 @@ async function openStream(
 		pending = new Map()
 		const textBatch = pendingText
 		pendingText = ""
+		const from = segment
 		inFlight++
 		chain = chain
-			.then(() => append(batch, textBatch))
+			.then(() => append(batch, textBatch, from))
 			.catch(error => console.warn("[reply] append failed:", error))
 			.finally(() => inFlight--)
 	}
@@ -882,13 +908,13 @@ async function openStream(
 			hasPlan = true
 			if (!clock) clock = setTimeout(tick, clockInterval())
 		}
-		if (streamedSegment.length > 0 || pendingText.length > 0) {
-			// A tool step after earlier text means that text was interim commentary; start a fresh
-			// segment for the final answer once this step finishes.
-			pendingText = ""
-			streamedSegment = ""
-			if (streamedChars > 0) separatorPending = true
-		}
+		// A tool step after earlier text means that text was interim commentary; start a fresh
+		// segment for the final answer once this step finishes.
+		pendingText = ""
+		streamedSegment = ""
+		textHeld = false
+		segment++
+		if (streamedChars > 0) separatorPending = true
 		title = step.title
 		steps.set(step.id, step)
 		pending.set(step.id, step)
@@ -911,7 +937,8 @@ async function openStream(
 		await chain
 		if (
 			hasPlan &&
-			(Date.now() - opened > STREAM_LIFETIME_MS ||
+			// With the answer already in this message, a fresh one would hold only its progress.
+			((!streamedSegment && Date.now() - opened > STREAM_LIFETIME_MS) ||
 				wouldExceedTaskLimit(pending))
 		)
 			await rollOver().catch(error =>
@@ -937,14 +964,11 @@ async function openStream(
 			const tasks = await settle("complete")
 			let inline: string | undefined
 			let rest: string[] = []
+			const remaining = unstreamed(text, streamedSegment)
 			if (streamBroken) {
 				// Stream ended early without rollover: post the full answer fresh below.
 				rest = text ? chunkMarkdown(text) : []
-			} else if (
-				streamedSegment.length > 0 &&
-				text.startsWith(streamedSegment)
-			) {
-				const remaining = text.slice(streamedSegment.length)
+			} else if (remaining !== undefined) {
 				if (remaining) {
 					const room = Math.max(
 						0,
@@ -999,9 +1023,7 @@ async function openStream(
 				else stopChunks.push(tail)
 			}
 			const inlineFooter =
-				footer &&
-				rest.length === 0 &&
-				(inline || streamedChars > 0 || !text)
+				footer && rest.length === 0
 					? [contextFooterBlock(footer)]
 					: undefined
 			if (!streamBroken) {
