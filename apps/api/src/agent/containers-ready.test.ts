@@ -4,6 +4,7 @@ import type { BotConfig } from "../config"
 import {
 	endInBackground,
 	ensureContainer,
+	forgetDocker,
 	prepareDocker,
 	runEnded,
 } from "./containers"
@@ -81,6 +82,8 @@ esac
 	await prepareDocker(config)
 })
 afterAll(async () => {
+	// Every test file shares this process: later ones must not be able to start containers.
+	forgetDocker()
 	Bun.env.PATH = PATH
 	if (DOCKER_HOST === undefined) delete Bun.env.DOCKER_HOST
 	else Bun.env.DOCKER_HOST = DOCKER_HOST

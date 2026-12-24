@@ -116,6 +116,13 @@ export async function prepareDocker(config: BotConfig): Promise<string> {
 	return tag
 }
 
+/** For tests: as before prepareDocker(), when no container can be started. */
+export function forgetDocker() {
+	imageTag = null
+	gateway = null
+	prepared.clear()
+}
+
 const slug = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, "")
 
 /** `docker ps` filter for this bot's containers: all laddu containers, or just this instance's. */
