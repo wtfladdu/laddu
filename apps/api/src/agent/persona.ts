@@ -20,6 +20,7 @@ export const TOOL_NEEDS: Record<string, Extra[]> = {
 	ado: ["microsoft"],
 	ms: ["microsoft"],
 	code: ["microsoft", "codecommit"],
+	desktop: ["desktop"],
 }
 
 export const hasTool = (name: string, extras: Set<Extra>) =>

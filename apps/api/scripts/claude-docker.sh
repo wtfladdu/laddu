@@ -9,7 +9,7 @@
 # ANTHROPIC_API_KEY among them, if they'd rather pay per use than sign in), and their own MCP servers
 # are in ~/.laddu/claude-mcp.json (from `connections`, keys as ${NAME}). Links Claude Code opens open
 # full screen in Chromium on their laddu computer ($LADDU_BROWSER instead, if set: claude.ts signs in
-# with "true", so no browser opens and Claude Code prints its link). Claude Code's own memory is off;
+# with "true", so no browser opens and Claude Code prints its link; the same without a computer). Claude Code's own memory is off;
 # laddu has its own. The process is named claude[turn=$LADDU_TURN] so a cancelled turn can end exactly
 # this run.
 # Keys shared with them are exported as in scripts/codex-docker.sh (`share key-env`, worked out for each turn).
@@ -40,6 +40,7 @@ exec docker exec -i -e LADDU_CALLER -e LADDU_KEY_CHOICE -e LADDU_API -e LADDU_TI
   { [ -f "$HOME/.laddu/claude-mcp.json" ] || connections sync; } &&
   printf "#!/bin/sh\nsetsid desktop exec chromium --app=\"\$1\" >/dev/null 2>&1 &\n(sleep 3; desktop exec wmctrl -r Claude -b add,fullscreen) >/dev/null 2>&1 &\n" > "$HOME/.laddu/browser" &&
   chmod +x "$HOME/.laddu/browser" &&
+  { [ -x /opt/laddu/runtime/bin/desktop ] || LADDU_BROWSER="${LADDU_BROWSER:-true}"; } &&
   cd "$HOME/workspace" &&
   BROWSER="${LADDU_BROWSER:-$HOME/.laddu/browser}" CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 DISABLE_AUTOUPDATER=1 \
     exec -a "claude[turn=$LADDU_TURN]" claude "$@"' claude "$@"

@@ -42,7 +42,8 @@ cd apps/api && bun run dev             # starts the bot, reloading on changes
 ```
 
 [docs/SETUP.md](docs/SETUP.md) walks through creating the Slack app and every optional setting.
-The first start builds the `laddu-runtime` Docker image, which takes a few minutes.
+The first start downloads the `laddu-runtime` Docker image, or builds it when you've changed the
+Dockerfile, which takes a few minutes. `apps/api/docker/smoke.sh` checks an image; its first lines say how.
 
 For the site: `cd apps/web && bun run dev`.
 

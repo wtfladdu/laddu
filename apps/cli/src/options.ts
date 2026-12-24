@@ -81,6 +81,13 @@ export function limitsFor(
 	// Room for the system and the bot, then about 1 GB for each at work, or 2 with a browser.
 	return {
 		turns: String(Math.max(1, Math.floor((size - 1) / (computer ? 2 : 1)))),
-		memory: size < COMPUTER_GB && !computer ? "1200m" : null,
+		// On 1 GB, the system, Docker and the bot leave about 600 MB. A higher limit lets one big task
+		// use up the whole server, not just its own container.
+		memory:
+			size <= 1
+				? "600m"
+				: size < COMPUTER_GB && !computer
+					? "1200m"
+					: null,
 	}
 }
