@@ -197,7 +197,11 @@ export function classify(error: unknown): Failure {
 			"Hit the model's rate limit (429). Wait a moment and send your message again.",
 			{
 				retry: true,
-				retryAfterMs: 15_000,
+				// Antigravity passes on how long Google said to wait (agy.ts).
+				retryAfterMs:
+					Number(
+						text.match(/rate limit, retry in (\d+)s/)?.[1] ?? 15,
+					) * 1000,
 			},
 		)
 	}

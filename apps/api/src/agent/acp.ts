@@ -500,14 +500,24 @@ export async function logoutAcp(
 		),
 	)
 	const peer = connection.agent
+	// An agent that doesn't answer mustn't hold up Disconnect.
+	const deadline = setTimeout(() => proc.kill(), 15_000)
+	const exited = proc.exited.then(code => {
+		throw new Error(`The agent stopped (exit ${code})`)
+	})
+	exited.catch(() => {})
+	const call = <T>(request: Promise<T>) => Promise.race([request, exited])
 	try {
-		await peer.request("initialize", {
-			protocolVersion: acp.PROTOCOL_VERSION,
-			clientCapabilities: {},
-			clientInfo: { name: "laddu", version: "1" },
-		})
-		await peer.request("logout", {})
+		await call(
+			peer.request("initialize", {
+				protocolVersion: acp.PROTOCOL_VERSION,
+				clientCapabilities: {},
+				clientInfo: { name: "laddu", version: "1" },
+			}),
+		)
+		await call(peer.request("logout", {}))
 	} finally {
+		clearTimeout(deadline)
 		connection.close()
 		proc.kill()
 		await agent.stop().catch(() => {})

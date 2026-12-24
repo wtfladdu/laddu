@@ -166,7 +166,13 @@ export async function existingAgent(
 	const checks: [BotConfig["agent"], () => Promise<unknown>][] = [
 		["codex", () => codexAccount(config, user, signal)],
 		["claude", () => claudeAccount(config, user, signal)],
-		["agy", () => agyAccount(config, user, signal)],
+		[
+			"agy",
+			async () => {
+				const account = await agyAccount(config, user, signal)
+				return account && !account.rejected
+			},
+		],
 	]
 	for (const [agent, check] of checks) {
 		if (agent === failed) continue

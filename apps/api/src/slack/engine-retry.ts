@@ -21,7 +21,9 @@ const connected = {
 	claude: (config: BotConfig, person: Person, signal: AbortSignal) =>
 		claudeAccount(config, person, signal),
 	agy: (config: BotConfig, person: Person, signal: AbortSignal) =>
-		agyAccount(config, person, signal),
+		agyAccount(config, person, signal).then(
+			account => account && !account.rejected,
+		),
 }
 const ENGINES: Engine[] = ["codex", "claude", "agy"]
 const TTL_MS = 15 * 60_000

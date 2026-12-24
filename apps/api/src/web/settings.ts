@@ -10,6 +10,7 @@ import {
 	agyAccount,
 	agySignIn,
 	connectedAgy,
+	geminiKeyProblem,
 	signOutAgy,
 } from "../agent/agy"
 import {
@@ -18,6 +19,7 @@ import {
 	claudeSignIn,
 	connectedClaude,
 	signOutClaude,
+	wholeClaudeCode,
 } from "../agent/claude"
 import {
 	checkOpenCodeKey,
@@ -107,6 +109,10 @@ type Connection = {
 	name: string
 	about: string
 	connected: string | null
+	/** Why it can't be used, or that this can't be told now. */
+	problem?: string
+	/** From a teammate's shared key: there's nothing of theirs to disconnect. */
+	shared?: boolean
 	/** How: a code to enter there, a code or a key to paste here, or a link by DM. */
 	how: "code" | "paste" | "key" | "dm"
 	key: boolean
@@ -116,27 +122,36 @@ async function connections(
 	{ config }: Deps,
 	person: Person,
 ): Promise<{ connections: Connection[] }> {
+	// Undefined when it can't be told: it may well be connected, so don't say it isn't.
+	const unknown = (error: unknown) => {
+		console.warn("[web] couldn't check an account", error)
+		return undefined
+	}
 	const [codex, claude, agy, opencode, slack, account] = await Promise.all([
-		codexAccount(config, person).catch(() => null),
-		claudeAccount(config, person).catch(() => null),
-		agyAccount(config, person).catch(() => null),
-		openCodeAccount(config, person).catch(() => null),
+		codexAccount(config, person).catch(unknown),
+		claudeAccount(config, person).catch(unknown),
+		agyAccount(config, person).catch(unknown),
+		openCodeAccount(config, person).catch(unknown),
 		config.slackSignIn ? slackAccount.connection(person) : null,
 		config.microsoft ? microsoft.account(person) : null,
 	])
 	const line = (...parts: (string | null | undefined)[]) =>
 		parts.filter(Boolean).join(" · ") || "Connected"
+	const status = <T>(
+		account: T | null | undefined,
+		how: (found: T) => string,
+	) =>
+		account === undefined
+			? { connected: null, problem: "Couldn’t check this right now" }
+			: { connected: account && how(account) }
 	const found: Connection[] = [
 		{
 			id: "codex",
 			name: "ChatGPT",
 			about: "Runs Codex on your own plan",
-			connected:
-				codex &&
-				line(
-					codex.email,
-					codex.plan === "apiKey" ? "API key" : PLANS[codex.plan],
-				),
+			...status(codex, ({ email, plan }) =>
+				line(email, plan === "apiKey" ? "API key" : PLANS[plan]),
+			),
 			how: "code",
 			key: true,
 		},
@@ -144,14 +159,14 @@ async function connections(
 			id: "claude",
 			name: "Claude",
 			about: "Runs Claude Code on your own plan",
-			connected:
-				claude &&
+			...status(claude, ({ email, method, plan }) =>
 				line(
-					claude.email,
-					claude.method === "key"
+					email,
+					method === "key"
 						? "API key"
-						: (CLAUDE_PLANS[claude.plan ?? ""] ?? "Claude plan"),
+						: (CLAUDE_PLANS[plan ?? ""] ?? "Claude plan"),
 				),
+			),
 			how: "paste",
 			key: true,
 		},
@@ -159,12 +174,20 @@ async function connections(
 			id: "agy",
 			name: "Antigravity",
 			about: "Runs on your Google account",
-			connected:
-				agy &&
+			...status(agy, ({ email, method, shared }) =>
 				line(
-					agy.email,
-					agy.method === "key" ? "API key" : "Google account",
+					email,
+					method === "plan"
+						? "Google account"
+						: shared
+							? "API key shared with you"
+							: "API key",
 				),
+			),
+			...(agy?.shared ? { shared: true } : {}),
+			...(agy?.rejected
+				? { problem: "Google didn’t accept the API key" }
+				: {}),
 			how: "paste",
 			key: true,
 		},
@@ -173,9 +196,9 @@ async function connections(
 		id: "opencode",
 		name: "OpenCode",
 		about: "Your OpenCode Go plan or credits",
-		connected:
-			opencode &&
-			(opencode.method === "plan" ? "Go plan" : "Pay per use"),
+		...status(opencode, ({ method }) =>
+			method === "plan" ? "Go plan" : "Pay per use",
+		),
 		how: "key",
 		key: false,
 	})
@@ -334,13 +357,21 @@ export const settingsApi = answering("settings", {
 			const code = typeof input.code === "string" ? input.code.trim() : ""
 			if (!code || /\s/.test(code)) throw new Problem("Paste the code.")
 			const claude = input.id === "claude"
+			if (claude && !wholeClaudeCode(code))
+				throw new Problem(
+					"That’s only part of the code. Copy all of it, including the # and what follows.",
+				)
 			const signingIn = await (claude ? claudeSignIn : agySignIn)(
 				config,
 				person,
 			)
 			const done =
 				(await signingIn.paste(code).catch(() => false)) &&
-				(await (claude ? claudeAccount : agyAccount)(config, person))
+				// Signed in, even if who as can't be read just now.
+				(await (claude ? claudeAccount : agyAccount)(
+					config,
+					person,
+				).catch(() => true))
 			if (!done)
 				throw new Problem(
 					"That code didn’t work. Close this and start again for a new one.",
@@ -363,6 +394,8 @@ export const settingsApi = answering("settings", {
 				await connectedClaude(person)
 				resumeAfterSignIn(person, "claude")
 			} else if (input.id === "agy") {
+				const problem = await geminiKeyProblem(value)
+				if (problem) throw new Problem(problem)
 				await saveKey(
 					config,
 					person,
@@ -370,7 +403,7 @@ export const settingsApi = answering("settings", {
 					"Your Gemini API key, for Antigravity",
 					value,
 				)
-				await connectedAgy(person)
+				await connectedAgy(config, person)
 				resumeAfterSignIn(person, "agy")
 			} else if (input.id === "opencode") {
 				const account = await checkOpenCodeKey(value).catch(() => {
