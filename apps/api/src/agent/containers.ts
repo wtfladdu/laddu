@@ -8,6 +8,7 @@ import { instance, paths } from "../config"
 import { writePrivate } from "../files"
 import { extrasOf, hasTool, renderPersona } from "./persona"
 import { ensureRuntimeImage } from "./runtime-image"
+import { inContainer, runningContainer } from "./docker"
 import { codexConfig } from "./codex-config"
 import { botApiUrl } from "./bot-api"
 import { ensurePersonDir, personDir, SHARED_MOUNT } from "./shared"
@@ -84,22 +85,23 @@ export async function prepareDocker(config: BotConfig): Promise<string> {
 				createPath: true,
 			},
 		)
+	const commands: string[] = []
 	for await (const name of new Bun.Glob("*").scan({
 		cwd: TOOLS_DIR,
 		onlyFiles: true,
 	})) {
 		if (!hasTool(name, extras)) continue
-		await Bun.write(
-			`${runtimeDir}/bin/${name}`,
-			Bun.file(`${TOOLS_DIR}/${name}`),
-			{ createPath: true },
-		)
-		await Bun.$`chmod 755 ${runtimeDir}/bin/${name}`.quiet()
+		const command = `${runtimeDir}/bin/${name}`
+		await Bun.write(command, Bun.file(`${TOOLS_DIR}/${name}`), {
+			createPath: true,
+		})
+		commands.push(command)
 	}
 	// Bun-based tools run inside the same Linux container as Codex. Keep the executable in
 	// the shared read-only runtime mount, so adding a helper doesn't rebuild every user's image.
 	await Bun.write(`${runtimeDir}/bin/bun`, Bun.file(Bun.argv[0]!))
-	await Bun.$`chmod 755 ${runtimeDir}/bin/bun`.quiet()
+	commands.push(`${runtimeDir}/bin/bun`)
+	await Bun.$`chmod 755 ${commands}`.quiet()
 
 	// Bind-mounted into every container.
 	await writePrivate(
@@ -112,6 +114,13 @@ export async function prepareDocker(config: BotConfig): Promise<string> {
 	)
 	imageTag = tag
 	return tag
+}
+
+/** For tests: as before prepareDocker(), when no container can be started. */
+export function forgetDocker() {
+	imageTag = null
+	gateway = null
+	prepared.clear()
 }
 
 const slug = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, "")
@@ -226,6 +235,57 @@ export function containerOptions({
 
 const pending = new Map<string, Promise<string>>()
 
+/**
+ * Containers this process has fully prepared, as they were then. While Docker still reports that very
+ * one, running since the same moment, everything ensureContainer() does for it still holds: the
+ * network rules and the workspace's owner only change with a start.
+ */
+const prepared = new Map<
+	string,
+	{
+		id: string
+		name: string
+		startedAt: string
+		spec: string
+		checked: number
+	}
+>()
+/** How often a container in use has its tailnet listener looked at, in case it died. */
+const TAILNET_CHECK_MS = 60_000
+
+async function stillPrepared(
+	key: string,
+	name: string,
+	spec: string,
+): Promise<boolean> {
+	const known = prepared.get(key)
+	if (!known || known.name !== name || known.spec !== spec) return false
+	const [now, workspace] = await Promise.all([
+		runningContainer(known.id),
+		// laddu can delete its own workspace; no command starts in the container without it.
+		inContainer(known.id, CONTAINER_WORKDIR),
+	])
+	if (
+		!workspace ||
+		now?.id !== known.id ||
+		now.name !== name ||
+		now.startedAt !== known.startedAt
+	) {
+		prepared.delete(key)
+		return false
+	}
+	if (Date.now() - known.checked > TAILNET_CHECK_MS) {
+		known.checked = Date.now()
+		void resumeTailnet(name).catch(() => {})
+	}
+	return true
+}
+
+// Never start a tailnet listener from Docker's entrypoint. The network rules disappear on restart and
+// must be back in place first.
+const resumeTailnet = (name: string) =>
+	Bun.$`docker exec -d ${name} sh -c ${'if test -f "$HOME/.local/share/tailscale/ssh/authorized_keys"; then exec /opt/laddu/runtime/bin/tailnet resume; fi'}`.quiet()
+
 /** Returns the running container for this Slack user, creating or restarting it as needed. */
 export function ensureContainer(
 	config: BotConfig,
@@ -245,6 +305,16 @@ export function ensureContainer(
 			userId,
 			await firstNameOf(userId).catch(() => ""),
 		)
+		const options = containerOptions({
+			config,
+			teamId,
+			userId,
+			image: imageTag,
+		})
+		// Fingerprint of image + options; a container created from different ones gets recreated.
+		const spec = Bun.hash(options.join("\n")).toString(16)
+		if (await stillPrepared(key, name, spec)) return name
+
 		// Found by its labels, so a container from before names had first names (or from before a
 		// rename in Slack) is renamed in place rather than recreated.
 		const existing = (
@@ -256,15 +326,6 @@ export function ensureContainer(
 			await Bun.$`docker rename ${existing} ${name}`.quiet()
 			console.log(`[containers] renamed ${existing} to ${name}`)
 		}
-		const options = containerOptions({
-			config,
-			teamId,
-			userId,
-			image: imageTag,
-		})
-		// Fingerprint of image + options; a container created from different ones gets recreated.
-		const spec = Bun.hash(options.join("\n")).toString(16)
-
 		const format =
 			'{{.State.Running}} {{index .Config.Labels "laddu.spec"}}'
 		const inspect = await Bun.$`docker inspect --format ${format} ${name}`
@@ -287,11 +348,19 @@ export function ensureContainer(
 			await Bun.$`docker run --detach --name ${name} --label ${`laddu.spec=${spec}`} ${options}`.quiet()
 			console.log(`[containers] started ${name} for ${userId}`)
 		}
-		if (isolated) await isolate(name)
-		// Never start a tailnet listener from Docker's entrypoint. The network
-		// rules disappear on restart and must be back in place first.
-		await Bun.$`docker exec -d ${name} sh -c ${'if test -f "$HOME/.local/share/tailscale/ssh/authorized_keys"; then exec /opt/laddu/runtime/bin/tailnet resume; fi'}`.quiet()
+		// Read before preparing it: if it restarts meanwhile, the next use sees another start time and
+		// prepares it again.
+		const [id, startedAt] = (
+			await Bun.$`docker inspect --format ${"{{.Id}} {{.State.StartedAt}}"} ${name}`.text()
+		)
+			.trim()
+			.split(" ") as [string, string]
+		// First: no other command starts in a container whose workspace is gone. It only looks, and has
+		// a helper without a network put it back.
 		await ensureWorkdir(name)
+		if (isolated) await isolate(name, startedAt)
+		await resumeTailnet(name)
+		prepared.set(key, { id, name, startedAt, spec, checked: Date.now() })
 		return name
 	})()
 
@@ -340,10 +409,7 @@ const isolatedAt = new Map<string, string>()
  * helper with NET_ADMIN; the container itself has no capabilities, so it can't change them.
  * They're lost when the container restarts, so they're checked before every use.
  */
-async function isolate(name: string): Promise<void> {
-	const started = (
-		await Bun.$`docker inspect --format ${"{{.State.StartedAt}}"} ${name}`.text()
-	).trim()
+async function isolate(name: string, started: string): Promise<void> {
 	if (isolatedAt.get(name) === started) return
 
 	const host = await bridgeGateway()
@@ -427,6 +493,27 @@ export async function stopRun(
 		.nothrow()
 }
 
+/** Runs whose answer is in but whose process is still ending, by the agent's own conversation. */
+const ending = new Map<string, Promise<unknown>>()
+
+/**
+ * Ends a finished turn's process without holding up its answer. The next turn of the same
+ * conversation must wait for it (runEnded): two processes can't have one conversation open.
+ */
+export function endInBackground(conversation: string, end: Promise<unknown>) {
+	const done = Promise.all([ending.get(conversation), end])
+		.catch(error => console.warn("[containers] couldn't end a run:", error))
+		.finally(() => {
+			if (ending.get(conversation) === done) ending.delete(conversation)
+		})
+	ending.set(conversation, done)
+}
+
+/** Resolves once no earlier run of this conversation is still ending. */
+export const runEnded = async (conversation: string | null | undefined) => {
+	if (conversation) await ending.get(conversation)
+}
+
 /**
  * Stops agent runs (Codex, Claude Code, Antigravity, OpenCode) left in this workspace's containers
  * by a previous bot process. Killing the bot only ends `docker exec` on the host; the run inside
@@ -436,12 +523,19 @@ export async function stopRun(
 export async function stopOrphanedRuns(teamId: string): Promise<void> {
 	const listing =
 		await Bun.$`docker ps ${ownContainers} --filter ${`label=laddu.team=${teamId}`} --format ${"{{.Names}}"}`.text()
-	for (const name of listing.split("\n").filter(Boolean)) {
-		const killed =
-			await Bun.$`docker exec ${name} pkill -f ${"^(codex(\\[turn=[^]]*\\])? (exec|app-server)|opencode\\[turn=[^]]*\\] acp|claude\\[turn=[^]]*\\] |agy\\[turn=[^]]*\\] )"}`
-				.quiet()
-				.nothrow()
-		if (killed.exitCode === 0)
-			console.warn(`[containers] stopped orphaned agent run in ${name}`)
-	}
+	await Promise.all(
+		listing
+			.split("\n")
+			.filter(Boolean)
+			.map(async name => {
+				const killed =
+					await Bun.$`docker exec ${name} pkill -f ${"^(codex(\\[turn=[^]]*\\])? (exec|app-server)|opencode\\[turn=[^]]*\\] acp|claude\\[turn=[^]]*\\] |agy\\[turn=[^]]*\\] )"}`
+						.quiet()
+						.nothrow()
+				if (killed.exitCode === 0)
+					console.warn(
+						`[containers] stopped orphaned agent run in ${name}`,
+					)
+			}),
+	)
 }

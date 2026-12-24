@@ -31,7 +31,7 @@ See [Roadmap](#roadmap).
 
 ## Repository layout
 
-Turborepo monorepo on Bun workspaces. Bun APIs only, no `node:*` imports (see `AGENTS.md`).
+Turborepo monorepo on Bun workspaces. Bun APIs only, no `node:*` imports but one (see `AGENTS.md`).
 
 ```text
 apps/
@@ -43,7 +43,8 @@ apps/
     src/
       index.ts         boot: config, runtime image, Slack Socket Mode
       config.ts        env + paths
-      files.ts         JSON / private-file helpers (atomic writes: temp file, then rename)
+      files.ts         JSON / private-file helpers (atomic writes: temp file, then rename; changes that
+                       come while a write runs share the next one)
       sessions.ts      (Slack thread, user) ↔ agent conversation map, per-key queue
       preferences.ts   each person's picks from the Home tab (agent, model, effort, speed, model attribution)
       attribution.ts   harness/model/effort/speed footer labels, active-turn tracking and context blocks
@@ -60,6 +61,7 @@ apps/
       agent/claude.ts  Claude Code on the person's own Claude plan: sign-in, models, headless turns
       agent/agy.ts     Antigravity CLI on the person's Google account or Gemini key, over ACP
       agent/containers.ts runtime image + one Docker container per Slack user
+      agent/docker.ts  quick questions to the Docker engine over its socket (is it still running?)
       agent/codex-config.ts the containers' Codex config.toml
       agent/steps.ts   agent items → plain-language progress steps
       agent/errors.ts  failure classes → message + recovery (retry, fresh thread, per-person quota pause)
@@ -77,7 +79,8 @@ apps/
       slack/context.ts Slack messages → transcript for the agent
       slack/attachments.ts Slack files in (downloads) and out (outbox uploads)
       slack/handlers.ts mention/DM handling
-      slack/home.ts    the Home tab: Overview, Skills, Memory and Settings, each person's own page
+      slack/home.ts    the Home tab: Overview, Skills, Memory and Settings, each person's own page; parts
+                       slower than 0.3 s are filled in after the rest is shown
       slack/system.ts  the bot's own notices (sign-ins, failures), never in a person's look for laddu
       slack/questions.ts `slack ask`: questions in the thread; question-fields.ts the form fields
       slack/messaging.ts `slack find` / `slack dm`: laddu DMs people for the person
@@ -194,7 +197,9 @@ labels and renamed in place when the name changes):
   the home network and other containers, except the bot API, replies to the desktop
   viewer gateway and DNS. They're set
   from a short-lived root helper with `NET_ADMIN` (the container has no capabilities, so it can't
-  read or undo them) and re-applied whenever the container has restarted.
+  read or undo them) and re-applied whenever the container has restarted: before every use the bot
+  asks Docker's engine whether it's still the container it prepared, running since the same moment
+  (about a millisecond), and goes through everything again if not.
   Everyone gets the same rules.
 - **Each container holds only its owner's ChatGPT login.** The bot holds none; a person's login
   is readable only from their own container, by them and by their laddu.
@@ -268,8 +273,10 @@ computer-use plugin of a Linux build of Codex Desktop) and Bytebot.
 
 ### The web app
 
-laddu's web address (`DESKTOP_PUBLIC_URL`) serves a small React app (`apps/api/web`), bundled in
-memory when it's first opened (`src/web/app.ts`), so there's no build step.
+laddu's web address (`DESKTOP_PUBLIC_URL`) serves a small React app (`apps/api/web`), bundled when
+the bot starts (`src/web/app.ts`), so there's no build step. A process of its own does it
+(`src/web/bundle.ts`), as bundling takes some 200 MB for a moment. The files are kept compressed; the
+Markdown editor is one of its own, fetched after the page.
 
 - **One permanent address.** Links and Slack buttons never carry a token: Slack keeps a button's
   address for as long as the page it's on, so one that expired would work only sometimes.
@@ -497,9 +504,10 @@ Slack's current external-upload protocol. Ordinary reply attachments still use t
 note. General rules accept an event, channel, optional text/emoji/domain filters, and a message,
 reaction or task action. Task actions run as the owner using the existing scheduled-turn runner;
 event content is explicitly untrusted. Rules and deliveries live in `.data/slack-automations.json`,
-written atomically with mode 600. A five-second worker rechecks owner access, deduplicates event
-IDs, retries deterministic actions up to three times with a stable message ID, and records
-results. Interrupted model tasks are marked failed rather than repeating unknown external
+written atomically with mode 600 and kept in memory while the bot runs. A delivery starts as its event
+comes in, one at a time; a five-second worker picks up retries. Each rechecks owner access,
+deduplicates event IDs, retries deterministic actions up to three times with a stable message ID, and
+records results. Interrupted model tasks are marked failed rather than repeating unknown external
 effects. Limits: 20 rules per person, 20 deliveries per rule per hour, seven days of terminal
 delivery history. Owners can list, inspect history, enable, disable or remove their own rules.
 Rules require laddu to be in the channel. Link events additionally require matching unfurl domains

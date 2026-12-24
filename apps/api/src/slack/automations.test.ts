@@ -1192,3 +1192,57 @@ test("Home's take-over and backup buttons only act on the version the page showe
 	})
 	expect((await stored(id))?.runner).toBe(teammate.userId)
 })
+
+test("once started, a delivery runs when its event comes in, and so do ones waiting behind it", async () => {
+	const { promise, resolve } = Promise.withResolvers<string>()
+	task.mockImplementationOnce(() => promise)
+	await rules.manage(owner, {
+		...welcome,
+		event: "message",
+		action: "task",
+		text: "Handle it.",
+	})
+	await rules.start()
+	try {
+		for (const i of [1, 2, 3])
+			await rules.receive(owner.teamId, `now-${i}`, {
+				type: "message",
+				channel: "C123",
+				user: "U_NEW",
+				ts: `600.00${i}`,
+				text: "hi",
+			})
+		await Bun.sleep(20)
+		// One at a time: the first is still working.
+		expect(task).toHaveBeenCalledTimes(1)
+		resolve("done")
+		await Bun.sleep(50)
+		expect(task).toHaveBeenCalledTimes(3)
+	} finally {
+		rules.stop()
+	}
+})
+
+test("what callers do with a listed rule doesn't change the saved one", async () => {
+	const added = (await rules.manage(owner, welcome)) as { text: string }
+	added.text = "Changed outside"
+	const [listed] = (await rules.manage(owner, {
+		operation: "list",
+	})) as unknown as { text: string }[]
+	expect(listed!.text).toBe(welcome.text)
+	listed!.text = "Changed outside"
+	expect(await rules.manage(owner, { operation: "list" })).toMatchObject([
+		{ text: welcome.text },
+	])
+})
+
+test("a change that couldn't be saved isn't kept", async () => {
+	await rules.manage(owner, welcome)
+	// A folder in the file's place: the rename onto it fails.
+	await Bun.$`rm ${file} && mkdir ${file}`.quiet()
+	await expect(
+		rules.manage(owner, { ...welcome, text: "Second" }),
+	).rejects.toThrow()
+	await Bun.$`rmdir ${file}`.quiet()
+	expect(await rules.manage(owner, { operation: "list" })).toHaveLength(1)
+})

@@ -206,6 +206,7 @@ export class SlackAutomations {
 	private chain: Promise<unknown> = Promise.resolve()
 	private busy = false
 	private timer?: Timer
+	private state?: Promise<State>
 	constructor(
 		private readonly client: SlackClient,
 		private readonly botUserId: string,
@@ -213,17 +214,27 @@ export class SlackAutomations {
 	) {
 		this.file = options.file ?? `${paths.dataDir}/slack-automations.json`
 	}
-	private async read(): Promise<State> {
-		return (
-			(await readJson<State>(this.file)) ?? { rules: [], deliveries: [] }
-		)
+	/**
+	 * What's saved, read from disk once: every message in the workspace is checked against it. Only
+	 * `change` may change it, on a copy that takes its place once it's on disk; whatever leaves this
+	 * class is a copy too, so nobody outside can.
+	 */
+	private read(): Promise<Readonly<State>> {
+		return (this.state ??= readJson<State>(this.file).then(
+			stored => stored ?? { rules: [], deliveries: [] },
+			error => {
+				this.state = undefined
+				throw error
+			},
+		))
 	}
 	private change<T>(fn: (state: State) => T | Promise<T>): Promise<T> {
 		const next = this.chain.then(async () => {
-			const state = await this.read()
+			const state = structuredClone(await this.read()) as State
 			const result = await fn(state)
 			await writeJsonPrivate(this.file, state)
-			return result
+			this.state = Promise.resolve(state)
+			return structuredClone(result)
 		})
 		this.chain = next.catch(() => {})
 		return next
@@ -368,6 +379,14 @@ export class SlackAutomations {
 			const rules: Rule[] = state.rules.filter(
 				rule => own(rule) && !rule.shared,
 			)
+			// Asked together; `member` remembers each channel's answer for the checks below.
+			await Promise.all(
+				state.rules
+					.filter(
+						rule => rule.shared && rule.teamId === person.teamId,
+					)
+					.map(rule => member(rule.channel)),
+			)
 			for (const rule of state.rules)
 				if (
 					rule.shared &&
@@ -375,16 +394,18 @@ export class SlackAutomations {
 					(await member(rule.channel))
 				)
 					rules.push(rule)
-			if (operation === "list") return rules
+			if (operation === "list") return structuredClone(rules)
 			const visible = new Set<string>()
 			for (const rule of rules) {
 				if (input.id !== undefined && rule.id !== input.id) continue
 				// Revoked channel access also revokes event-data access.
 				if (await member(rule.channel)) visible.add(rule.id)
 			}
-			return state.deliveries
-				.filter(delivery => visible.has(delivery.ruleId))
-				.slice(-50)
+			return structuredClone(
+				state.deliveries
+					.filter(delivery => visible.has(delivery.ruleId))
+					.slice(-50),
+			)
 		}
 		if (operation === "enable" || operation === "disable") {
 			const rule = await this.reachable(person, input.id)
@@ -1017,6 +1038,8 @@ export class SlackAutomations {
 			}
 			return holds
 		})
+		// Now, not at the next check: they're waiting for it to happen.
+		if (this.timer) this.deliver()
 		for (const rule of holds)
 			await notifyMaintainers(
 				this.client,
@@ -1044,19 +1067,28 @@ export class SlackAutomations {
 							"Interrupted task; check its effects before running it again."
 				}
 		})
-		this.timer = setInterval(
-			() =>
-				void this.tick().catch(error =>
-					console.error("[slack rules] tick failed", error),
-				),
-			5000,
-		)
-		void this.tick().catch(error =>
-			console.error("[slack rules] startup failed", error),
-		)
+		// Deliveries start as they come in; this is for retries, which wait until they're due.
+		this.timer = setInterval(() => this.deliver(), 5000)
+		this.deliver()
 	}
 	stop() {
 		clearInterval(this.timer)
+		this.timer = undefined
+	}
+	private async isDue(now = Date.now()) {
+		await this.chain
+		return (await this.read()).deliveries.some(
+			delivery => delivery.state === "pending" && delivery.due <= now,
+		)
+	}
+	/** Runs every delivery that's due, one after the other. */
+	private deliver() {
+		// The one running looks for more when it's done.
+		if (this.busy) return
+		void (async () => {
+			do await this.tick()
+			while (this.timer && !this.busy && (await this.isDue()))
+		})().catch(error => console.error("[slack rules] tick failed", error))
 	}
 	/**
 	 * The runner of a shared rule can't run it: hand over to the next eligible backup and run this
@@ -1138,14 +1170,7 @@ export class SlackAutomations {
 		if (this.busy) return
 		this.busy = true
 		try {
-			await this.chain
-			if (
-				!(await this.read()).deliveries.some(
-					delivery =>
-						delivery.state === "pending" && delivery.due <= now,
-				)
-			)
-				return
+			if (!(await this.isDue(now))) return
 			const work = await this.change(state => {
 				const delivery = state.deliveries.find(
 					candidate =>

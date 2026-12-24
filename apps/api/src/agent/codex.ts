@@ -12,7 +12,9 @@ import type { BotConfig } from "../config"
 import {
 	CODEX_DOCKER_WRAPPER,
 	CONTAINER_WORKDIR,
+	endInBackground,
 	ensureContainer,
+	runEnded,
 	stopRun,
 } from "./containers"
 import { AppServer, asThreadItem } from "./app-server"
@@ -28,11 +30,10 @@ import { runTool } from "./tools"
 import {
 	childEnv,
 	collectOutbox,
-	containerWorkspace,
-	loadMemory,
 	memoryNote,
 	newTurnId,
 	outboxNote,
+	prepareTurn,
 	saveAttachments,
 	turnEnv as makeTurnEnv,
 	type ModelOption,
@@ -528,7 +529,17 @@ export async function runCodexTurn(options: TurnOptions): Promise<TurnResult> {
 	)
 
 	const turnId = newTurnId()
-	const { server, container } = await openCodex(
+	const container = await ensureContainer(
+		config,
+		options.user.teamId,
+		options.user.userId,
+	)
+	await runEnded(options.threadId)
+	options.signal?.throwIfAborted()
+	const preparing = prepareTurn(container, turnId, options.audience, () =>
+		runTool(config, options.user, ["memory", "show"]),
+	)
+	const { server } = await openCodex(
 		config,
 		options.user,
 		makeTurnEnv(turnId, options.user, slack, options.audience),
@@ -541,14 +552,14 @@ export async function runCodexTurn(options: TurnOptions): Promise<TurnResult> {
 	)
 	// Closing the app-server only ends `docker exec` on the host; the run inside needs ending too.
 	const stop = () => stopRun(container, turnId)
-	let workspace: Awaited<ReturnType<typeof containerWorkspace>>
+	let workspace: Awaited<typeof preparing>
 	try {
 		const account = await server.request<{ account: unknown }>(
 			"account/read",
 			{},
 		)
 		if (!account.account) throw new NotSignedInError()
-		workspace = await containerWorkspace(container, turnId)
+		workspace = await preparing
 		options.signal?.throwIfAborted()
 	} catch (error) {
 		server.close()
@@ -556,7 +567,7 @@ export async function runCodexTurn(options: TurnOptions): Promise<TurnResult> {
 		throwIfCodexAuthError(error, options.user)
 		throw error
 	}
-	const { saveFile, outbox, listOutbox } = workspace
+	const { saveFile, outbox, listOutbox, memory } = workspace
 	options.onOutbox?.(outbox)
 
 	// The CLI reads image paths itself, so files must exist where it runs (inside the container).
@@ -582,6 +593,7 @@ export async function runCodexTurn(options: TurnOptions): Promise<TurnResult> {
 		)
 	})
 	let unlistenStderr: (() => void) | undefined
+	let answered = false
 	// Stopping: ask Codex to end the turn (it reports it as interrupted), then end the process.
 	let stopping: Promise<void> | undefined
 	const onAbort = () => {
@@ -642,9 +654,6 @@ export async function runCodexTurn(options: TurnOptions): Promise<TurnResult> {
 		options.onAttribution?.(attribution)
 		options.signal?.throwIfAborted()
 
-		const memory = await loadMemory(options.audience, () =>
-			runTool(config, options.user, ["memory", "show"]),
-		)
 		const { note, images } = await attach(options.files ?? [])
 		const recalled = memoryNote(memory)
 		const notes = [note, outboxNote(outbox)].filter(Boolean)
@@ -895,6 +904,7 @@ export async function runCodexTurn(options: TurnOptions): Promise<TurnResult> {
 				ended.error ?? `Codex ended the turn (${ended.status})`,
 			)
 		const { files, skipped } = await collectOutbox(await listOutbox())
+		answered = true
 		return {
 			threadId,
 			text:
@@ -918,6 +928,7 @@ export async function runCodexTurn(options: TurnOptions): Promise<TurnResult> {
 		// Always reap the in-container process, including normal completion and
 		// initialization failures. Otherwise a killed docker exec can leave an
 		// active Codex writer behind and make the next turn fail immediately.
-		await stop()
+		if (answered && threadId) endInBackground(threadId, stop())
+		else await stop()
 	}
 }

@@ -5,7 +5,7 @@
  * Jobs live in .data/schedules.json; the bot checks them every 30 seconds.
  */
 import { paths } from "./config"
-import { readJson, writeJsonPrivate } from "./files"
+import { readJson, sharedSave, writeJsonPrivate } from "./files"
 import { runnerOf, sameSchedule, type Sharing } from "./slack/channel-sharing"
 
 export type Job = {
@@ -51,31 +51,35 @@ const HOLD_RECHECK_MS = 10 * 60_000
 
 const file = `${paths.dataDir}/schedules.json`
 let jobs: Job[] | null = null
-let chain: Promise<unknown> = Promise.resolve()
+/** One read, even when several ask first at the same time: they must change one copy. */
+let loading: Promise<Job[]> | null = null
 
 async function load(): Promise<Job[]> {
-	jobs ??= (await readJson<Job[]>(file)) ?? []
-	return jobs
+	if (jobs) return jobs
+	loading ??= readJson<Job[]>(file).finally(
+		() => (loading = null),
+	) as Promise<Job[]>
+	const read = await loading
+	return (jobs ??= read ?? [])
 }
 
-/** Applies a change to the job list and saves it, one change at a time. */
-function change<T>(apply: (all: Job[]) => T): Promise<T> {
-	const next = chain.then(async () => {
-		const all = await load()
-		const result = apply(all)
-		await writeJsonPrivate(file, all)
-		return result
-	})
-	chain = next.catch(() => {})
-	return next
+const save = sharedSave(async () => writeJsonPrivate(file, await load()))
+
+/** Applies a change to the job list and saves it. */
+async function change<T>(apply: (all: Job[]) => T): Promise<T> {
+	const result = apply(await load())
+	await save()
+	return result
 }
 
 // ── Time ──────────────────────────────────────────────────────────────────────────────────────
 
-/** Wall-clock parts of `date` in `timezone`. */
-function zoned(date: Date, timezone: string) {
-	const parts = Object.fromEntries(
-		new Intl.DateTimeFormat("en-US", {
+/** Making one costs far more than using it, and there are only as many as people's time zones. */
+const formats = new Map<string, Intl.DateTimeFormat>()
+function formatIn(timezone: string) {
+	let format = formats.get(timezone)
+	if (!format) {
+		format = new Intl.DateTimeFormat("en-US", {
 			timeZone: timezone,
 			hourCycle: "h23",
 			year: "numeric",
@@ -85,6 +89,17 @@ function zoned(date: Date, timezone: string) {
 			minute: "numeric",
 			weekday: "short",
 		})
+		formats.set(timezone, format)
+	}
+	return format
+}
+
+type WallClock = ReturnType<typeof zoned>
+
+/** Wall-clock parts of `date` in `timezone`. */
+function zoned(date: Date, timezone: string) {
+	const parts = Object.fromEntries(
+		formatIn(timezone)
 			.formatToParts(date)
 			.map(part => [part.type, part.value]),
 	)
@@ -219,7 +234,18 @@ export function cronProblem(cron: string): string | null {
 	return null
 }
 
-function cronMatches(cron: string, date: Date, timezone: string): boolean {
+/** A cron expression, worked out once: which minutes and hours it allows, and which days. */
+type Cron = {
+	minutes: boolean[]
+	hours: boolean[]
+	onDay: (now: WallClock) => boolean
+}
+const crons = new Map<string, Cron>()
+const MAX_CRONS = 1000
+
+function parseCron(cron: string): Cron {
+	const known = crons.get(cron)
+	if (known) return known
 	const [minute, hour, day, month, weekday] = cron.trim().split(/\s+/) as [
 		string,
 		string,
@@ -227,39 +253,78 @@ function cronMatches(cron: string, date: Date, timezone: string): boolean {
 		string,
 		string,
 	]
-	const now = zoned(date, timezone)
-	const dayOk = fieldMatches(day, now.day, 1, 31)
-	const weekdayOk = fieldMatches(
-		weekday.replace(/\b7\b/g, "0"),
-		now.weekday,
-		0,
-		6,
-	)
+	const allowed = (field: string, min: number, max: number) =>
+		Array.from(
+			{ length: max + 1 },
+			(_, value) => value >= min && fieldMatches(field, value, min, max),
+		)
+	const days = allowed(day, 1, 31)
+	const months = allowed(month, 1, 12)
+	const weekdays = allowed(weekday.replace(/\b7\b/g, "0"), 0, 6)
 	// Classic cron: if both day fields are restricted, either may match.
-	const days =
-		day !== "*" && weekday !== "*" ? dayOk || weekdayOk : dayOk && weekdayOk
-	return (
-		fieldMatches(minute, now.minute, 0, 59) &&
-		fieldMatches(hour, now.hour, 0, 23) &&
-		fieldMatches(month, now.month, 1, 12) &&
-		days
-	)
+	const either = day !== "*" && weekday !== "*"
+	const parsed: Cron = {
+		minutes: allowed(minute, 0, 59),
+		hours: allowed(hour, 0, 23),
+		onDay: now =>
+			months[now.month]! &&
+			(either
+				? days[now.day]! || weekdays[now.weekday]!
+				: days[now.day]! && weekdays[now.weekday]!),
+	}
+	if (crons.size >= MAX_CRONS) crons.clear()
+	crons.set(cron, parsed)
+	return parsed
 }
 
-/** The next time a job runs, scanning up to ~5 weeks ahead (enough for anything but yearly jobs). */
+/** The wall clock in each zone at the minute last asked about: a check asks for every job at once. */
+const clocks = new Map<string, { minute: number; now: WallClock }>()
+function clockIn(timezone: string, date: Date): WallClock {
+	const minute = Math.floor(date.getTime() / 60_000)
+	const known = clocks.get(timezone)
+	if (known?.minute === minute) return known.now
+	const now = zoned(date, timezone)
+	clocks.set(timezone, { minute, now })
+	return now
+}
+
+function cronMatches(cron: string, date: Date, timezone: string): boolean {
+	const { minutes, hours, onDay } = parseCron(cron)
+	const now = clockIn(timezone, date)
+	return minutes[now.minute]! && hours[now.hour]! && onDay(now)
+}
+
+/**
+ * The next time a job runs, up to ~5 weeks ahead (enough for anything but yearly jobs). It steps over
+ * days and hours that can't match, but never further than the clock can be put forward or back, so
+ * it finds the same minute as trying each one.
+ */
 export function nextRun(
 	job: Pick<Job, "cron" | "at" | "timezone" | "lastRun">,
 	from = new Date(),
 ): Date | null {
 	if (job.at) return job.lastRun ? null : new Date(job.at)
+	const { minutes, hours, onDay } = parseCron(job.cron!)
 	const start = Math.ceil(from.getTime() / 60_000) * 60_000
-	for (
-		let t = start, end = start + 35 * 24 * 60 * 60_000;
-		t < end;
-		t += 60_000
-	) {
-		if (cronMatches(job.cron!, new Date(t), job.timezone))
-			return new Date(t)
+	const end = start + 35 * 24 * 60 * 60_000
+	for (let t = start; t < end;) {
+		const now = zoned(new Date(t), job.timezone)
+		const restOfHour = 60 - now.minute
+		if (!onDay(now)) {
+			// Up to two hours before midnight, in case the day is short; then hour by hour.
+			t += Math.max(restOfHour, (22 - now.hour) * 60) * 60_000
+			continue
+		}
+		if (hours[now.hour]) {
+			const minute = minutes.indexOf(true, now.minute)
+			if (minute === now.minute) return new Date(t)
+			if (minute > 0) {
+				// Not returned yet: the clock could change within the hour.
+				t += (minute - now.minute) * 60_000
+				continue
+			}
+		}
+		t += restOfHour * 60_000
 	}
 	return null
 }

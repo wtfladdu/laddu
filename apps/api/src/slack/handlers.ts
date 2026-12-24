@@ -578,9 +578,11 @@ async function handle(
 				return await retry.explain(staleRetry)
 			if (retry) quiet = false
 			const as = await postAs(user)
+			agent.signal.throwIfAborted()
 			if (!quiet) {
-				await agent.start(as)
+				// Slack is told, and the turn gets on with it: Slack's answer changes nothing here.
 				started = true
+				agent.start(as).catch(() => {})
 			}
 			const masking = keyMask(config, user)
 			reply = maskReply(
@@ -762,7 +764,7 @@ async function handle(
 							else if (steering.get(key)?.steered === steered)
 								steering.delete(key)
 						}
-			const timezone = await userTimezone(client, trigger.userId)
+			const findingTimezone = userTimezone(client, trigger.userId)
 			let result: TurnResult
 			for (let attempt = 1; ; attempt++) {
 				try {
@@ -823,6 +825,7 @@ async function handle(
 						threadId,
 					})
 					checkpointed = true
+					const timezone = await findingTimezone
 					agent.signal.throwIfAborted()
 					result = await runTurn({
 						signal: agent.signal,
@@ -902,6 +905,7 @@ async function handle(
 					})
 				}
 			}
+			const timezone = await findingTimezone
 			// If the agent stopped mid-task with unfinished to-dos or self-reported incomplete work
 			// and no run-wide blocker, resume the same thread before posting a partial reply.
 			for (let continuations = 0; ; continuations++) {

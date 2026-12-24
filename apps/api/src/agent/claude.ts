@@ -22,7 +22,9 @@ import {
 	CLAUDE_DOCKER_WRAPPER,
 	CONTAINER_HOME,
 	CONTAINER_TOOLS_DIR,
+	endInBackground,
 	ensureContainer,
+	runEnded,
 	stopRun,
 } from "./containers"
 import { ClaudeLimitError, formatRetryDelay, NotSignedInError } from "./errors"
@@ -32,11 +34,10 @@ import { runTool } from "./tools"
 import {
 	childEnv,
 	collectOutbox,
-	containerWorkspace,
-	loadMemory,
 	memoryNote,
 	newTurnId,
 	outboxNote,
+	prepareTurn,
 	saveAttachments,
 	turnEnv,
 	type ModelOption,
@@ -587,15 +588,15 @@ export async function runClaudeTurn(options: TurnOptions): Promise<TurnResult> {
 	)
 	const turnId = newTurnId()
 	const container = await ensureContainer(config, user.teamId, user.userId)
-	const { outbox, saveFile, listOutbox } = await containerWorkspace(
-		container,
-		turnId,
-	)
-	options.onOutbox?.(outbox)
+	await runEnded(options.threadId)
 	options.signal?.throwIfAborted()
+	const preparing = prepareTurn(container, turnId, options.audience, () =>
+		runTool(config, user, ["memory", "show"]),
+	)
 
 	// Images go in as data; every file is also saved in the workspace.
 	const attach = async (files: TurnFile[]) => {
+		const { saveFile } = await preparing
 		const { note, images } = await saveAttachments(files, saveFile, true)
 		return {
 			note,
@@ -619,10 +620,6 @@ export async function runClaudeTurn(options: TurnOptions): Promise<TurnResult> {
 			}),
 		}
 	}
-	const memory = await loadMemory(options.audience, () =>
-		runTool(config, user, ["memory", "show"]),
-	)
-	const { note, images } = await attach(options.files ?? [])
 
 	const mcp = [`${CONTAINER_HOME}/.laddu/claude-mcp.json`]
 	if (config.desktop)
@@ -670,6 +667,7 @@ export async function runClaudeTurn(options: TurnOptions): Promise<TurnResult> {
 	const text = (value: string) => ({ type: "text", text: value })
 
 	let finished = false
+	let answered = ""
 	let activeRetry: { id: string; title: string } | null = null
 	let retrySequence = 0
 	const clearRetry = () => {
@@ -696,6 +694,10 @@ export async function runClaudeTurn(options: TurnOptions): Promise<TurnResult> {
 	}
 	options.signal?.addEventListener("abort", onAbort, { once: true })
 	try {
+		const { outbox, listOutbox, memory } = await preparing
+		options.onOutbox?.(outbox)
+		const { note, images } = await attach(options.files ?? [])
+		options.signal?.throwIfAborted()
 		await say([
 			text(
 				[memoryNote(memory), options.input, note, outboxNote(outbox)]
@@ -859,6 +861,7 @@ export async function runClaudeTurn(options: TurnOptions): Promise<TurnResult> {
 			throw new Error(detail || "Claude Code couldn't finish the turn")
 		}
 		const { files, skipped } = await collectOutbox(await listOutbox())
+		answered = sessionId
 		return {
 			threadId: sessionId,
 			text:
@@ -876,9 +879,13 @@ export async function runClaudeTurn(options: TurnOptions): Promise<TurnResult> {
 		options.onSteerable?.(null)
 		options.signal?.removeEventListener("abort", onAbort)
 		proc.stdin.end()
-		await Promise.race([proc.exited, Bun.sleep(3000)])
-		proc.kill()
-		await stopRun(container, turnId)
+		const ended = (async () => {
+			await Promise.race([proc.exited, Bun.sleep(3000)])
+			proc.kill()
+			await stopRun(container, turnId)
+		})()
+		if (answered) endInBackground(answered, ended)
+		else await ended
 	}
 }
 

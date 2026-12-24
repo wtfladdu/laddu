@@ -8,7 +8,7 @@ import type { Failure } from "./agent/errors"
 import type { OutFile } from "./agent/turn"
 import type { Step, Todos } from "./agent/steps"
 import { paths } from "./config"
-import { readJson, writeJsonPrivate } from "./files"
+import { readJson, sharedSave, writeJsonPrivate } from "./files"
 import { sessionKey } from "./sessions"
 import type { Trigger } from "./slack/context"
 
@@ -53,18 +53,28 @@ export type Inflight = {
 
 const file = `${paths.dataDir}/inflight.json`
 let entries: Record<string, Inflight> | null = null
+/** Every change so far: applied, and saved or reported. */
 let chain: Promise<unknown> = Promise.resolve()
+/** Settled once every change asked for so far has been applied. */
+let applied: Promise<unknown> = Promise.resolve()
 
-/** Applies a change and saves, one at a time so concurrent turns don't lose each other's writes. */
+const save = sharedSave(() => writeJsonPrivate(file, entries ?? {}))
+
+/**
+ * Applies a change, in the order asked, and saves. Turns stream several a second, so changes that
+ * come while a save is running go out together in the next one; each still waits until it's on disk.
+ */
 function change(apply: (all: Record<string, Inflight>) => void): Promise<void> {
-	const next = chain.then(async () => {
+	const turn = applied.then(async () => {
 		entries ??= (await readJson<Record<string, Inflight>>(file)) ?? {}
 		apply(entries)
-		await writeJsonPrivate(file, entries)
 	})
-	chain = next.catch(error =>
+	applied = turn.catch(() => {})
+	const next = turn.then(save)
+	const reported = next.catch(error =>
 		console.error("[inflight] couldn't save:", error),
 	)
+	chain = Promise.all([chain, reported])
 	return next
 }
 

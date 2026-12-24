@@ -108,10 +108,9 @@ export async function visibleSharedJobs(
 	person: Person,
 ): Promise<Job[]> {
 	const member = membership(client, person)
-	const visible: Job[] = []
-	for (const job of await teamJobs(person.teamId))
-		if (job.shared && (await member(job.channel))) visible.push(job)
-	return visible
+	const shared = (await teamJobs(person.teamId)).filter(job => job.shared)
+	const visible = await Promise.all(shared.map(job => member(job.channel)))
+	return shared.filter((_, index) => visible[index])
 }
 
 /**

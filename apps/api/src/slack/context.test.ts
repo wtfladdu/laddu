@@ -939,3 +939,29 @@ test("thread replies fall back to the requester's Slack token when the bot lacks
 		userId: "U0ALICE01",
 	})
 })
+
+test("each person's profile is asked for once, however many messages they wrote", async () => {
+	const messages = Array.from({ length: 12 }, (_, i) => ({
+		ts: `1792100000.0000${String(i + 10)}`,
+		user: `U0MANY00${i % 2}`,
+		text: "Hello",
+	}))
+	const client = baseClient({
+		history: async () => ({ messages: messages.toReversed() }),
+	})
+	await buildTurnInput({
+		client: client as unknown as App["client"],
+		trigger: {
+			channel: "C0MANY001",
+			ts: messages.at(-1)!.ts,
+			isDm: false,
+			teamId: "T1",
+			userId: "U0MANY001",
+			text: "Hello",
+		},
+		session: undefined,
+		botUserId: "U0BOT0003",
+		contextMessages: 20,
+	})
+	expect(client.users.info).toHaveBeenCalledTimes(2)
+})

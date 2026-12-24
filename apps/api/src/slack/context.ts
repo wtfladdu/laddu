@@ -129,15 +129,30 @@ export type Trigger = {
 	text?: string
 }
 
-const profiles = new Map<
-	string,
-	{ name: string; firstName: string; timezone: string; email: string }
->()
+type Profile = {
+	name: string
+	firstName: string
+	timezone: string
+	email: string
+}
+/** Asked once per person: a thread names the same few people in every message. */
+const profiles = new Map<string, Promise<Profile>>()
 
 /** Display name and time zone from the person's Slack profile, cached for the process. */
-async function profile(client: WebClient, userId: string) {
-	const cached = profiles.get(userId)
-	if (cached) return cached
+function profile(client: WebClient, userId: string): Promise<Profile> {
+	let found = profiles.get(userId)
+	if (!found) {
+		found = readProfile(client, userId)
+		profiles.set(userId, found)
+		found.catch(() => profiles.delete(userId))
+	}
+	return found
+}
+
+async function readProfile(
+	client: WebClient,
+	userId: string,
+): Promise<Profile> {
 	const { user } = await client.users
 		.info({ user: userId })
 		.catch(() => ({ user: undefined }))
@@ -161,8 +176,8 @@ async function profile(client: WebClient, userId: string) {
 		timezone: user?.tz || "UTC",
 		email: user?.profile?.email ?? "",
 	}
-	// Don't cache a failed lookup.
-	if (user) profiles.set(userId, found)
+	// Don't keep a failed lookup.
+	if (!user) profiles.delete(userId)
 	return found
 }
 
@@ -890,6 +905,13 @@ export async function buildTurnInput(options: {
 	const person: Person = { teamId: trigger.teamId, userId: trigger.userId }
 	let tokenPromise: Promise<string | null> | undefined
 	const getToken = () => (tokenPromise ??= userToken(person))
+	const findingDestination = slackDestination(
+		client,
+		trigger.channel,
+		trigger.isDm,
+	)
+	// It only fails if Slack's client can't be called at all, and then reading the messages fails first.
+	findingDestination.catch(() => {})
 	// Bot replies stay in: in a shared thread some of them answered other people.
 	const { messages, seen } = await fetchMessages(
 		client,
@@ -1001,7 +1023,7 @@ export async function buildTurnInput(options: {
 		)
 		.slice(-MAX_ATTACHMENTS)
 	const [{ place: where, audience }, requester] = await Promise.all([
-		slackDestination(client, trigger.channel, trigger.isDm),
+		findingDestination,
 		userName(client, trigger.userId),
 	])
 	// Slack only notifies on <@ID>; a typed "@Name" is plain text.

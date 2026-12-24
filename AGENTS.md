@@ -1,8 +1,10 @@
 # AGENTS.md
 
-- Bun-only: use Bun APIs (`Bun.file`, `Bun.write`, `Bun.serve`, `Bun.spawn`, `Bun.env`, `Bun.$`, ...) and web standards; never import `node:*` modules or use Node globals (`process`, `Buffer`) when Bun or the web platform covers it.
+- Bun-only: use Bun APIs (`Bun.file`, `Bun.write`, `Bun.serve`, `Bun.spawn`, `Bun.env`, `Bun.$`, ...) and web standards; never import `node:*` modules or use Node globals (`process`, `Buffer`) when Bun or the web platform covers it. `src/files.ts` is the one exception in the bot: Bun can't set a file's mode or rename it without starting a process, and state is written several times a turn.
 - Env files: always quote values, `ABC="xyz"`.
 - Forward `LADDU_AUDIENCE` through every provider's Docker wrapper. Missing Slack metadata must stay `unknown`. Treating it as public exposes private history across conversations, and matching unknown audiences together exposes unrelated threads.
+- `ensureContainer` skips its checks only while Docker reports the same container ID and start time as when it was prepared. A restart clears the network rules, so reusing a container on anything less would run someone's agent with this machine and the home network in reach.
+- State kept in memory (`SlackAutomations`, `inflight`, `sessions`, `scheduler`) is changed only through its own `change`/`save`, and what leaves `SlackAutomations` is a copy. An object handed out and edited elsewhere would change what's saved, with nobody's approval.
 - Treat interrupted-turn checkpoints as context only. Restoring the original request into approval words would let a bare tag authorize a write. Record outside actions before dispatch so a crash cannot replay them.
 - Change an agent's skills folder only through `share link-skills`. One person's turns share the folder and can start together, so clearing and relinking it makes another start fail or run without its skills.
 - Keep consecutive Slack answer chunks together, including the final suffix. A plan or task update between them makes Slack start a new rich-text block and can turn half a URL into a clickable link.

@@ -9,6 +9,7 @@
  */
 import * as acp from "@agentclientprotocol/sdk"
 import type { ThreadItem } from "@openai/codex-sdk"
+import { endInBackground, runEnded } from "./containers"
 import type { AgentItem } from "./steps"
 
 export type AcpContentBlock = acp.ContentBlock
@@ -89,6 +90,8 @@ export async function runAcpTurn(
 	modelName?: string
 	effort?: string
 }> {
+	await runEnded(options.sessionId)
+	options.signal?.throwIfAborted()
 	const proc = Bun.spawn(agent.command, {
 		env: agent.env,
 		stdin: "pipe",
@@ -111,6 +114,7 @@ export async function runAcpTurn(
 	exited.catch(() => {})
 
 	let sessionId = options.sessionId
+	let answered = ""
 	// session/load replays the conversation as updates; those aren't this turn's.
 	let replaying = false
 	const messages = new Messages(options.onItem)
@@ -360,6 +364,7 @@ export async function runAcpTurn(
 		finished = true
 		options.onSteerable?.(null)
 		messages.finish()
+		answered = id
 		return {
 			sessionId: id,
 			text: messages.answer,
@@ -374,7 +379,9 @@ export async function runAcpTurn(
 		await stopping
 		connection.close()
 		proc.kill()
-		await agent.stop().catch(() => {})
+		const ended = agent.stop().catch(() => {})
+		if (answered) endInBackground(answered, ended)
+		else await ended
 	}
 }
 
