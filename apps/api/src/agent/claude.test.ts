@@ -59,3 +59,31 @@ test("claudeRetryNotice formats api_retry events with reason, count, and delay",
 		details: "HTTP 529 · overloaded · Retry delay: 5s",
 	})
 })
+
+test("Claude disconnect removes a saved key and also works without one", async () => {
+	const home = `/tmp/laddu-claude-${crypto.randomUUID()}`
+	const connections = Bun.fileURLToPath(
+		new URL("../../runtime/connections", import.meta.url),
+	)
+	const remove = (...flags: string[]) =>
+		Bun.spawn(
+			[connections, "key", "remove", "ANTHROPIC_API_KEY", ...flags],
+			{
+				env: { HOME: home, PATH: Bun.env.PATH },
+				stdout: "ignore",
+				stderr: "ignore",
+			},
+		).exited
+	try {
+		expect(await remove("--if-present")).toBe(0)
+		const key = `${home}/.laddu/keys/ANTHROPIC_API_KEY`
+		await Bun.write(key, "fake")
+		expect(await Bun.file(key).exists()).toBe(true)
+		expect(await remove("--if-present")).toBe(0)
+		expect(await Bun.file(key).exists()).toBe(false)
+		expect(await remove("--if-present")).toBe(0)
+		expect(await remove()).toBe(1)
+	} finally {
+		await Bun.$`rm -rf ${home}`.quiet()
+	}
+})

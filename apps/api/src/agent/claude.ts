@@ -351,9 +351,19 @@ export async function signOutClaude(
 		{ LADDU_TURN: turnId },
 	)
 	proc.stdin.end()
-	await proc.exited.finally(() => stopRun(container, turnId))
-	await runTool(config, user, ["connections", "key", "remove", CLAUDE_KEY])
-	forgetClaude(user)
+	try {
+		const exit = await proc.exited.finally(() => stopRun(container, turnId))
+		if (exit !== 0) throw new Error("Claude logout failed")
+		await runTool(config, user, [
+			"connections",
+			"key",
+			"remove",
+			CLAUDE_KEY,
+			"--if-present",
+		])
+	} finally {
+		forgetClaude(user)
+	}
 }
 
 // ---- models ----------------------------------------------------------------------------------

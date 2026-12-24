@@ -9,7 +9,7 @@ computer (AWS, GitHub, Azure, gcloud…). Their Home tab lists the same.
                                        asks them for it with a private, secure form; the value
                                        never goes through the chat. Ends with your turn; you hear
                                        back when they've added it.
-  connections key remove NAME
+  connections key remove NAME [--if-present]
   connections key list                 their keys, and keys others shared with them (name, where
                                        it's from, what it's for, and which one is in the
                                        environment here)
@@ -370,7 +370,9 @@ def main():
     key_save.add_argument("name")
     key_save.add_argument("--note", default="")
     key_save.add_argument("--site")
-    key.add_parser("remove").add_argument("name")
+    key_remove = key.add_parser("remove")
+    key_remove.add_argument("name")
+    key_remove.add_argument("--if-present", action="store_true")
     key.add_parser("export").add_argument("name")
     key.add_parser("list")
     key.add_parser("values")
@@ -428,6 +430,8 @@ def main():
             save(state)
             return print(f"Saved {args.name}.")
         if args.name not in state["keys"]:
+            if args.if_present:
+                return
             sys.exit(f"error: no key called {args.name}.")
         (KEYS / args.name).unlink(missing_ok=True)
         del state["keys"][args.name]
