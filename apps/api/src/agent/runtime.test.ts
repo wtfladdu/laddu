@@ -678,6 +678,10 @@ echo started
 `,
 		)
 	await Bun.$`chmod -R +x ${root}/bin ${root}/opt/runtime/bin`
+	// The runtime image has GNU ln, whose -f swaps a link in whole. Ubuntu 26.04 (CI) has another ln
+	// by default, which fails when several run at once, and keeps GNU's as gnuln.
+	const gnuLn = Bun.which("gnuln")
+	if (gnuLn) await Bun.$`ln -s ${gnuLn} ${root}/bin/ln`
 	const start = async (agent: string, skills: string, expected: string[]) => {
 		const child = Bun.spawn(
 			[

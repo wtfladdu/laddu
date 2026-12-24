@@ -658,7 +658,10 @@ test("the container links shared skills under names still free; theirs always wi
 	await Bun.$`mkdir -p ${root}/flat`.quiet()
 	await run(`${root}/flat`, "COPS", true)
 	expect(
-		(await Bun.$`ls ${root}/flat`.text()).split("\n").filter(Boolean),
+		(await Bun.$`ls ${root}/flat`.text())
+			.split("\n")
+			.filter(Boolean)
+			.sort(),
 	).toEqual(["lead-research", "notes"])
 	expect(await Bun.file(`${root}/flat/notes/SKILL.md`).text()).toBe("mine")
 	expect(await Bun.file(`${root}/flat/lead-research/SKILL.md`).text()).toBe(
