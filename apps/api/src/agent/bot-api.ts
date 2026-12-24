@@ -55,7 +55,6 @@ import {
 	unsentFiles,
 	markAction,
 	markScheduledAction,
-	recordScheduledPost,
 } from "../inflight"
 import { sessionKey } from "../sessions"
 import {
@@ -126,7 +125,7 @@ export function callerCredential(caller: Caller, nonce?: string): string {
 		caller.userId,
 		caller.channel,
 		caller.threadTs,
-		caller.scheduled ? "1" : nonce ? `0:${nonce}` : "0",
+		(caller.scheduled ? "1" : "0") + (nonce ? `:${nonce}` : ""),
 	].join(".")
 	return `${payload}.${sign(payload)}`
 }
@@ -134,12 +133,21 @@ export function callerCredential(caller: Caller, nonce?: string): string {
 export type Reaction = { name: string; only: boolean }
 const responses = new Map<string, (reaction: Reaction) => void>()
 
+type PostListener = (
+	channel: string,
+	threadTs: string | undefined,
+	text: string,
+) => void
+const postListeners = new Map<string, PostListener>()
+
 export async function withReaction<T>(
 	caller: Caller,
 	run: (credential: string) => Promise<T>,
+	onPost?: PostListener,
 ) {
 	const credential = callerCredential(caller, crypto.randomUUID())
 	let reaction: Reaction | undefined
+	if (onPost) postListeners.set(credential, onPost)
 	responses.set(credential, value => {
 		reaction = value
 	})
@@ -148,6 +156,7 @@ export async function withReaction<T>(
 		return reaction ? { ...result, reaction } : result
 	} finally {
 		responses.delete(credential)
+		postListeners.delete(credential)
 	}
 }
 
@@ -180,7 +189,7 @@ function verify(credential: string | null): Caller | null {
 		userId,
 		channel,
 		threadTs: `${tsSeconds}.${tsMicros}`,
-		scheduled: scheduled === "1",
+		scheduled: scheduled.split(":")[0] === "1",
 	}
 }
 
@@ -665,17 +674,30 @@ async function handleSlack(
 					method: input.method,
 					args: input.args,
 					as: input.as as string | undefined,
-					scheduled: caller.scheduled,
+					// Replayed approvals lack a live credential. Preserve their original auto identity.
+					scheduled:
+						caller.scheduled &&
+						request.headers.has("x-laddu-caller"),
 					footer: attribution,
 				})
 				if (
-					caller.scheduled &&
-					input.as !== "user" &&
+					slackResult.identity === "laddu" &&
 					input.method === "chat.postMessage" &&
 					object(input.args) &&
-					typeof input.args.text === "string"
+					typeof input.args.text === "string" &&
+					typeof input.args.channel === "string" &&
+					!input.args.blocks &&
+					!input.args.attachments
 				)
-					recordScheduledPost(caller, input.args.text)
+					postListeners.get(
+						request.headers.get("x-laddu-caller") ?? "",
+					)?.(
+						input.args.channel,
+						typeof input.args.thread_ts === "string"
+							? input.args.thread_ts
+							: undefined,
+						input.args.text,
+					)
 				const result = JSON.stringify(slackResult)
 				if (result.length > 400_000)
 					return reply(
@@ -1346,7 +1368,7 @@ async function goesOutAsPerson(
 				as,
 				Boolean(await slackSignIn.userToken(person)),
 				scheduled,
-				spec.write,
+				String(body?.method),
 			) === "user"
 		)
 	}
@@ -1366,6 +1388,16 @@ export function startBotApi(hostname: string, deps: Deps): BotApi {
 			headers: payload.headers,
 			...(payload.raw !== undefined ? { body: payload.raw } : {}),
 		})
+		const scheduledApi =
+			payload.caller.scheduled &&
+			new URL(request.url).pathname === "/slack/api"
+				? await request
+						.clone()
+						.json()
+						.catch(() => null)
+				: null
+		const scheduledPost =
+			object(scheduledApi) && scheduledApi.method === "chat.postMessage"
 		const response = await dispatch(
 			request,
 			payload.caller,
@@ -1377,6 +1409,7 @@ export function startBotApi(hostname: string, deps: Deps): BotApi {
 		}
 		return {
 			ok: response.ok,
+			scheduledPostDelivered: scheduledPost && response.ok,
 			text: text ?? `HTTP ${response.status}`,
 		}
 	})

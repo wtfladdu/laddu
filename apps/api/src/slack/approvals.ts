@@ -17,7 +17,11 @@ import { systemName } from "./system"
 import type { Risky } from "../agent/actions"
 
 type WebClient = App["client"]
-export type ApprovalOutcome = { ok: boolean; text: string }
+export type ApprovalOutcome = {
+	ok: boolean
+	text: string
+	scheduledPostDelivered?: boolean
+}
 
 /** Serializable bot-API request replayed when the person clicks Allow, even after a restart. */
 export type ApprovalPayload = {
@@ -328,7 +332,7 @@ export function pendingApprovalsInThread(
 	return [...counts]
 		.map(
 			([userId, count]) =>
-				`${count} ${count === 1 ? "request is" : "requests are"} waiting for <@${userId}>. This request belongs to <@${userId}>. Only <@${userId}> can choose Allow or Don’t allow on ${count === 1 ? "that card" : "those cards"} in this thread.`,
+				`${count} ${count === 1 ? "request is" : "requests are"} waiting for <@${userId}>. Only they can choose Allow or Don’t allow on ${count === 1 ? "that card" : "those cards"} in this thread.`,
 		)
 		.join("\n")
 }
@@ -434,7 +438,7 @@ export function registerApprovals(app: App, onDecision: Decided) {
 						ok: false,
 						text: "Approval has no executable action.",
 					})
-		const outcome = await execute().catch(error => ({
+		const outcome: ApprovalOutcome = await execute().catch(error => ({
 			ok: false,
 			text: String(error),
 		}))
@@ -448,6 +452,9 @@ export function registerApprovals(app: App, onDecision: Decided) {
 				? `:white_check_mark: Allowed by <@${approval.userId}> and done`
 				: `:warning: Allowed by <@${approval.userId}>, but it failed`,
 		)
+		// The scheduled report is already in Slack. Starting an interactive turn
+		// as the approver here could send it a second time.
+		if (outcome.ok && outcome.scheduledPostDelivered) return
 		decided(
 			approval,
 			`They allowed you to ${approval.label}. ${outcome.ok ? "Done" : "It failed"}: ${outcome.text}`,

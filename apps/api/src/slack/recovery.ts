@@ -3,20 +3,26 @@ import type { Trigger } from "./context"
 
 /** Only a direct nudge. Extra instructions, another addressee and untagged group talk stay ordinary turns. */
 export function continuationMention(trigger: Trigger, botUserId: string) {
-	if (!trigger.threadTs || trigger.via || trigger.untagged || !trigger.text)
+	if (
+		!trigger.threadTs ||
+		trigger.via ||
+		trigger.untagged === "group" ||
+		!trigger.text
+	)
 		return false
 	const mention = new RegExp(`<@${botUserId}(?:\\|[^>]*)?>`, "g")
-	if (!trigger.text.match(mention)) return false
+	const tagged = Boolean(trigger.text.match(mention))
+	if (!tagged && trigger.untagged !== "alone") return false
 	const words = trigger.text
 		.replace(mention, "")
 		.trim()
 		.replace(/^[,.:!?\s]+|[,.:!?\s]+$/g, "")
 	return (
-		!words ||
+		(tagged && !words) ||
 		/^(?:(?:can|could|would) you )?(?:please )?(?:continue|resume|keep going|go on|finish(?: it| this)?|try again|retry|pick (?:it |this )?up)(?: (?:from )?where you (?:left off|stopped))?(?: please)?$/i.test(
 			words,
 		) ||
-		/^(?:(?:can|could|would) you )?(?:please )?(?:continue|resume|pick up|finish) the (?:message|request|answer|work|task)(?: (?:that|which|where)\b.*)?(?: please)?$/i.test(
+		/^(?:(?:can|could|would) you )?(?:please )?(?:continue|resume|pick up|finish) the (?:message|request|answer|work|task)(?: (?:that|which) (?:would have needed|needed|needs|required|requires) (?:the )?approval)?(?: please)?$/i.test(
 			words,
 		) ||
 		/^(?:(?:can|could|would) you )?(?:please )?(?:continue|resume|pick up) what you were doing(?: please)?$/i.test(

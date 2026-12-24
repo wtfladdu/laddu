@@ -101,14 +101,13 @@ export function runTurn(options: TurnOptions): Promise<TurnResult> {
 			() => {
 				const run = AGENTS[options.config.agent].runTurn
 				const { slack, user } = options
-				if (!slack || slack.scheduled)
-					return run({ ...options, signal })
+				if (!slack) return run({ ...options, signal })
 				return withReaction(
 					{
 						...user,
 						channel: slack.channel,
 						threadTs: slack.threadTs,
-						scheduled: false,
+						scheduled: !!slack.scheduled,
 					},
 					credential =>
 						run({
@@ -116,6 +115,7 @@ export function runTurn(options: TurnOptions): Promise<TurnResult> {
 							signal,
 							slack: { ...slack, credential },
 						}),
+					options.onSlackPost,
 				)
 			},
 		)

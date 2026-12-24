@@ -432,10 +432,11 @@ export function identityFor(
 	as: string | undefined,
 	connected: boolean,
 	scheduled = false,
-	write = false,
+	method = "",
 ): "user" | "laddu" {
 	if (as === "laddu" || as === "user") return as
-	if (scheduled && write && spec.identity === "either") return "laddu"
+	if (scheduled && ATTRIBUTED_POSTS.has(method) && spec.identity === "either")
+		return "laddu"
 	if (spec.identity === "laddu") return "laddu"
 	return connected || spec.identity === "user" ? "user" : "laddu"
 }
@@ -478,7 +479,7 @@ export async function callSlack(
 		input.as,
 		Boolean(saved),
 		input.scheduled,
-		spec.write,
+		input.method,
 	)
 	if (
 		(spec.identity === "user" && identity !== "user") ||

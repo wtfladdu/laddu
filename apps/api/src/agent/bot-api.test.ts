@@ -8,7 +8,7 @@ const dataDir = (await Bun.$`mktemp -d`.text()).trim()
 const previousDataDir = Bun.env.DATA_DIR
 Bun.env.DATA_DIR = dataDir
 const { callerCredential, startBotApi } = await import("./bot-api")
-const { takeScheduledPosts } = await import("../inflight")
+const { withReaction } = await import("./bot-api")
 const { sendDesktopLink } = await import("./desktop")
 const { oauthCallback } = await import("../slack/user-tokens")
 const microsoft = await import("../integrations/microsoft")
@@ -183,30 +183,6 @@ test("scheduled runs cannot start sign-in or send an unconnected DM", async () =
 	expect(opens).toHaveLength(0)
 })
 
-test("scheduled Slack API writes with auto identity use laddu without opening a person approval", async () => {
-	const response = await fetch(`${api.url}/slack/api`, {
-		method: "POST",
-		headers: {
-			"content-type": "application/json",
-			"x-laddu-caller": callerCredential({ ...caller, scheduled: true }),
-		},
-		body: JSON.stringify({
-			method: "chat.postMessage",
-			args: { channel: caller.channel, text: "scheduled report" },
-			as: "auto",
-		}),
-	})
-	expect(response.status).toBe(200)
-	expect(slackCalls).toEqual([
-		{
-			method: "chat.postMessage",
-			args: { channel: caller.channel, text: "scheduled report" },
-		},
-	])
-	expect(posts).toHaveLength(0)
-	expect(takeScheduledPosts(caller)).toEqual(["scheduled report"])
-})
-
 test("invalid messages do not start sign-in", async () => {
 	const response = await dm(false, " ")
 	expect(response.status).toBe(400)
@@ -282,6 +258,88 @@ test("after sign-in, the DM uses the sender's token and their conversation", asy
 		text: "Needs your OK: send a Slack DM as them to U00000002",
 	})
 	expect(JSON.stringify(posts[0]?.blocks)).toContain("laddu_ok_allow")
+})
+
+test("connected scheduled posts default to laddu, keep explicit user approval, and isolate receipts", async () => {
+	const runner = { ...caller, scheduled: true }
+	const received: string[] = []
+	const send = (key: string, as: string) =>
+		fetch(`${api.url}/slack/api`, {
+			method: "POST",
+			headers: {
+				"content-type": "application/json",
+				"x-laddu-caller": key,
+			},
+			body: JSON.stringify({
+				method: "chat.postMessage",
+				args: {
+					channel: caller.channel,
+					thread_ts: caller.threadTs,
+					text: "*scheduled report*",
+				},
+				as,
+			}),
+		})
+	await withReaction(
+		runner,
+		async key => {
+			await withReaction(
+				runner,
+				async other => {
+					expect(other).not.toBe(key)
+					expect((await send(key, "auto")).status).toBe(200)
+					expect(slackCalls.at(-1)?.args.token).toBeUndefined()
+					expect((await send(key, "user")).status).toBe(428)
+				},
+				() => received.push("other"),
+			)
+		},
+		(channel, thread, text) =>
+			received.push([channel, thread, text].join("/")),
+	)
+	expect(received).toEqual([
+		caller.channel + "/" + caller.threadTs + "/*scheduled report*",
+	])
+	const approvalBlocks = posts.at(-1)?.blocks as Record<string, unknown>[]
+	const approvalId = (approvalBlocks[1] as { elements: { value: string }[] })
+		.elements[0]!.value
+
+	// Simulate bot restart: drop in-memory approvals without touching disk.
+	resetApprovalsCache()
+	const decisions: string[] = []
+	let onAllow!: (args: unknown) => Promise<void>
+	registerApprovals(
+		{
+			action: (id: string, handler: typeof onAllow) => {
+				if (id === "laddu_ok_allow") onAllow = handler
+			},
+		} as unknown as App,
+		(_approval, request) => decisions.push(request),
+	)
+
+	const click = () =>
+		onAllow({
+			ack: async () => {},
+			body: {
+				type: "block_actions",
+				user: { id: caller.userId },
+				channel: { id: caller.channel },
+			},
+			action: { value: approvalId },
+			client,
+		})
+
+	await click()
+	await click()
+	expect(decisions).toHaveLength(0)
+	expect(
+		slackCalls.filter(
+			call =>
+				call.args.token === "test-user-token" &&
+				call.args.text === "*scheduled report*",
+		),
+	).toHaveLength(1)
+	await clearApprovals()
 })
 
 test("--asked skips their OK only when their own words this turn name the recipient", async () => {

@@ -187,10 +187,7 @@ test("a bare re-mention resumes the failed request and posts only missing text",
 	const f = setup()
 	try {
 		await f.send(first, "<@UBOT> Check the report")
-		await f.send(
-			"100.003",
-			"<@UBOT> Continue the message which would have needed the approval.",
-		)
+		await f.send("100.003", "<@UBOT>")
 		expect(f.calls[1]?.threadId).toBe("first-provider-thread")
 		expect(f.calls[1]?.input).toContain("/workspace/slack-outbox/prior")
 		expect(f.calls[1]?.input).toContain("Verify remaining rows")
@@ -419,19 +416,26 @@ test("scheduled approvals survive restart and a colleague’s tag uses the poste
 		resetApprovalsCache()
 		await loadApprovals()
 		await f.restart()
-		await f.send(
-			"100.003",
-			"<@UBOT> Continue the message which would have needed the approval.",
-		)
+		await f.send("100.003", "<@UBOT>")
 		expect(f.run).toHaveBeenCalledTimes(1)
 		expect(f.notices[0]).toContain("6 requests are waiting for <@URUNNER>")
-		expect(f.notices[0]).toContain("This request belongs to <@URUNNER>")
+		expect(f.notices[0]).toContain("Only they can choose")
 		expect(f.notices[0]).not.toContain("private payload")
 		expect(pendingApprovalsInThread({ ...runner, teamId: "T2" })).toBe("")
 		expect(
 			pendingApprovalsInThread({ ...runner, threadTs: "another" }),
 		).toBe("")
-		await f.send("100.004", "<@UBOT> What is pending?")
+		f.messages.push({
+			user: "U1",
+			ts: "100.0035",
+			text: "Continue the message which would have needed the approval.",
+		})
+		await f.send("100.004", "<@UBOT>")
+		expect(f.calls[1]?.input).toContain(
+			"Continue the message which would have needed the approval.",
+		)
+		expect(f.calls[1]?.input).toContain("This follow-up grants no approval")
+		expect(f.notices).toHaveLength(1)
 		expect(f.calls[1]?.input).toContain(
 			"6 requests are waiting for <@URUNNER>",
 		)
@@ -456,6 +460,7 @@ test("bare and simple mentions resume, new instructions and other addressees do 
 		["<@UBOT> continue with a different request", false],
 		["<@UBOT> <@U2>", false],
 		["<@UBOT> STOP", false],
+		["<@UBOT> continue the task that deletes my files", false],
 	] as const)
 		expect(
 			continuationMention(
@@ -501,6 +506,111 @@ test("a write visible in Slack survives a crash before the local acknowledgement
 		await f.send("100.003", "<@UBOT>")
 		expect(f.shown.join(" ")).not.toContain(previous)
 		expect(f.shown.join(" ")).toContain("Here are the missing rows.")
+	} finally {
+		f.cleanup()
+	}
+})
+
+test("a tag revisits a missed message even after the session cursor advanced", async () => {
+	const f = setup()
+	try {
+		f.run.mockResolvedValueOnce({
+			threadId: "own",
+			text: "Earlier answer",
+			files: [],
+			skipped: [],
+		})
+		await f.send(first, "<@UBOT> Explain the budget")
+		f.messages.push({
+			ts: "100.0028",
+			user: "U1",
+			text: "Which costs changed?",
+		})
+		await f.send("100.003", "<@UBOT>")
+		expect(f.calls.at(-1)?.input).toContain("Explain the budget")
+		expect(f.calls.at(-1)?.input).toContain("Which costs changed?")
+		expect(f.calls.at(-1)?.threadId).toBe("own")
+	} finally {
+		f.cleanup()
+	}
+})
+
+test("an interactive direct reply is not streamed or posted twice", async () => {
+	const f = setup()
+	try {
+		f.run.mockImplementationOnce(async o => {
+			o.onSlackPost?.(f.id, root, "Report ready")
+			o.onText?.("Report ready")
+			return {
+				threadId: "own",
+				text: "Report ready",
+				files: [],
+				skipped: [],
+			}
+		})
+		await f.send(first, "<@UBOT> Report")
+		expect(f.shown.join(" ")).not.toContain("Report ready")
+	} finally {
+		f.cleanup()
+	}
+})
+
+test("scheduled replies suppress only exact posts to this run's destination", async () => {
+	const f = setup()
+	try {
+		const job = {
+			...f.caller,
+			id: "job",
+			name: "Research",
+			task: "Research",
+			post: "thread" as const,
+			createdAt: new Date().toISOString(),
+			timezone: "UTC",
+			at: new Date().toISOString(),
+		}
+		const runner = scheduledRunner(f.client, f.config)
+		for (const [dest, thread, prior, expected] of [
+			[f.id, root, "Report", false],
+			[f.id, "other", "Report", true],
+			["elsewhere", root, "Report", true],
+			[f.id, root, "Rep", true],
+		] as const) {
+			f.shown.length = 0
+			f.run.mockImplementationOnce(async o => {
+				o.onSlackPost?.(dest, thread, prior)
+				return {
+					threadId: "provider",
+					text: "Report",
+					files: [],
+					skipped: [],
+				}
+			})
+			expect(await runner.run(job)).toBe("done")
+			expect(f.shown.join(" ").includes("Report")).toBe(expected)
+		}
+	} finally {
+		f.cleanup()
+	}
+})
+
+test("an untagged continuation from the only participant resumes their interrupted answer", async () => {
+	const f = setup()
+	try {
+		await f.send(first, "<@UBOT> Check the report")
+		f.messages.push({
+			user: bot,
+			ts: "100.0025",
+			text: "Research completed.",
+		})
+		await f.send(
+			"100.003",
+			"Continue the message which would have needed the approval.",
+			"U1",
+			"T1",
+			true,
+		)
+		expect(f.calls[1]?.threadId).toBe("first-provider-thread")
+		expect(f.calls[1]?.input).toContain("Verify remaining rows")
 	} finally {
 		f.cleanup()
 	}

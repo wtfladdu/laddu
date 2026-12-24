@@ -86,6 +86,11 @@ export type TurnOptions = {
 		keyChoice?: KeyChoice
 	}
 	/** Saved before the first answer, even if the provider never returns a result. */
+	onSlackPost?: (
+		channel: string,
+		threadTs: string | undefined,
+		text: string,
+	) => void
 	onThread?: (threadId: string) => void
 	onOutbox?: (path: string) => void
 	onStep?: (step: Step) => void

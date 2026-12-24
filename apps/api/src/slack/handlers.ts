@@ -130,7 +130,6 @@ import {
 	recordedEffects,
 	unsentFiles,
 	takeInterrupted,
-	takeScheduledPosts,
 	watchScheduled,
 } from "../inflight"
 import {
@@ -524,7 +523,7 @@ async function handle(
 			if (interrupted) replaySafe = false
 			// A scheduled runner’s card can outlive the bot and the provider session.
 			// A tag from a colleague must never transfer that session or authorize the action.
-			if (nudge && (!interrupted || hasOpenApproval(key))) {
+			if (nudge && interrupted && hasOpenApproval(key)) {
 				const pending = pendingApprovalsInThread(turnTarget)
 				if (pending) {
 					await sendNotice(client, user, turnTarget, {
@@ -554,11 +553,22 @@ async function handle(
 				buildTurnInput({
 					client,
 					trigger,
-					session: interrupted ? undefined : session,
+					session: nudge ? undefined : session,
+					nudge,
 					recovery,
 					botUserId,
 					contextMessages: config.contextMessages,
 				})
+			const pending =
+				nudge && !interrupted && pendingApprovalsInThread(turnTarget)
+			const nudgeInput = pending ? await readInput() : undefined
+			if (pending && !trigger.untagged && !nudgeInput?.hasPriorReply) {
+				await sendNotice(client, user, turnTarget, {
+					title: "Waiting for approval",
+					text: pending,
+				})
+				return
+			}
 			const retryInput = retry ? await readInput() : undefined
 			if (
 				retry &&
@@ -694,6 +704,7 @@ async function handle(
 					return true
 				return /^\[REACT:[a-z0-9_+'-]*\]?\s*$/i.test(trimmed)
 			}
+			const direct = directReplies({ channel: trigger.channel, threadTs })
 			const onText = (delta: string) => {
 				if (!delta || quiet) return
 				if (!textGuardPassed) {
@@ -717,7 +728,7 @@ async function handle(
 				}
 				// Recovered providers may replay the entire answer in arbitrarily split deltas.
 				// Compare the final masked answer before showing any of it.
-				if (!recovery) reply!.text?.(delta)
+				if (!recovery && !direct.any()) reply!.text?.(delta)
 			}
 			const showAttribution = await attributionEnabled(user)
 			let currentAttribution: Attribution = {
@@ -759,7 +770,10 @@ async function handle(
 					subturnSteps = 0
 					resetTextGuard()
 					// Rebuilt each attempt: after a thread reset the fresh thread needs the whole conversation.
-					turn = retryInput ?? (await readInput())
+					turn =
+						retryInput ??
+						(attempt === 1 ? nudgeInput : undefined) ??
+						(await readInput())
 					if (interrupted) {
 						const blocked = blockedReason(interrupted)
 						if (
@@ -830,6 +844,7 @@ async function handle(
 						},
 						onStep,
 						onText,
+						onSlackPost: direct.record,
 						onTodos: todos => reply!.todos(todos),
 						onAttribution,
 						onSteerable,
@@ -950,6 +965,7 @@ async function handle(
 							},
 							onStep,
 							onText,
+							onSlackPost: direct.record,
 							onTodos: todos => reply!.todos(todos),
 							onAttribution,
 							onSteerable,
@@ -1109,7 +1125,8 @@ async function handle(
 				)
 					await react(client, trigger.channel, trigger.ts, "+1")
 			}
-			if (only) await reply.discard()
+			if (only || (!boundaryNote && direct.matches(answer.text)))
+				await reply.discard()
 			else {
 				const footer = showAttribution
 					? formatAttribution(
@@ -1983,6 +2000,24 @@ export function registerHandlers(
 	})
 }
 
+// Keep receipts local to this run, including its continuations. A post elsewhere
+// or a partial match must never hide the requested answer.
+function directReplies(target: { channel: string; threadTs?: string }) {
+	const posts = new Set<string>()
+	return {
+		record(channel: string, threadTs: string | undefined, text: string) {
+			if (
+				channel === target.channel &&
+				threadTs === target.threadTs &&
+				text.trim()
+			)
+				posts.add(text.trim())
+		},
+		any: () => posts.size > 0,
+		matches: (text: string) => posts.has(text.trim()),
+	}
+}
+
 /** Where a scheduled task's answer goes. */
 async function jobTarget(
 	client: WebClient,
@@ -2033,6 +2068,7 @@ export function scheduledRunner(
 		const user = { teamId: job.teamId, userId: runnerOf(job) }
 		const label = `_:alarm_clock: ${job.name}_`
 		const target = await jobTarget(client, job)
+		const direct = directReplies(target)
 		const { audience } = await slackDestination(client, target.channel)
 		const where =
 			job.post === "dm"
@@ -2124,6 +2160,7 @@ export function scheduledRunner(
 							audience,
 							threadId: resumeId,
 							input: turnInput,
+							onSlackPost: direct.record,
 							slack: {
 								channel: job.channel,
 								threadTs: job.threadTs,
@@ -2156,24 +2193,10 @@ export function scheduledRunner(
 					}
 				}
 			}
-			const suppressDirectPosts = (turn: TurnResult): TurnResult => {
-				const posted = takeScheduledPosts({
-					...user,
-					channel: job.channel,
-					threadTs: job.threadTs,
-				})
-				if (!posted.length) return turn
-				let text = turn.text
-				for (const prior of posted) text = missingText(prior, text)
-				return {
-					...turn,
-					text: text.trim() || (turn.files.length ? "" : "[SILENT]"),
-				}
-			}
 			let result = await runScheduledTurn(
 				[await nameNote(user), input].filter(Boolean).join("\n\n"),
 			)
-			result = suppressDirectPosts(result)
+
 			clearUsagePause(user, personal.agent)
 			for (let continuations = 0; ; continuations++) {
 				const nudge = earlyStopContinuation({
@@ -2189,8 +2212,9 @@ export function scheduledRunner(
 					`[scheduler] ${job.id} auto-continuing (${continuations + 1}/${MAX_CONTINUATIONS}): ${nudge.reason}`,
 				)
 				const previous = result
-				const next = suppressDirectPosts(
-					await runScheduledTurn(nudge.prompt, previous.threadId),
+				const next = await runScheduledTurn(
+					nudge.prompt,
+					previous.threadId,
 				)
 				const resolved = resolveContinuationFiles(previous, next, {
 					reason: nudge.reason,
@@ -2200,9 +2224,11 @@ export function scheduledRunner(
 			}
 			// The card is the reply while approval is outstanding. Do not post a
 			// provider's premature completion or ask again on a retry.
+			const duplicate = direct.matches(result.text)
 			const silent =
 				!result.files.length &&
-				(result.text.trim() === "[SILENT]" ||
+				(duplicate ||
+					result.text.trim() === "[SILENT]" ||
 					(job.post === "thread" &&
 						hasOpenApproval(scheduledKey, startedAt)))
 			console.log(
@@ -2212,13 +2238,14 @@ export function scheduledRunner(
 			const footer = showAttribution
 				? formatAttribution(result.attribution ?? currentAttribution)
 				: undefined
-			await postTo(
-				client,
-				target,
-				`${label}\n\n${readReaction(result.text).text || result.text}`,
-				user,
-				footer,
-			)
+			if (!duplicate)
+				await postTo(
+					client,
+					target,
+					`${label}\n\n${readReaction(result.text).text || result.text}`,
+					user,
+					footer,
+				)
 			await uploadFiles(
 				client,
 				target.channel,
@@ -2237,12 +2264,6 @@ export function scheduledRunner(
 			}).catch(() => {})
 			return "done"
 		} catch (error) {
-			// A failed scheduled turn must not leak a direct post into the next run.
-			takeScheduledPosts({
-				...user,
-				channel: job.channel,
-				threadTs: job.threadTs,
-			})
 			const failure =
 				error instanceof TurnFailed ? error.failure : classify(error)
 			console.error(
