@@ -44,6 +44,13 @@ import {
 	slackFailure,
 } from "../slack/api"
 import {
+	checkFile,
+	checkRead,
+	mayRead,
+	onlyReadable,
+	readerOf,
+} from "../slack/boundary"
+import {
 	registerApprovalRunner,
 	requestOk,
 	confirmGitPush,
@@ -57,6 +64,9 @@ import {
 	markScheduledAction,
 } from "../inflight"
 import { sessionKey } from "../sessions"
+import * as memory from "../memory"
+import { slackDestination } from "../slack/context"
+import { adoptLegacy } from "./legacy-memory"
 import {
 	askedFor,
 	changedOutside,
@@ -111,6 +121,10 @@ export type Caller = {
 	threadTs: string
 	/** Set for scheduled runs, which can't create more scheduled tasks. */
 	scheduled: boolean
+	/** Where the turn's answer goes when that isn't `channel` (a task set up there, sent by DM). */
+	answersIn?: string
+	/** A background memory review: memory and recall of `channel`, nothing else. */
+	review?: boolean
 }
 
 const secret = crypto.getRandomValues(new Uint8Array(32))
@@ -124,8 +138,16 @@ export function callerCredential(caller: Caller, nonce?: string): string {
 		caller.teamId,
 		caller.userId,
 		caller.channel,
-		caller.threadTs,
-		(caller.scheduled ? "1" : "0") + (nonce ? `:${nonce}` : ""),
+		// An automation answering in a channel has no thread; still two fields.
+		caller.threadTs || ".",
+		[
+			caller.scheduled ? "1" : "0",
+			nonce ?? "",
+			caller.answersIn ?? "",
+			caller.review ? "review" : "",
+		]
+			.join(":")
+			.replace(/:+$/, ""),
 	].join(".")
 	return `${payload}.${sign(payload)}`
 }
@@ -176,7 +198,7 @@ function verify(credential: string | null): Caller | null {
 	const expected = sign(payload)
 	if (!sameString(parts[6]!, expected)) return null
 	// threadTs contains a dot ("1792065097.615079"), hence 6 payload parts.
-	const [teamId, userId, channel, tsSeconds, tsMicros, scheduled] = parts as [
+	const [teamId, userId, channel, tsSeconds, tsMicros, turn] = parts as [
 		string,
 		string,
 		string,
@@ -184,12 +206,15 @@ function verify(credential: string | null): Caller | null {
 		string,
 		string,
 	]
+	const [scheduled, , answersIn, review] = turn.split(":")
 	return {
 		teamId,
 		userId,
 		channel,
-		threadTs: `${tsSeconds}.${tsMicros}`,
-		scheduled: scheduled.split(":")[0] === "1",
+		threadTs: tsSeconds ? `${tsSeconds}.${tsMicros}` : "",
+		scheduled: scheduled === "1",
+		...(answersIn ? { answersIn } : {}),
+		...(review ? { review: true } : {}),
 	}
 }
 
@@ -214,8 +239,10 @@ async function handleSchedule(
 	const { teamId, userId } = caller
 	const person = { teamId, userId }
 	if (request.method === "GET") {
-		const listing = await listForPerson(deps.client, person)
-		return reply(200, listing || "No scheduled tasks.")
+		return reply(
+			200,
+			await listForPerson(deps.client, person, destination(caller)),
+		)
 	}
 	if (request.method === "DELETE" && id) {
 		if (
@@ -640,7 +667,13 @@ async function handleSlack(
 			(action === "upload" && request.method === "PUT") ||
 			(action === "download" && request.method === "GET")
 		)
-			return await transfer(deps.client, person, request, action)
+			return await transfer(deps.client, person, request, action, file =>
+				checkFile(
+					deps.client,
+					readerOf(caller, destination(caller)),
+					file,
+				),
+			)
 		if (
 			["api", "automate", "form", "code"].includes(action ?? "") &&
 			request.method === "POST"
@@ -670,6 +703,8 @@ async function handleSlack(
 						400,
 						"Give a method and optional identity (auto, user, laddu).",
 					)
+				const reader = readerOf(caller, destination(caller))
+				await checkRead(deps.client, reader, input.method, input.args)
 				const slackResult = await callSlack(deps.client, person, {
 					method: input.method,
 					args: input.args,
@@ -698,6 +733,12 @@ async function handleSlack(
 							: undefined,
 						input.args.text,
 					)
+				await onlyReadable(
+					deps.client,
+					reader,
+					input.method,
+					slackResult.result as Record<string, unknown>,
+				)
 				const result = JSON.stringify(slackResult)
 				if (result.length > 400_000)
 					return reply(
@@ -740,12 +781,17 @@ async function handleSlack(
 					),
 				)
 			}
-			return reply(
-				200,
-				JSON.stringify(
-					await deps.slack.automations.manage(person, input),
-				),
-			)
+			const managed = await deps.slack.automations.manage(person, input)
+			if (["list", "history"].includes(String(input.operation)))
+				return reply(
+					200,
+					await hereOnly(
+						deps,
+						caller,
+						managed as Record<string, unknown>[],
+					),
+				)
+			return reply(200, JSON.stringify(managed))
 		}
 	} catch (error) {
 		const failure = slackFailure(error)
@@ -915,6 +961,12 @@ async function handlePost(
 	attribution?: string,
 ): Promise<Response> {
 	if (request.method !== "POST") return reply(405, "Use POST.")
+	// It has the DM's memory, and `channel` is where the task was set up.
+	if (caller.answersIn && caller.answersIn !== caller.channel)
+		return reply(
+			403,
+			"This task's answer goes somewhere else than the thread it was set up in. Put everything in your final reply.",
+		)
 	const input = await request.json().catch(() => null)
 	if (!object(input)) return reply(400, "Give a JSON object.")
 	const text = typeof input.text === "string" ? input.text.trim() : ""
@@ -1116,6 +1168,155 @@ async function handleCodeCommit(
 	}
 }
 
+/** The conversation a turn's answer goes to, which decides what it may know. */
+const destination = (caller: Caller) => caller.answersIn ?? caller.channel
+
+/** Automations (or their runs) of the conversations this turn may read, and how many are elsewhere. */
+async function hereOnly(
+	deps: Deps,
+	caller: Caller,
+	found: Record<string, unknown>[],
+): Promise<string> {
+	const reader = readerOf(caller, destination(caller))
+	const channels = new Map<unknown, string>()
+	if (found.some(item => item.channel === undefined))
+		for (const rule of (await deps.slack!.automations.manage(
+			{ teamId: caller.teamId, userId: caller.userId },
+			{ operation: "list" },
+		)) as Record<string, unknown>[])
+			channels.set(rule.id, String(rule.channel))
+	const kept = []
+	for (const item of found) {
+		const channel = item.channel ?? channels.get(item.ruleId)
+		if (
+			typeof channel === "string" &&
+			(await mayRead(deps.client, reader, channel))
+		)
+			kept.push(item)
+	}
+	const elsewhere = found.length - kept.length
+	return `${JSON.stringify(kept)}${elsewhere ? `\n${elsewhere} more in other conversations; they can see those in their DM with you or on the Automations page.` : ""}`
+}
+
+/** `memory`: Global, and the memory of the conversation the turn's credential names. No other. */
+async function handleMemory(
+	request: Request,
+	caller: Caller,
+	deps: Deps,
+): Promise<Response> {
+	if (request.method !== "POST") return reply(405, "Use POST.")
+	const body = await request.json().catch(() => null)
+	if (!object(body)) return reply(400, "Give a JSON object.")
+	const text = (key: string) =>
+		typeof body[key] === "string" ? body[key] : ""
+	const person = { teamId: caller.teamId, userId: caller.userId }
+	const here = memory.scopeOf(destination(caller))
+	try {
+		await adoptLegacy(deps.config, person)
+		if (body.operation === "show")
+			return reply(
+				200,
+				(await memory.render(person, here)) || "(memory is empty)",
+			)
+		// "user" and "notes" are what they were called; conversations from then still say so.
+		const scope =
+			{ global: memory.GLOBAL, user: memory.GLOBAL }[text("scope")] ??
+			{ channel: here, notes: here }[text("scope")]
+		if (!scope)
+			return reply(
+				400,
+				"Say which memory: global (every conversation) or channel (only this one).",
+			)
+		const entries = await memory.list(person, scope)
+		const find = () => {
+			const quoted = text("was").trim()
+			const found = entries.filter(
+				entry => quoted && entry.includes(quoted),
+			)
+			if (found.length !== 1)
+				throw new memory.MemoryProblem(
+					`${found.length || "No"} entries contain that text; quote text from exactly one.`,
+				)
+			return found[0]!
+		}
+		try {
+			if (body.operation === "add") {
+				if (
+					!(await memory.add(person, scope, text("entry"), {
+						byAgent: true,
+					}))
+				)
+					return reply(200, "Already saved; nothing to do.")
+				if (scope !== memory.GLOBAL && scope !== memory.DM)
+					await memory.namePlace(
+						person,
+						scope,
+						(await slackDestination(deps.client, scope)).place,
+					)
+			} else if (body.operation === "replace")
+				await memory.replace(person, scope, find(), text("entry"), {
+					byAgent: true,
+				})
+			else if (body.operation === "remove")
+				await memory.remove(person, scope, find())
+			else return reply(400, "Use show, add, replace or remove.")
+		} catch (error) {
+			if (!(error instanceof memory.MemoryProblem)) throw error
+			return reply(
+				error.status,
+				`${error.message}\nEntries now:\n${entries.map((entry, index) => `  ${index + 1}. ${entry}`).join("\n") || "  (empty)"}`,
+			)
+		}
+		return reply(
+			200,
+			`Saved in ${scope === memory.GLOBAL ? "Global" : "this conversation's"} memory. Don't repeat it.`,
+		)
+	} catch (error) {
+		return failed(error, "Memory")
+	}
+}
+
+/** `recall`: past turns of the conversation the turn's credential names. No other, and no way to ask. */
+async function handleRecall(
+	request: Request,
+	caller: Caller,
+	deps: Deps,
+): Promise<Response> {
+	if (request.method !== "POST") return reply(405, "Use POST.")
+	const body = await request.json().catch(() => null)
+	if (!object(body)) return reply(400, "Give a JSON object.")
+	const person = { teamId: caller.teamId, userId: caller.userId }
+	const here = memory.scopeOf(destination(caller))
+	try {
+		await adoptLegacy(deps.config, person)
+		if (body.operation === "search")
+			return reply(
+				200,
+				await memory.searchTurns(
+					person,
+					here,
+					String(body.query ?? ""),
+					body.limit,
+				),
+			)
+		if (body.operation === "recent")
+			return reply(
+				200,
+				await memory.recentTurns(person, here, body.limit),
+			)
+		if (body.operation === "show")
+			return reply(
+				200,
+				await memory.showTurn(person, here, Number(body.id)),
+			)
+		return reply(400, "Use search, recent or show.")
+	} catch (error) {
+		if (error instanceof memory.MemoryProblem)
+			return reply(error.status, error.message)
+		return failed(error, "Recall")
+	}
+}
+
 /** Resolves the model attribution label for this caller's turn, or undefined when opted out. */
 async function resolveAttribution(
 	caller: Caller,
@@ -1157,6 +1358,8 @@ function dispatch(
 	if (resource === "desktop" && id === "link")
 		return handleDesktopLink(request, caller, deps)
 	if (resource === "share") return handleShareApi(request, caller, id, deps)
+	if (resource === "memory") return handleMemory(request, caller, deps)
+	if (resource === "recall") return handleRecall(request, caller, deps)
 	return reply(404, "Unknown endpoint.")
 }
 
@@ -1375,11 +1578,14 @@ async function goesOutAsPerson(
 	return false
 }
 
-export type BotApi = { url: string }
+export type BotApi = { url: string; stop: () => void }
 let api: BotApi | null = null
 
 /** The API's address once started (null before, or if this runtime doesn't use it). */
 export const botApiUrl = () => api?.url ?? null
+
+/** For tests: ends it, so the next start gets its own dependencies. */
+export const stopBotApi = () => api?.stop()
 
 export function startBotApi(hostname: string, deps: Deps): BotApi {
 	registerApprovalRunner(async payload => {
@@ -1427,9 +1633,24 @@ export function startBotApi(hostname: string, deps: Deps): BotApi {
 					401,
 					"Not signed by this bot (the credential is per turn).",
 				)
+			// Nobody asked for a review, so it can't do anything but look back and remember.
+			if (
+				caller.review &&
+				!/^\/(memory|recall)$/.test(new URL(request.url).pathname)
+			)
+				return reply(
+					403,
+					"A background review only has memory and recall.",
+				)
 			return guarded(request, caller, deps)
 		},
 	})
-	api = { url: `http://${hostname}:${server.port}` }
+	api = {
+		url: `http://${hostname}:${server.port}`,
+		stop: () => {
+			void server.stop(true)
+			api = null
+		},
+	}
 	return api
 }

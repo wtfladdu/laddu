@@ -939,3 +939,140 @@ test("thread replies fall back to the requester's Slack token when the bot lacks
 		userId: "U0ALICE01",
 	})
 })
+
+test("someone else's link or #channel can't bring in private messages with the requester's access", async () => {
+	const tokenSpy = spyOn(userTokens, "userToken").mockResolvedValue(
+		"xoxp-alice",
+	)
+	restores.push(() => tokenSpy.mockRestore())
+	const link = (channel: string) =>
+		`https://acme.slack.com/archives/${channel}/p1796700000000100`
+	const kinds: Record<string, object | null> = {
+		C0PRIVATE: { name: "deals", is_private: true },
+		C0PUBLIC1: { name: "launch", is_channel: true },
+		// Alice's DM with someone: only her own token can open it.
+		D0ALICE99: null,
+		C0GENERAL: { name: "general", is_channel: true },
+	}
+	const read: string[] = []
+	const turnFor = (thread: { user: string; text: string }[]) => {
+		const messages = thread.map((message, index) => ({
+			ts: `1796800000.00010${index}`,
+			...message,
+		}))
+		const client = baseClient({
+			info: async args => {
+				const id = String(args.channel)
+				if (!kinds[id] && !args.token)
+					throw slackError("channel_not_found")
+				return { channel: { id, is_im: !kinds[id], ...kinds[id] } }
+			},
+			// Alice is in all of them, so only who pointed to it differs.
+			members: async () => ({ members: ["U0ALICE01"] }),
+			history: async args => {
+				read.push(String(args.channel))
+				return {
+					messages: [
+						{
+							ts: "1.1",
+							user: "U0BOB0002",
+							text: `secret of ${args.channel}`,
+						},
+					],
+				}
+			},
+			replies: async args => {
+				if (args.channel === "C0GENERAL") return { messages }
+				read.push(String(args.channel))
+				return {
+					messages: [
+						{
+							ts: "1796700000.000100",
+							user: "U0BOB0002",
+							text: `secret of ${args.channel}`,
+						},
+					],
+				}
+			},
+		})
+		return buildTurnInput({
+			client: client as unknown as App["client"],
+			trigger: {
+				channel: "C0GENERAL",
+				ts: messages.at(-1)!.ts,
+				threadTs: messages[0]!.ts,
+				isDm: false,
+				teamId: "T0TEST001",
+				userId: "U0ALICE01",
+				text: messages.at(-1)!.text,
+			},
+			session: undefined,
+			botUserId: "U0BOT0003",
+			contextMessages: 20,
+		})
+	}
+
+	const theirs = await turnFor([
+		{
+			user: "U0BOB0002",
+			text: `${link("C0PRIVATE")} ${link("D0ALICE99")} ${link("C0PUBLIC1")} <#C0PRIVATE|deals>`,
+		},
+		{ user: "U0ALICE01", text: "<@U0BOT0003> summarize this thread" },
+	])
+	expect(theirs.text).toContain("secret of C0PUBLIC1")
+	expect(theirs.text).not.toMatch(/secret of (C0PRIVATE|D0ALICE99)/)
+	expect(theirs.text).toContain("someone else pointed to it")
+	expect(read).toEqual(["C0PUBLIC1"])
+	// Nor does it open them for what the agent reads later in the turn.
+	expect(theirs.said).toEqual(["<@U0BOT0003> summarize this thread"])
+
+	const own = await turnFor([
+		{ user: "U0BOB0002", text: "How did the deal go?" },
+		{
+			user: "U0ALICE01",
+			text: `<@U0BOT0003> use ${link("C0PRIVATE")} and <#C0PRIVATE|deals>`,
+		},
+	])
+	expect(own.text).toContain("Linked message in #deals")
+	expect(own.text).toContain("Recent messages in #deals")
+	expect(own.text).toContain("secret of C0PRIVATE")
+	expect(own.said!.join()).toContain("C0PRIVATE")
+})
+
+test("a top-level mention only counts what they wrote in it as pointing somewhere", async () => {
+	const client = baseClient({
+		info: async ({ channel }) => ({
+			channel: { id: channel, name: "general", is_channel: true },
+		}),
+		history: async () => ({
+			messages: [
+				{
+					ts: "1796800100.000200",
+					user: "U0ALICE01",
+					text: "<@U0BOT0003> what's new?",
+				},
+				{
+					ts: "1796800050.000100",
+					user: "U0ALICE01",
+					text: "moving this to #deals",
+				},
+			],
+		}),
+	})
+	const turn = await buildTurnInput({
+		client: client as unknown as App["client"],
+		trigger: {
+			channel: "C0GEN0001",
+			ts: "1796800100.000200",
+			isDm: false,
+			teamId: "T0TEST001",
+			userId: "U0ALICE01",
+			text: "<@U0BOT0003> what's new?",
+		},
+		session: undefined,
+		botUserId: "U0BOT0003",
+		contextMessages: 20,
+	})
+	expect(turn.said).toEqual(["<@U0BOT0003> what's new?"])
+	expect(turn.text).toContain("slack-files/C0GEN0001/")
+})

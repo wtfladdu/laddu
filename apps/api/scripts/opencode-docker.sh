@@ -10,7 +10,7 @@
 # environment) are added. The process is named
 # opencode[turn=$LADDU_TURN] so a cancelled turn can end exactly this run.
 # Keys shared with them are exported as in scripts/codex-docker.sh (`share key-env`, worked out for each turn).
-exec docker exec -i -e LADDU_CALLER -e LADDU_KEY_CHOICE -e LADDU_API -e LADDU_TIMEZONE -e LADDU_AUDIENCE -e LADDU_TURN -e OPENCODE_CONFIG_CONTENT "$LADDU_CONTAINER" bash -c '
+exec docker exec -i -e LADDU_CALLER -e LADDU_KEY_CHOICE -e LADDU_API -e LADDU_TIMEZONE -e LADDU_TURN -e OPENCODE_CONFIG_CONTENT "$LADDU_CONTAINER" bash -c '
   config="$HOME/.config/opencode" &&
   mkdir -p "$config" "$CODEX_HOME/skills" &&
   { cat /opt/laddu/runtime/persona.md

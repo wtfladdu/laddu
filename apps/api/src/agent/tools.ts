@@ -1,5 +1,5 @@
 /**
- * Runs laddu's own commands (runtime/: `memory`, `recall`, `skills`) for a user, inside their
+ * Runs laddu's own commands (runtime/: `skills`, `connections`) for a user, inside their
  * container, where their agent runs.
  */
 import type { BotConfig } from "../config"
