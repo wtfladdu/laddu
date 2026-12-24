@@ -239,6 +239,7 @@ test("file downloads reject a non-Slack host before sending credentials", async 
 				person,
 				new Request("http://local/slack/download?file=F123"),
 				"download",
+				async () => {},
 			),
 		).rejects.toThrow("unexpected file host")
 		expect(fetcher).not.toHaveBeenCalled()
@@ -285,6 +286,7 @@ test("file transfers carry bytes through Slack's external upload protocol", asyn
 				{ method: "PUT", body: bytes },
 			),
 			"upload",
+			async () => {},
 		)
 		expect(response.status).toBe(200)
 		expect(complete).toHaveBeenCalledWith({
@@ -298,6 +300,7 @@ test("file transfers carry bytes through Slack's external upload protocol", asyn
 			person,
 			new Request("http://local/slack/download?file=F123"),
 			"download",
+			async () => {},
 		)
 		expect(new Uint8Array(await downloaded.arrayBuffer())).toEqual(bytes)
 	} finally {

@@ -2,7 +2,7 @@ import { AGENTS } from "../agent/agents"
 import { configFor } from "../preferences"
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import type { App } from "@slack/bolt"
-import * as tools from "../agent/tools"
+import * as memory from "../memory"
 import { type BotConfig, paths } from "../config"
 import { SlackAutomations } from "../slack/automations"
 import { resetMembers } from "../slack/shares"
@@ -151,34 +151,77 @@ test("taking an automation over is refused if it changed since it was shown", as
 	expect((await list(sam))[0].runsAsMe).toBe(true)
 })
 
-test("a memory that changed meanwhile isn't edited or forgotten by its place in the list", async () => {
-	const entries = ["Likes tea", "Works in sales"]
-	const ran: string[][] = []
-	const tool = spyOn(tools, "runTool").mockImplementation(
-		async (_config, _person, args) => {
-			if (args[1] === "json")
-				return JSON.stringify({ user: entries, notes: [] })
-			ran.push(args.slice(1))
-			return ""
-		},
-	)
-	try {
-		const forget = (was: string) =>
-			call(sam, "/api/memory/forget", { store: "user", was })
-		expect((await forget("Works in sales")).status).toBe(200)
-		expect((await forget("Likes coffee")).status).toBe(409)
-		await call(sam, "/api/memory/save", {
-			store: "user",
-			was: "Likes tea",
-			entry: "Likes chai",
-		})
-		expect(ran).toEqual([
-			["forget", "user", "2"],
-			["set", "user", "1", "Likes chai"],
-		])
-	} finally {
-		tool.mockRestore()
-	}
+test("the Memory page keeps Global and each channel apart, and edits the one it's told to", async () => {
+	for (const person of [sam, priya]) await memory.legacyDone(person)
+	await memory.add(sam, memory.GLOBAL, "Likes tea")
+	await memory.add(sam, memory.DM, "Is looking for a new job")
+	await memory.add(sam, channel, "Reports go out on Fridays")
+	await memory.namePlace(sam, channel, "#sales")
+	const page = async () => (await call(sam, "/api/memory")).body
+	expect(await page()).toEqual({
+		global: ["Likes tea"],
+		channels: [
+			{ id: "dm", name: "", entries: ["Is looking for a new job"] },
+			{
+				id: channel,
+				name: "#sales",
+				entries: ["Reports go out on Fridays"],
+			},
+		],
+	})
+
+	const post = (what: string, body: object) =>
+		call(sam, `/api/memory/${what}`, body)
+	expect(
+		(await post("save", { scope: channel, entry: "Deals live in Attio" }))
+			.status,
+	).toBe(200)
+	await post("save", {
+		scope: "global",
+		was: "Likes tea",
+		entry: "Likes chai",
+	})
+	await post("forget", { scope: "dm", was: "Is looking for a new job" })
+	expect(await page()).toMatchObject({
+		global: ["Likes chai"],
+		channels: [
+			{ entries: [] },
+			{ entries: ["Reports go out on Fridays", "Deals live in Attio"] },
+		],
+	})
+
+	// Only the person can make a channel's memory Global.
+	expect(
+		(await post("global", { scope: channel, was: "Deals live in Attio" }))
+			.status,
+	).toBe(200)
+	expect(await page()).toMatchObject({
+		global: ["Likes chai", "Deals live in Attio"],
+		channels: [{}, { entries: ["Reports go out on Fridays"] }],
+	})
+
+	// Changed meanwhile, a channel they've never used laddu in, and one that's too long.
+	const stale = await post("forget", { scope: channel, was: "Likes chai" })
+	expect(stale.status).toBe(409)
+	expect(
+		(await post("save", { scope: "CSECRET99", entry: "Hello" })).status,
+	).toBe(404)
+	const long = await post("save", {
+		scope: "global",
+		entry: "a".repeat(501),
+	})
+	expect(long.body.error).toBe("Keep each memory under 500 characters.")
+
+	// Nobody else's page shows any of it.
+	expect((await call(priya, "/api/memory")).body).toEqual({
+		global: [],
+		channels: [{ id: "dm", name: "", entries: [] }],
+	})
+	await post("clear", {})
+	expect(await page()).toMatchObject({
+		global: [],
+		channels: [{ entries: [] }, { entries: [] }],
+	})
 })
 
 test("unknown agents and connections are refused", async () => {

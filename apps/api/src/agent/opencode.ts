@@ -281,6 +281,7 @@ export async function runOpenCodeTurn(
 	const { outbox, saveFile, listOutbox } = await containerWorkspace(
 		container,
 		turnId,
+		options,
 	)
 	options.onOutbox?.(outbox)
 	options.signal?.throwIfAborted()
@@ -318,9 +319,7 @@ export async function runOpenCodeTurn(
 		text: value,
 	})
 
-	const memory = await loadMemory(options.audience, () =>
-		runTool(config, user, ["memory", "show"]),
-	)
+	const memory = await loadMemory(options)
 	const { note, images } = await attach(options.files ?? [])
 	const mcpServers: McpServer[] = config.desktop
 		? [
@@ -385,7 +384,7 @@ export async function runOpenCodeTurn(
 			env: childEnv({
 				LADDU_CONTAINER: container,
 				OPENCODE_CONFIG_CONTENT: CONFIG,
-				...turnEnv(turnId, user, options.slack, options.audience),
+				...turnEnv(turnId, user, options.slack, options.review),
 			}),
 			cwd: CONTAINER_WORKDIR,
 			mcpServers,

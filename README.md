@@ -71,7 +71,8 @@ conversation with it, even in a shared thread. Press Slack's **Stop** button to 
 stops your own request.
 
 **Home tab.** Overview shows what laddu is working on and your scheduled tasks. Skills and Memory
-show what it has learned about how you work. You can edit or remove any of it. **Open computer**
+show what it has learned about how you work: what it uses everywhere, and what stays in one channel
+or DM. You can edit or remove any of it. **Open computer**
 lets you watch laddu's desktop.
 
 ## More

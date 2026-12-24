@@ -1305,9 +1305,9 @@ test("scheduled tasks include attribution by default and omit it when opted out"
 	try {
 		const runner = scheduledRunner(client, { agent: "codex" } as BotConfig)
 		await runner.run(job)
-		// Without conversations.info the scheduled turn and its stored history must agree.
-		expect(runSpy.mock.calls[0]?.[0].audience).toBe("unknown")
-		expect(learnSpy.mock.calls[0]?.[2].audience).toBe("unknown")
+		// The turn and what's kept of it belong to the conversation the answer goes to.
+		expect(runSpy.mock.calls[0]?.[0].slack?.answersIn).toBe("C_SCHED")
+		expect(learnSpy.mock.calls[0]?.[2].channel).toBe("C_SCHED")
 		expect(postMessage).toHaveBeenCalledWith(
 			expect.objectContaining({
 				channel: "C_SCHED",

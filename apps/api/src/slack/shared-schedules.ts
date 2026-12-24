@@ -216,12 +216,28 @@ const listed = (job: Job) =>
 	}\n    ${job.task}`
 
 /** Their own jobs and the shared ones in channels they're in, as `schedule list` prints them. */
-export async function listForPerson(client: SlackClient, person: Person) {
+/** In their DM, all of them. Elsewhere, that conversation's: a task's text says what it's about. */
+export async function listForPerson(
+	client: SlackClient,
+	person: Person,
+	here: string,
+) {
 	const jobs = (await teamJobs(person.teamId)).filter(
 		job => job.userId === person.userId && !job.shared,
 	)
 	jobs.push(...(await visibleSharedJobs(client, person)))
-	return jobs.map(listed).join("\n")
+	const shown = here.startsWith("D")
+		? jobs
+		: jobs.filter(job => job.channel === here)
+	const elsewhere = jobs.length - shown.length
+	return [
+		...(shown.length ? shown.map(listed) : ["No scheduled tasks here."]),
+		...(elsewhere
+			? [
+					`${elsewhere} more set up in other conversations; they can see those in their DM with you or on their Home tab.`,
+				]
+			: []),
+	].join("\n")
 }
 
 /** Shared ones run on the runner's account: new task text from anyone else waits for their OK. */

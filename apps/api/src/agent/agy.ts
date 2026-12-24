@@ -594,6 +594,7 @@ export async function runAgyTurn(options: TurnOptions): Promise<TurnResult> {
 	const { outbox, saveFile, listOutbox } = await containerWorkspace(
 		container,
 		turnId,
+		options,
 	)
 	options.onOutbox?.(outbox)
 	options.signal?.throwIfAborted()
@@ -625,9 +626,7 @@ export async function runAgyTurn(options: TurnOptions): Promise<TurnResult> {
 		text: value,
 	})
 
-	const memory = await loadMemory(options.audience, () =>
-		runTool(config, user, ["memory", "show"]),
-	)
+	const memory = await loadMemory(options)
 	const { note, images } = await attach(options.files ?? [])
 	const mcpServers: AcpMcpServer[] = config.desktop
 		? [
@@ -662,7 +661,7 @@ export async function runAgyTurn(options: TurnOptions): Promise<TurnResult> {
 			command: [AGY_DOCKER_WRAPPER, ...ACP_ARGS],
 			env: childEnv({
 				LADDU_CONTAINER: container,
-				...turnEnv(turnId, user, options.slack, options.audience),
+				...turnEnv(turnId, user, options.slack, options.review),
 			}),
 			cwd: CONTAINER_WORKDIR,
 			mcpServers,

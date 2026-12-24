@@ -31,6 +31,7 @@ import {
 	type Failure,
 } from "../agent/errors"
 import { afterTurn } from "../agent/learning"
+import { doneHere, heardHere } from "./boundary"
 import {
 	deleteSession,
 	getSession,
@@ -41,7 +42,6 @@ import {
 } from "../sessions"
 import {
 	buildTurnInput,
-	slackDestination,
 	SKIP,
 	steerInput,
 	threadMembers,
@@ -774,6 +774,7 @@ async function handle(
 						retryInput ??
 						(attempt === 1 ? nudgeInput : undefined) ??
 						(await readInput())
+					heardHere(turnTarget, turn.said ?? [])
 					if (interrupted) {
 						const blocked = blockedReason(interrupted)
 						if (
@@ -828,7 +829,6 @@ async function handle(
 						signal: agent.signal,
 						config: personal,
 						user,
-						audience: turn.audience,
 						threadId,
 						onThread,
 						onOutbox,
@@ -950,7 +950,6 @@ async function handle(
 							signal: agent.signal,
 							config: personal,
 							user,
-							audience: turn.audience,
 							threadId: resumeId,
 							onThread,
 							onOutbox,
@@ -1150,7 +1149,7 @@ async function handle(
 				{ teamId: trigger.teamId, userId: trigger.userId },
 				{
 					place: turn.place,
-					audience: turn.audience,
+					channel: trigger.channel,
 					thread: `${trigger.channel}:${threadTs}`,
 					messages: [turn.transcript, ...steered.lines].join("\n"),
 					reply: only
@@ -1398,6 +1397,7 @@ async function handle(
 		} finally {
 			clearTurnAttribution(turnTarget)
 			forgetWords(key)
+			doneHere(turnTarget)
 			if (agent.signal.aborted) {
 				withdrawQuestions(client, key)
 				withdrawApprovals(client, key)
@@ -2074,7 +2074,6 @@ export function scheduledRunner(
 		const label = `_:alarm_clock: ${job.name}_`
 		const target = await jobTarget(client, job)
 		const direct = directReplies(target)
-		const { audience } = await slackDestination(client, target.channel)
 		const where =
 			job.post === "dm"
 				? "to them in a direct message"
@@ -2104,6 +2103,8 @@ export function scheduledRunner(
 			threadTs: job.threadTs,
 			scheduled: true,
 		}
+		// The task is what they asked for, so the channels it names are ones they pointed to.
+		heardHere(turnTarget, [job.said ?? job.task])
 		const notifyPauseOnce = async (
 			pauseAgent: BotConfig["agent"],
 			message: string,
@@ -2162,7 +2163,6 @@ export function scheduledRunner(
 						return await runTurn({
 							config: personal,
 							user,
-							audience,
 							threadId: resumeId,
 							input: turnInput,
 							onSlackPost: direct.record,
@@ -2171,6 +2171,7 @@ export function scheduledRunner(
 								threadTs: job.threadTs,
 								timezone: job.timezone,
 								scheduled: true,
+								answersIn: target.channel,
 							},
 							onAttribution,
 							onStep: step => {
@@ -2262,7 +2263,7 @@ export function scheduledRunner(
 			)
 			void afterTurn(config, user, {
 				place: `scheduled task "${job.name}"`,
-				audience,
+				channel: target.channel,
 				thread: `${job.channel}:${job.threadTs}`,
 				messages: `[scheduled] ${job.task}`,
 				reply: result.text,
@@ -2307,6 +2308,7 @@ export function scheduledRunner(
 		} finally {
 			watched.stop()
 			clearTurnAttribution(turnTarget)
+			doneHere(turnTarget)
 		}
 	}
 

@@ -819,6 +819,10 @@ function onlyReads(request: ApiRequest): boolean {
 	const operation = text(body?.operation)
 	const fetch = action === "git" && path.endsWith("/git-upload-pack")
 	switch (resource) {
+		// laddu's own notes; saving one again changes nothing.
+		case "memory":
+		case "recall":
+			return true
 		case "schedule":
 			return method === "POST" && ["history", "list"].includes(operation)
 		case "slack":

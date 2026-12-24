@@ -401,7 +401,7 @@ The service decides who may click: `ALLOWED_SLACK_USERS` doesn't apply.
 | `UNLIMITED_CONTAINER_USERS` | nobody                  | Docker: `"*"` for everyone, or comma-separated member IDs whose containers run without CPU, memory or PID caps   |
 | `CODEX_WORKDIR`          | `agent-home`            | Codex's working directory; its `AGENTS.md` is the persona                                                        |
 | `CONTEXT_MESSAGES`       | `20`                    | Channel messages read before a top-level tag                                                                     |
-| `MEMORY_REVIEW_EVERY`    | `3`                     | Turns per person between background memory reviews; `"0"` turns them off                                         |
+| `MEMORY_REVIEW_EVERY`    | `3`                     | Turns per person in a conversation between memory reviews; `"0"` = off                                           |
 | `TRIGGER_EMOJI`          | `robot_face`            | Reacting with this emoji to a message asks laddu to handle it                                                      |
 | `INTERACTION_FORWARDS` | none | `prefix=url,…`: clicks and forms whose action or callback ID starts with the prefix go to that service; see above |
 | `INTERACTION_FORWARD_SECRET` | none | Signs those requests; required with `INTERACTION_FORWARDS` |
