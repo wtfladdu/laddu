@@ -3,7 +3,10 @@
 name: CI
 
 on:
+  # Pull requests already run CI for every branch push. Keep push checks for main only so a
+  # pull request update does not run the same check twice.
   push:
+    branches: [main]
   pull_request:
 
 jobs:

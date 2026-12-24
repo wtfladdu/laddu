@@ -1,0 +1,7 @@
+#!/usr/bin/env sh
+set -eu
+
+echo "Running typecheck before push…"
+bun run typecheck
+echo "Running tests before push…"
+bun run test

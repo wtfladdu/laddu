@@ -47,7 +47,10 @@ jobs:
           git checkout -B "$branch"
           git add apps/api/docker/Dockerfile apps/api/package.json bun.lock
           git commit -m "chore(api): bump agent CLIs for latest model catalogs"
-          git push --force-with-lease origin "$branch"
+          # This is an automation-owned branch. A force-with-lease based on checkout's stale
+          # remote-tracking ref can reject an otherwise valid update when another scheduled run
+          # has just moved the branch.
+          git push --force origin "$branch"
 
           body="$(cat <<EOF
           ## Problem

@@ -8,6 +8,7 @@
 		"packages/*"
 	],
 	"scripts": {
+		"prepare": "bun scripts/install-git-hooks.ts",
 		"dev": "turbo run dev",
 		"build": "turbo run build",
 		"typecheck": "turbo run typecheck",
