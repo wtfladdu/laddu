@@ -82,6 +82,14 @@ bun run format        # rewrite files
 bun run format:check  # check without changing anything
 ```
 
+## Performance
+
+`bun scripts/bench/run.ts`, from `apps/api`, times the hot paths (turns, the Home tab, the web app,
+schedules, state files) and counts the processes and Slack calls each needs, in about half a minute. It
+needs Docker and the light runtime image; Slack and the model are stand-ins, and its containers and data
+are its own. To compare a change, save main's numbers with `--json before.json`, then run it on your
+branch with `--compare before.json`.
+
 ## Code style
 
 - **Bun only.** Use Bun APIs (`Bun.file`, `Bun.write`, `Bun.serve`, `Bun.spawn`, `Bun.env`,

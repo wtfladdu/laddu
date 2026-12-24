@@ -31,6 +31,7 @@ import { toast } from "sonner"
 import "./app.css"
 import { Automations } from "./automations"
 import { Computer } from "./computer"
+import { prepareEditor } from "./editor"
 import { Groups, type Targets } from "./groups"
 import { Keys } from "./keys"
 import { go, prefetch, signIn, useData } from "./lib"
@@ -304,9 +305,9 @@ function App() {
 	}, [])
 	useEffect(() => void load(), [load])
 	useEffect(() => {
-		if (me)
-			for (const page of Object.values(PAGES))
-				page.reads.forEach(prefetch)
+		if (!me) return
+		for (const page of Object.values(PAGES)) page.reads.forEach(prefetch)
+		prepareEditor()
 	}, [me])
 	useEffect(() => {
 		if (!me) return

@@ -39,7 +39,7 @@ import {
 } from "./parts"
 import { type Logo, LogoButton, LogoSite, OwnLogo, usePicture } from "./logo"
 import { Choose } from "./picker"
-import { MarkdownEditor } from "./markdown-editor"
+import { MarkdownEditor } from "./editor"
 import { NothingIn, type Tab, Tabs } from "./tabs"
 import { Button } from "./ui/button"
 import { DropdownMenuItem, DropdownMenuSeparator } from "./ui/dropdown-menu"

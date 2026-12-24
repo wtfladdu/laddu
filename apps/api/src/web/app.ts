@@ -1,79 +1,97 @@
-import tailwind from "bun-plugin-tailwind"
-import { faviconLinks } from "./favicon"
+import type { Bundled } from "./bundle"
 
 /**
- * The web app's own files: apps/api/web, bundled in memory the first time they're needed (Bun runs
- * the bot from source, so there's no build step to forget). They hold nothing private; what a
- * person sees comes from the gateway's /api, which checks their session.
+ * The web app's own files: apps/api/web, bundled when the bot starts or first needs them (Bun runs
+ * the bot from source, so there's no build step to forget) and kept compressed in memory. They hold
+ * nothing private; what a person sees comes from the gateway's /api, which checks their session.
  */
 
-const entry = Bun.fileURLToPath(new URL("../../web/app.tsx", import.meta.url))
+type Bytes = Uint8Array<ArrayBuffer>
+type File = { type: string; gzip: Bytes; zstd: Bytes }
+type App = { files: Map<string, File>; html: string }
+let app: Promise<App> | null = null
 
-/** Logos are small: they travel inside the script, so there's nothing more to serve. */
-const logos: Bun.BunPlugin = {
-	name: "logos",
-	setup(build) {
-		build.onLoad(
-			{ filter: /\/web\/logos\/.+\.(svg|png)$/ },
-			async ({ path }) => {
-				const file = Bun.file(path)
-				const url = `data:${file.type};base64,${(await file.bytes()).toBase64()}`
-				return {
-					contents: `export default ${JSON.stringify(url)}`,
-					loader: "js",
-				}
-			},
-		)
-	},
-}
-
-type Bundle = { files: Map<string, Blob>; html: string }
-let bundle: Promise<Bundle> | null = null
-
-async function build(): Promise<Bundle> {
-	const built = await Bun.build({
-		entrypoints: [entry],
-		target: "browser",
-		minify: true,
-		plugins: [tailwind, logos],
-		define: { "process.env.NODE_ENV": '"production"' },
-	})
-	const files = new Map<string, Blob>()
-	const tags: string[] = []
-	for (const output of built.outputs) {
-		const css = output.type.startsWith("text/css")
-		const text = await output.text()
-		const name = `app-${Bun.hash(text).toString(36)}.${css ? "css" : "js"}`
-		files.set(name, new Blob([text], { type: output.type }))
-		tags.push(
-			css
-				? `<link rel="stylesheet" href="/_laddu/${name}">`
-				: `<script type="module" src="/_laddu/${name}"></script>`,
-		)
-	}
+async function build(): Promise<App> {
+	const child = Bun.spawn(
+		[
+			Bun.argv[0]!,
+			"--no-env-file",
+			Bun.fileURLToPath(new URL("./bundle.ts", import.meta.url)),
+		],
+		{
+			cwd: Bun.fileURLToPath(new URL("../../", import.meta.url)),
+			// Nothing of the bot's: its tokens are in the environment.
+			env: { PATH: Bun.env.PATH ?? "", HOME: Bun.env.HOME ?? "" },
+			stdout: "pipe",
+			stderr: "pipe",
+		},
+	)
+	const [printed, errors, exit] = await Promise.all([
+		child.stdout.text(),
+		child.stderr.text(),
+		child.exited,
+	])
+	if (exit !== 0)
+		throw new Error(`Couldn't build the web app: ${errors.slice(-2000)}`)
+	const { html, files } = JSON.parse(printed) as Bundled
 	return {
-		files,
-		html: `<!doctype html><html lang="en" class="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark"><title>laddu</title>${faviconLinks}<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..700&family=Geist+Mono:wght@400..500&display=swap">${tags.join("")}</head><body><div id="app"></div></body></html>`,
+		html,
+		files: new Map(
+			files.map(({ name, type, gzip, zstd }) => [
+				name,
+				{
+					type,
+					gzip: Uint8Array.fromBase64(gzip),
+					zstd: Uint8Array.fromBase64(zstd),
+				},
+			]),
+		),
 	}
 }
 
 const load = () =>
-	(bundle ??= build().catch(error => {
-		bundle = null
+	(app ??= build().catch(error => {
+		app = null
 		throw error
 	}))
 
+/** Builds it ahead of the first visit. */
+export const prepareApp = () =>
+	load().then(
+		() => {},
+		error => console.warn("[web] couldn't build the app yet:", error),
+	)
+
+/** The best of ours the browser takes, or null for none. */
+function encodingFor(request: Request): "zstd" | "gzip" | null {
+	const accepted = new Set(
+		(request.headers.get("accept-encoding") ?? "")
+			.toLowerCase()
+			.split(",")
+			.map(entry => entry.replace(/\s/g, ""))
+			.filter(entry => !/;q=0(\.0*)?$/.test(entry))
+			.map(entry => entry.split(";")[0]!),
+	)
+	return accepted.has("zstd") ? "zstd" : accepted.has("gzip") ? "gzip" : null
+}
+
 /** One of the app's files, or null. Named by content, so browsers can keep it for good. */
-export async function appFile(name: string): Promise<Response | null> {
+export async function appFile(
+	name: string,
+	request: Request,
+): Promise<Response | null> {
 	if (!/^app-[a-z0-9]+\.(js|css)$/.test(name)) return null
 	const file = (await load()).files.get(name)
-	return file
-		? new Response(file, {
-				headers: {
-					"cache-control": "public, max-age=31536000, immutable",
-				},
-			})
-		: null
+	if (!file) return null
+	const encoding = encodingFor(request)
+	return new Response(encoding ? file[encoding] : Bun.gunzipSync(file.gzip), {
+		headers: {
+			"content-type": file.type,
+			"cache-control": "public, max-age=31536000, immutable",
+			vary: "Accept-Encoding",
+			...(encoding ? { "content-encoding": encoding } : {}),
+		},
+	})
 }
 
 export const appPage = async () => (await load()).html

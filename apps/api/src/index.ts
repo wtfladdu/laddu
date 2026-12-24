@@ -24,6 +24,7 @@ import { startBotApi } from "./agent/bot-api"
 import { startScheduler } from "./scheduler"
 import { BunSocketModeReceiver } from "./slack/socket-mode"
 import { oauthCallback } from "./slack/user-tokens"
+import { prepareApp } from "./web/app"
 import { automationsApi } from "./web/automations"
 import { findBotPicture } from "./web/bot-picture"
 import { keysApi } from "./web/keys"
@@ -167,3 +168,5 @@ const who =
 console.log(
 	`Listening as @${auth.user} in ${auth.team}; answering ${who}; runtime: ${runtime}.`,
 )
+// Last, so building it never slows down answering.
+if (config.desktop || slackSignIn) void prepareApp()

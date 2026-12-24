@@ -29,11 +29,10 @@ import { runTool } from "./tools"
 import {
 	childEnv,
 	collectOutbox,
-	containerWorkspace,
-	loadMemory,
 	memoryNote,
 	newTurnId,
 	outboxNote,
+	prepareTurn,
 	saveAttachments,
 	turnEnv,
 	type ModelOption,
@@ -278,9 +277,11 @@ export async function runOpenCodeTurn(
 		ensureContainer(config, user.teamId, user.userId),
 		allModels(),
 	])
-	const { outbox, saveFile, listOutbox } = await containerWorkspace(
+	const { outbox, saveFile, listOutbox, memory } = await prepareTurn(
 		container,
 		turnId,
+		options.audience,
+		() => runTool(config, user, ["memory", "show"]),
 	)
 	options.onOutbox?.(outbox)
 	options.signal?.throwIfAborted()
@@ -318,9 +319,6 @@ export async function runOpenCodeTurn(
 		text: value,
 	})
 
-	const memory = await loadMemory(options.audience, () =>
-		runTool(config, user, ["memory", "show"]),
-	)
 	const { note, images } = await attach(options.files ?? [])
 	const mcpServers: McpServer[] = config.desktop
 		? [

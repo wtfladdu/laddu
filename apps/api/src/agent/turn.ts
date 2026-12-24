@@ -170,6 +170,25 @@ export async function containerWorkspace(container: string, turnId: string) {
 	}
 }
 
+/**
+ * What a turn needs from the container before its prompt can be sent. Each part is a process in
+ * there, so they run together, and the agent can start meanwhile.
+ */
+export function prepareTurn(
+	container: string,
+	turnId: string,
+	audience: string | undefined,
+	showMemory: () => Promise<string>,
+) {
+	const preparing = Promise.all([
+		containerWorkspace(container, turnId),
+		loadMemory(audience, showMemory),
+	]).then(([workspace, memory]) => ({ ...workspace, memory }))
+	// Whoever asked may have failed first; they hear about this one when they wait for it.
+	preparing.catch(() => {})
+	return preparing
+}
+
 /** The note listing a turn's attachments, and the images among them (with where they're saved). */
 export async function saveAttachments(
 	files: TurnFile[],

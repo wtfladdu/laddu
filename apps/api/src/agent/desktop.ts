@@ -998,7 +998,7 @@ export function startDesktopGateway(
 						headers: { "cache-control": "public, max-age=86400" },
 					})
 				if (asset === "bot-picture") return botPicture()
-				const file = asset && (await appFile(asset))
+				const file = asset && (await appFile(asset, request))
 				if (file) return file
 
 				// The cookie alone isn't enough to change anything or open a websocket: a page on another
@@ -1334,23 +1334,39 @@ export function startDesktopGateway(
 
 // ---- idle desktops -------------------------------------------------------------------------
 
+/**
+ * The earliest a desktop could have been idle for `idleMs`, from its `desktop status` now: one that
+ * isn't running could start right away, one in use has the rest of its time left.
+ */
+export function nextIdleCheck(status: string, idleMs: number, now: number) {
+	const idle = Number(status.match(/idle (\d+)s/)?.[1] ?? 0) * 1000
+	return now + Math.max(0, idleMs - idle)
+}
+
 /** Stops desktops with no actions and no viewers for DESKTOP_IDLE_MINUTES. */
 export function startDesktopReaper(config: BotConfig): void {
 	const idleMs = config.desktopIdleMinutes * 60_000
 	if (idleMs <= 0) return
+	// Asking starts a process in the container, so each is asked again only once it could matter.
+	const checkAt = new Map<string, number>()
 	setInterval(async () => {
 		const listing =
 			await Bun.$`docker ps ${ownContainers} --format ${"{{.Names}}"}`
 				.quiet()
 				.nothrow()
 				.text()
-		for (const name of listing.split("\n").filter(Boolean)) {
+		const names = listing.split("\n").filter(Boolean)
+		for (const name of checkAt.keys())
+			if (!names.includes(name)) checkAt.delete(name)
+		for (const name of names) {
 			if (viewers.get(name)) continue
 			if (Date.now() - (lastViewed.get(name) ?? 0) < idleMs) continue
+			if (Date.now() < (checkAt.get(name) ?? 0)) continue
 			const status = await Bun.$`docker exec ${name} ${desktop()} status`
 				.quiet()
 				.nothrow()
 				.text()
+			checkAt.set(name, nextIdleCheck(status, idleMs, Date.now()))
 			const idle = Number(status.match(/idle (\d+)s/)?.[1] ?? -1)
 			if (idle * 1000 < idleMs) continue
 			await Bun.$`docker exec ${name} ${desktop()} stop`.quiet().nothrow()

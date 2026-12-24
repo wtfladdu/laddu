@@ -265,3 +265,44 @@ test("the app can't be framed by other sites, and its files load", async () => {
 	expect(files).toHaveLength(2)
 	for (const file of files) expect((await slack.visit(file)).status).toBe(200)
 })
+
+test("the app's files travel compressed, in what the browser takes", async () => {
+	const headers = { cookie: await signedIn() }
+	const page = await (await slack.visit("/skills", { headers })).text()
+	const script = page.match(/src="(\/_laddu\/app-[^"]+\.js)"/)![1]!
+	const get = (encoding: string) =>
+		slack.visit(script, {
+			headers: { "accept-encoding": encoding },
+			decompress: false,
+		} as RequestInit)
+	const plain = await (await get("identity")).bytes()
+	for (const [accepts, encoding, unpack] of [
+		["gzip, deflate, br, zstd", "zstd", Bun.zstdDecompressSync],
+		["gzip, deflate, br", "gzip", Bun.gunzipSync],
+		["zstd;q=0, gzip;q=0.5", "gzip", Bun.gunzipSync],
+	] as const) {
+		const response = await get(accepts)
+		expect(response.headers.get("content-encoding")).toBe(encoding)
+		expect(response.headers.get("vary")).toBe("Accept-Encoding")
+		const bytes = new Uint8Array(await response.arrayBuffer())
+		expect(bytes.length).toBeLessThan(plain.length / 2)
+		expect(Bun.hash(new Uint8Array(unpack(bytes)))).toBe(Bun.hash(plain))
+	}
+	expect((await get("gzip;q=0")).headers.has("content-encoding")).toBe(false)
+	expect((await slack.visit("/_laddu/app-gone.js")).status).not.toBe(200)
+	// The editor is a file of its own, which the script asks for by its full address.
+	const chunks = new TextDecoder()
+		.decode(plain)
+		.matchAll(/import\("(\/_laddu\/app-[^"]+\.js)"\)/g)
+	for (const [, chunk] of chunks)
+		expect((await slack.visit(chunk!)).status).toBe(200)
+})
+
+test("a container's desktop is only asked about again once it could have been idle long enough", async () => {
+	const { nextIdleCheck } = await import("../agent/desktop")
+	const minutes = (n: number) => n * 60_000
+	expect(nextIdleCheck("stopped", minutes(10), 0)).toBe(minutes(10))
+	expect(nextIdleCheck("running, idle -1s", minutes(10), 0)).toBe(minutes(10))
+	expect(nextIdleCheck("running, idle 240s", minutes(10), 0)).toBe(minutes(6))
+	expect(nextIdleCheck("running, idle 900s", minutes(10), 5)).toBe(5)
+})

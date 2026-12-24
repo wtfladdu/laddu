@@ -619,7 +619,12 @@ async function connectionsSection(
 ): Promise<Block[]> {
 	const connect = (value: string) =>
 		button("Connect", "home_connect", value, { style: "primary" })
-	const account = await codexAccount(config, person).catch(() => null)
+	// Each starts a process in their container, so they're asked together.
+	const [account, claude, agy] = await Promise.all([
+		codexAccount(config, person).catch(() => null),
+		claudeAccount(config, person).catch(() => null),
+		agyAccount(config, person).catch(() => null),
+	])
 	const rows: Block[] = [
 		row(
 			`*ChatGPT*\n${account ? `${ON}  Connected${account.email ? ` as ${escape(account.email)}` : ""}${account.plan === "apiKey" ? "  ·  API key" : PLANS[account.plan] ? `  ·  ${PLANS[account.plan]}` : ""}` : `${OFF}  Not connected`}`,
@@ -644,7 +649,6 @@ async function connectionsSection(
 				button("Use an API key", "home_chatgpt_key", "key"),
 			],
 		} as Block)
-	const claude = await claudeAccount(config, person).catch(() => null)
 	rows.push(
 		row(
 			`*Claude*\n${claude ? `${ON}  Connected${claude.email ? ` as ${escape(claude.email)}` : ""}  ·  ${claude.method === "key" ? "API key" : (CLAUDE_PLANS[claude.plan ?? ""] ?? "Claude plan")}` : `${OFF}  Not connected`}`,
@@ -669,7 +673,6 @@ async function connectionsSection(
 				button("Use an API key", "home_claude_key", "key"),
 			],
 		} as Block)
-	const agy = await agyAccount(config, person).catch(() => null)
 	rows.push(
 		row(
 			`*Antigravity*\n${agy ? `${ON}  Connected${agy.email ? ` as ${escape(agy.email)}` : ""}  ·  ${agy.method === "key" ? "API key" : "Google account"}` : `${OFF}  Not connected`}`,
@@ -770,14 +773,18 @@ type Connections = {
 }
 const MAX_LISTED = 15
 
+const readConnections = async (config: BotConfig, person: Person) =>
+	JSON.parse(
+		await runTool(config, person, ["connections", "json"]),
+	) as Connections
+
 /** Everything else laddu can use for them: keys, MCP servers, accounts on its computer. */
 async function toolsSection(
 	config: BotConfig,
 	person: Person,
+	reading: Promise<Connections>,
 ): Promise<Block[]> {
-	const found = JSON.parse(
-		await runTool(config, person, ["connections", "json"]),
-	) as Connections
+	const found = await reading
 	const added = (when: string) =>
 		when && !Number.isNaN(Date.parse(when))
 			? `  ·  added ${slackTime(new Date(when))}`
@@ -953,16 +960,26 @@ export function describeRule(rule: Omit<Rule, "enabled" | "userId">): string {
 	return `When ${eventLabel}${where}${filter}, ${ACTIONS[rule.action]()}`
 }
 
+/** Their own rules and the shared ones they can see. */
+const readRules = async (
+	automations: SlackAutomations | undefined,
+	person: Person,
+) =>
+	automations
+		? ((await automations.manage(person, {
+				operation: "list",
+			})) as unknown as Rule[])
+		: []
+
 async function automationsSection(
 	automations: SlackAutomations | undefined,
 	person: Person,
+	reading: Promise<Rule[]>,
 ): Promise<Block[]> {
 	if (!automations) return []
-	const rules = (
-		(await automations.manage(person, {
-			operation: "list",
-		})) as unknown as Rule[]
-	).filter(rule => !rule.shared && rule.userId === person.userId)
+	const rules = (await reading).filter(
+		rule => !rule.shared && rule.userId === person.userId,
+	)
 	return [
 		header(":repeat:  Automations"),
 		...(rules.length
@@ -1007,15 +1024,13 @@ export async function sharedSection(
 	client: WebClient,
 	automations: SlackAutomations | undefined,
 	person: Person,
+	reading = readRules(automations, person),
 ): Promise<Block[]> {
-	const rules = automations
-		? (
-				(await automations.manage(person, {
-					operation: "list",
-				})) as unknown as Rule[]
-			).filter(rule => rule.shared)
-		: []
-	const jobs = await visibleSharedJobs(client, person)
+	const [listed, jobs] = await Promise.all([
+		reading,
+		visibleSharedJobs(client, person),
+	])
+	const rules = listed.filter(rule => rule.shared)
 	const items = [
 		...rules.map(rule => ({
 			kind: "rule" as const,
@@ -1218,11 +1233,8 @@ const readSkills = async (config: BotConfig, person: Person) =>
 /** Most rows a Home page can hold next to everything else (Slack allows 100 blocks). */
 const MAX_SKILLS = 70
 
-async function skillsSection(
-	config: BotConfig,
-	person: Person,
-): Promise<Block[]> {
-	const skills = await readSkills(config, person)
+async function skillsSection(reading: Promise<Skill[]>): Promise<Block[]> {
+	const skills = await reading
 	return [
 		header(":hammer_and_wrench:  Skills"),
 		hint(
@@ -1294,16 +1306,28 @@ async function skillsSection(
 const built = new Map<string, Block[][]>()
 /** Counts each person's redraws, so a slow one doesn't cover a newer one. */
 const redraws = new Map<string, number>()
-const firstNames = new Map<string, string>()
-/** People whose page showTab() just drew from built, so refreshHome() can skip an identical redraw. */
-const shown = new Set<string>()
+/** Each person's page as last sent, and Slack's fingerprint of it, to know when it's still up. */
+const drawn = new Map<string, { blocks: string; hash?: string }>()
+/** Pages on their way to Slack, by person: one at a time, so an older one can't land last. */
+const sending = new Map<string, Promise<unknown>>()
+/** The newest page waiting to go, by person: older ones waiting are dropped. */
+const newest = new Map<string, symbol>()
 
-/** The sections of one tab. A section that fails shows a short note instead of breaking the page. */
+/**
+ * The page waits this long for all its sections. After that it shows the ones that are ready, and
+ * the slow ones (a sign-in check in a container that's still starting, say) as they were.
+ */
+const PATIENCE_MS = 300
+
+/**
+ * The sections of one tab, each as soon as it's ready. One that fails shows a short note instead of
+ * breaking the page.
+ */
 function buildTab(
 	client: WebClient,
 	person: Person,
 	tab: Tab,
-): Promise<Block[][]> {
+): Promise<Block[]>[] {
 	const { config, agentSessions, automations } = deps!
 	const safe = async (name: string, build: () => Promise<Block[]>) =>
 		build().catch(error => {
@@ -1313,72 +1337,77 @@ function buildTab(
 				hint(":warning:  Couldn't load this right now."),
 			]
 		})
-	const builds: Record<Tab, [string, () => Promise<Block[]>][]> = {
-		overview: [
-			[
-				"Working now",
-				() => workingSection(client, agentSessions, person),
-			],
-			["Scheduled", () => scheduledSection(person)],
-			["Automations", () => automationsSection(automations, person)],
-			["Shared", () => sharedSection(client, automations, person)],
-		],
-		skills: [
-			["Skills", () => skillsSection(config, person)],
-			[
-				"Shared skills",
-				async () =>
+	/** What two sections show is read once; both hear about a failure when they use it. */
+	const shared = <T>(reading: Promise<T>) => {
+		reading.catch(() => {})
+		return reading
+	}
+	switch (tab) {
+		case "overview": {
+			const rules = shared(readRules(automations, person))
+			return [
+				safe("Working now", () =>
+					workingSection(client, agentSessions, person),
+				),
+				safe("Scheduled", () => scheduledSection(person)),
+				safe("Automations", () =>
+					automationsSection(automations, person, rules),
+				),
+				safe("Shared", () =>
+					sharedSection(client, automations, person, rules),
+				),
+			]
+		}
+		case "skills": {
+			const skills = shared(readSkills(config, person))
+			return [
+				safe("Skills", () => skillsSection(skills)),
+				safe("Shared skills", async () =>
 					sharedSkillsSection(
 						client,
 						person,
-						(await readSkills(config, person)).map(
-							skill => skill.name,
-						),
+						(await skills).map(skill => skill.name),
 					),
-			],
-		],
-		memory: [["Memory", () => memorySection(config, person)]],
-		settings: [
-			["Agent", () => agentSection(config, person)],
-			["Name & picture", () => appearanceSection(person)],
-			["Connections", () => connectionsSection(config, person)],
-			["Keys & tools", () => toolsSection(config, person)],
-			[
-				"Shared keys",
-				async () =>
+				),
+			]
+		}
+		case "memory":
+			return [safe("Memory", () => memorySection(config, person))]
+		case "settings": {
+			const connections = shared(readConnections(config, person))
+			return [
+				safe("Agent", () => agentSection(config, person)),
+				safe("Name & picture", () => appearanceSection(person)),
+				safe("Connections", () => connectionsSection(config, person)),
+				safe("Keys & tools", () =>
+					toolsSection(config, person, connections),
+				),
+				safe("Shared keys", async () =>
 					sharedKeysSection(
 						client,
 						person,
-						(
-							JSON.parse(
-								await runTool(config, person, [
-									"connections",
-									"json",
-								]),
-							) as Connections
-						).keys.map(key => key.name),
+						(await connections).keys.map(key => key.name),
 					),
-			],
-		],
+				),
+			]
+		}
 	}
-	return Promise.all(builds[tab].map(([name, build]) => safe(name, build)))
 }
 
+/**
+ * Sends their page to Slack, unless it's exactly what they have open: `seen` is Slack's fingerprint
+ * of that, when known. Returns the fingerprint of what they have now.
+ */
 async function publish(
 	client: WebClient,
 	person: Person,
 	tab: Tab,
 	sections: Block[][],
-	notice?: string,
-): Promise<void> {
+	{ notice, seen }: { notice?: string; seen?: string } = {},
+): Promise<string | undefined> {
 	const { config } = deps!
 	const computer = computerUrl(config, person)
-	const key = personKey(person)
-	if (!firstNames.has(key))
-		firstNames.set(
-			key,
-			await userFirstName(client, person.userId).catch(() => ""),
-		)
+	const firstName = await userFirstName(client, person.userId).catch(() => "")
 	// Slack fetches images itself, so only with a public address (assets/home-banner.png; bump ?v
 	// when it changes, Slack caches it). It reads "laddu", so only when that's the bot's name.
 	const banner =
@@ -1391,7 +1420,7 @@ async function publish(
 			? { type: "image", image_url: banner, alt_text: systemName() }
 			: header(systemName()),
 		row(
-			`*Hi ${escape(firstNames.get(key) || "there")}* :wave:\nOnly you can see this page.`,
+			`*Hi ${escape(firstName || "there")}* :wave:\nOnly you can see this page.`,
 		),
 		{
 			type: "actions",
@@ -1435,58 +1464,113 @@ async function publish(
 		.forEach((section, index) =>
 			blocks.push(...(index || notice ? [divider] : []), ...section),
 		)
-	await client.views.publish({
-		user_id: person.userId,
-		view: { type: "home", blocks: blocks.slice(0, 100) },
-	})
+	const view = { type: "home" as const, blocks: blocks.slice(0, 100) }
+	const page = JSON.stringify(view.blocks)
+
+	const key = personKey(person)
+	const mine = Symbol()
+	newest.set(key, mine)
+	const sent = (sending.get(key) ?? Promise.resolve())
+		.catch(() => {})
+		.then(async () => {
+			const now = drawn.get(key)
+			// A newer page is right behind this one. One with a notice still goes: it's shown once.
+			if (newest.get(key) !== mine && !notice) return now?.hash
+			if (seen !== undefined && now?.hash === seen && now.blocks === page)
+				return seen
+			// If this fails, what Slack shows is anyone's guess.
+			drawn.delete(key)
+			const answer = await client.views.publish({
+				user_id: person.userId,
+				view,
+			})
+			// The SDK's type leaves it out.
+			const { hash } = { ...answer?.view } as { hash?: string }
+			drawn.set(key, { blocks: page, hash })
+			return hash
+		})
+	sending.set(key, sent)
+	try {
+		return await sent
+	} finally {
+		if (sending.get(key) === sent) sending.delete(key)
+		if (newest.get(key) === mine) newest.delete(key)
+	}
 }
 
-/** Shows their current tab at once: as last built, or loading. refreshHome() then brings it up to date. */
-async function showTab(client: WebClient, person: Person): Promise<void> {
+/**
+ * After a tab switch, shows that tab at once as it was last built; refreshHome() then brings it up to
+ * date. Nothing to show yet: refreshHome() does it all. Returns what publish() does.
+ */
+async function showTab(
+	client: WebClient,
+	person: Person,
+): Promise<string | undefined> {
 	const key = personKey(person)
 	// Whatever redraw is still building is for the tab they just left.
 	redraws.set(key, (redraws.get(key) ?? 0) + 1)
 	const tab = tabs.get(key) ?? "overview"
-	if (built.has(`${key}|${tab}`)) shown.add(key)
-	await publish(
-		client,
-		person,
-		tab,
-		built.get(`${key}|${tab}`) ?? [
-			[hint(":hourglass_flowing_sand:  Loading…")],
-		],
-	)
+	const before = built.get(`${key}|${tab}`)
+	return before && publish(client, person, tab, before)
 }
 
-/** Redraws their Home tab, and builds tabs they haven't seen yet in the background so switching is instant. */
+/**
+ * Redraws their Home tab, and builds tabs they haven't seen yet in the background so switching is
+ * instant. `seen` is Slack's fingerprint of the page they have open, when it came with the event:
+ * if nothing changed, that page stays.
+ */
 export async function refreshHome(
 	client: WebClient,
 	person: Person,
+	seen?: string,
 ): Promise<void> {
 	if (!deps) return
 	const key = personKey(person)
 	const redraw = (redraws.get(key) ?? 0) + 1
 	redraws.set(key, redraw)
+	const current = () => redraws.get(key) === redraw
 	const tab = tabs.get(key) ?? "overview"
-	const before = built.get(`${key}|${tab}`)
-	const sections = await buildTab(client, person, tab)
-	built.set(`${key}|${tab}`, sections)
-	if (redraws.get(key) !== redraw) return
+	const slot = `${key}|${tab}`
+	// For the greeting; asked now so it's there when the page is.
+	void userFirstName(client, person.userId).catch(() => {})
+
+	const ready: (Block[] | undefined)[] = []
+	const building = Promise.all(
+		buildTab(client, person, tab).map(
+			async (section, index) => (ready[index] = await section),
+		),
+	)
+	const { promise: patience, resolve } = Promise.withResolvers<false>()
+	const timer = setTimeout(resolve, PATIENCE_MS, false)
+	const inTime = await Promise.race([building.then(() => true), patience])
+	clearTimeout(timer)
+	if (!inTime && current()) {
+		const before = built.get(slot)
+		const soFar = Array.from(
+			{ length: Math.max(ready.length, before?.length ?? 0) },
+			(_, index) => ready[index] ?? before?.[index] ?? [],
+		)
+		seen = await publish(
+			client,
+			person,
+			tab,
+			before
+				? soFar
+				: [...soFar, [hint(":hourglass_flowing_sand:  Loading…")]],
+			{ notice: notices.get(key), seen },
+		)
+	}
+	const sections = await building
+	if (current() || !built.has(slot)) built.set(slot, sections)
+	if (!current()) return
 	const notice = notices.get(key)
 	notices.delete(key)
-	// After a tab switch the page already shows these; publishing them again only makes Slack redraw.
-	if (
-		notice ||
-		!shown.has(key) ||
-		JSON.stringify(before) !== JSON.stringify(sections)
-	)
-		await publish(client, person, tab, sections, notice)
-	shown.delete(key)
+	await publish(client, person, tab, sections, { notice, seen })
 	for (const other of Object.keys(TABS) as Tab[])
 		if (!built.has(`${key}|${other}`))
-			buildTab(client, person, other)
-				.then(sections => built.set(`${key}|${other}`, sections))
-				.catch(() => {})
+			void Promise.all(buildTab(client, person, other)).then(sections =>
+				built.set(`${key}|${other}`, sections),
+			)
 }
 
 // ---- memory and skill popups ---------------------------------------------------------------
@@ -1808,10 +1892,11 @@ export function registerHome(app: App, given: Deps) {
 
 	app.event("app_home_opened", async ({ event, client, context: ctx }) => {
 		if (event.tab !== "home" || !isAllowed(event.user)) return
-		await refreshHome(client, {
-			teamId: ctx.teamId!,
-			userId: event.user,
-		}).catch(error => console.warn("[home] couldn't publish", error))
+		await refreshHome(
+			client,
+			{ teamId: ctx.teamId!, userId: event.user },
+			(event.view as { hash?: string } | undefined)?.hash,
+		).catch(error => console.warn("[home] couldn't publish", error))
 	})
 
 	/** Runs a Home tab control for the clicker, then redraws their page. */
@@ -1823,6 +1908,8 @@ export function registerHome(app: App, given: Deps) {
 			value: string
 			where: Where
 			body: { trigger_id: string; view?: { id: string; type: string } }
+			/** It put another page up itself: Slack's fingerprint of that one. */
+			drew: (hash: string | undefined) => void
 		}) => Promise<string | void>,
 	) =>
 		app.action(actionId, async ({ ack, body, action, client }) => {
@@ -1856,8 +1943,11 @@ export function registerHome(app: App, given: Deps) {
 								actionBody.message?.thread_ts ??
 								actionBody.message?.ts,
 						}
+			// The page they clicked on.
+			let seen = body.view?.hash
 			try {
 				const notice = await run({
+					drew: hash => (seen = hash),
 					person,
 					client,
 					value,
@@ -1873,7 +1963,7 @@ export function registerHome(app: App, given: Deps) {
 				)
 			}
 			if (body.view?.type === "home")
-				await refreshHome(client, person).catch(error =>
+				await refreshHome(client, person, seen).catch(error =>
 					console.warn("[home] couldn't publish", error),
 				)
 		})
@@ -2235,10 +2325,10 @@ export function registerHome(app: App, given: Deps) {
 		await automations?.manage(person, { operation, id })
 	})
 
-	control(/^home_tab_/, async ({ person, client, value }) => {
+	control(/^home_tab_/, async ({ person, client, value, drew }) => {
 		if (!isTab(value)) return
 		tabs.set(personKey(person), value)
-		await showTab(client, person)
+		drew(await showTab(client, person))
 	})
 
 	/** Opens a popup at once (the trigger expires in 3 s), then fills it in. */
@@ -2382,16 +2472,14 @@ export function registerHome(app: App, given: Deps) {
 		await runTool(config, person, ["connections", kind, "remove", name])
 	})
 	control("home_key_share", async ({ person, client, body }) => {
-		const found = JSON.parse(
-			await runTool(config, person, ["connections", "json"]),
-		) as Connections
-		await client.views.open({
-			trigger_id: body.trigger_id,
-			view: shareKeyView(
-				found.keys.map(key => key.name),
+		await popup(client, body.trigger_id, "Share a key", async () =>
+			shareKeyView(
+				(await readConnections(config, person)).keys.map(
+					key => key.name,
+				),
 				isAdmin(config, person.userId),
 			),
-		})
+		)
 	})
 	control("home_key_add", async ({ client, body }) => {
 		await client.views.open({

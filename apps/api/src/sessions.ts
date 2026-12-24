@@ -6,7 +6,7 @@
  */
 import type { AgentId } from "./agent/agents"
 import { paths } from "./config"
-import { readJson, writeJsonPrivate } from "./files"
+import { readJson, sharedSave, writeJsonPrivate } from "./files"
 
 export type Session = {
 	/** Whose conversation it is; after switching agents, the thread starts over with the new one. */
@@ -18,12 +18,21 @@ export type Session = {
 	linked?: string[]
 }
 
-let sessions: Record<string, Session> | null = null
+/** Read once, even when several turns ask first at the same time: they must change one copy. */
+let sessions: Promise<Record<string, Session>> | null = null
 
-async function all(): Promise<Record<string, Session>> {
-	sessions ??= (await readJson<Record<string, Session>>(paths.sessions)) ?? {}
-	return sessions
-}
+const all = () =>
+	(sessions ??= readJson<Record<string, Session>>(paths.sessions).then(
+		stored => stored ?? {},
+		error => {
+			sessions = null
+			throw error
+		},
+	))
+
+const save = sharedSave(async () =>
+	writeJsonPrivate(paths.sessions, await all()),
+)
 
 export const sessionKey = (channel: string, threadTs: string, userId: string) =>
 	`${channel}:${threadTs}:${userId}`
@@ -38,13 +47,13 @@ export async function saveSession(
 ): Promise<void> {
 	const store = await all()
 	store[key] = session
-	await writeJsonPrivate(paths.sessions, store)
+	await save()
 }
 
 export async function deleteSession(key: string): Promise<void> {
 	const store = await all()
 	delete store[key]
-	await writeJsonPrivate(paths.sessions, store)
+	await save()
 }
 
 const queues = new Map<string, Promise<unknown>>()
