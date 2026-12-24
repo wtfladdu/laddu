@@ -204,6 +204,9 @@ export async function connectedClaude(user: TurnUser): Promise<void> {
 /** How long a sign-in waits for them. */
 const SIGN_IN_MINUTES = 15
 
+/** Claude's code is two parts joined by a #; its page wraps it, so it's easy to copy only the first. */
+export const wholeClaudeCode = (code: string) => /^[^#\s]+#[^#\s]+$/.test(code)
+
 /**
  * Claude Code's own sign-in, with its paste-code step: `claude auth login` runs in their container
  * and gives the sign-in link (the one waiting already, if there is one). They sign in in their own
@@ -244,15 +247,24 @@ export function claudeSignIn(
 					proc.stdin.write(`${code}\n`)
 					await proc.stdin.flush()
 					proc.stdin.end()
-					const exit = await Promise.race([
-						proc.exited,
-						Bun.sleep(30_000).then(() => null),
-					])
+					// It asks again after a code it can't read, and never ends.
+					const refused = (async () => {
+						for (let waited = 0; waited < 30_000; waited += 100) {
+							if (
+								proc.exitCode !== null ||
+								/invalid code/i.test(stderr())
+							)
+								break
+							await Bun.sleep(100)
+						}
+						return proc.exitCode
+					})()
+					const exit = await Promise.race([proc.exited, refused])
 					await stop()
 					forgetClaude(user)
 					if (exit !== 0)
 						console.warn(
-							`[claude] sign-in ${exit === null ? "didn't finish in time" : `ended with exit ${exit}`}: ${stderr().trim().slice(-300)}`,
+							`[claude] sign-in ${exit === null ? "didn't finish" : `ended with exit ${exit}`}: ${stderr().trim().slice(-300)}`,
 						)
 					return exit === 0
 				},

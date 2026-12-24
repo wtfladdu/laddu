@@ -98,6 +98,10 @@ type Connection = {
 	name: string
 	about: string
 	connected: string | null
+	/** Why it can't be used, or that this can't be told now. */
+	problem?: string
+	/** From a teammate's shared key: there's nothing of theirs to disconnect. */
+	shared?: boolean
 	how: "code" | "paste" | "key" | "dm"
 	key: boolean
 }
@@ -367,7 +371,8 @@ function AgentSettings({
 			// OpenCode works without an account, on its free models.
 			entry.id !== "opencode" &&
 			entry.id === data?.agent &&
-			!entry.connected,
+			!entry.connected &&
+			!entry.problem,
 	)
 	return (
 		<Group
@@ -1099,8 +1104,10 @@ function Connections({
 }) {
 	const close = useCallback(() => setDoing(null), [setDoing])
 	const done = { onClose: close, onDone: load }
-	const connected = data?.connections.filter(one => one.connected) ?? []
-	const others = data?.connections.filter(one => !one.connected) ?? []
+	const connected =
+		data?.connections.filter(one => one.connected || one.problem) ?? []
+	const others =
+		data?.connections.filter(one => !one.connected && !one.problem) ?? []
 	return (
 		<Group
 			title="Accounts"
@@ -1145,20 +1152,45 @@ function Connections({
 							key={one.id}
 							title={one.name}
 							icon={<Logo id={one.id} big />}
-							about={one.connected}
+							about={one.problem ?? one.connected}
 						>
 							<div className="flex items-center gap-2">
-								<Tag tone="green">Connected</Tag>
-								<More label={one.name}>
-									<DropdownMenuItem
-										variant="destructive"
-										onClick={() =>
-											setDoing({ is: "disconnect", one })
-										}
-									>
-										<UnplugIcon /> Disconnect…
-									</DropdownMenuItem>
-								</More>
+								<Tag tone={one.problem ? "amber" : "green"}>
+									{!one.problem
+										? "Connected"
+										: one.connected
+											? "Not working"
+											: "Unknown"}
+								</Tag>
+								{one.connected && (
+									<More label={one.name}>
+										{(one.problem || one.shared) && (
+											<DropdownMenuItem
+												onClick={() =>
+													setDoing({
+														is: "connect",
+														one,
+													})
+												}
+											>
+												<PlugIcon /> Connect your own…
+											</DropdownMenuItem>
+										)}
+										{!one.shared && (
+											<DropdownMenuItem
+												variant="destructive"
+												onClick={() =>
+													setDoing({
+														is: "disconnect",
+														one,
+													})
+												}
+											>
+												<UnplugIcon /> Disconnect…
+											</DropdownMenuItem>
+										)}
+									</More>
+								)}
 							</div>
 						</Setting>
 					))}

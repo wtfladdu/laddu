@@ -16,6 +16,7 @@ import {
 	agyAccount,
 	agySignIn,
 	connectedAgy,
+	geminiKeyProblem,
 	signOutAgy,
 } from "../agent/agy"
 import {
@@ -24,6 +25,7 @@ import {
 	connectedClaude,
 	claudeSignIn,
 	signOutClaude,
+	wholeClaudeCode,
 } from "../agent/claude"
 import {
 	appearance,
@@ -61,7 +63,7 @@ import { userFirstName } from "./context"
 import { cancelSignInContinuations, resumeAfterSignIn } from "./continuations"
 import { noticeClicked, systemName, type Where } from "./system"
 import * as slackSignIn from "./user-tokens"
-import { keyView, readKeyForm, saveKey } from "./keys"
+import { keyView, readKeyForm, removeKey, saveKey } from "./keys"
 import {
 	isAdmin,
 	shareKeyView,
@@ -384,6 +386,13 @@ export const CLAUDE_PLANS: Record<string, string> = {
 
 const ON = ":large_green_circle:"
 const OFF = ":white_circle:"
+/** An account whose status couldn't be read: it may well be connected, so don't say it isn't. */
+const UNKNOWN =
+	":warning:  Couldn't check this right now. Press Refresh to try again."
+const unknown = (name: string) => (error: unknown) => {
+	console.warn(`[home] couldn't check ${name}`, error)
+	return undefined
+}
 const hint = (text: string) => context(text)
 
 export async function agentSection(
@@ -619,10 +628,14 @@ async function connectionsSection(
 ): Promise<Block[]> {
 	const connect = (value: string) =>
 		button("Connect", "home_connect", value, { style: "primary" })
-	const account = await codexAccount(config, person).catch(() => null)
+	const [account, claude, agy] = await Promise.all([
+		codexAccount(config, person).catch(unknown("ChatGPT")),
+		claudeAccount(config, person).catch(unknown("Claude")),
+		agyAccount(config, person).catch(unknown("Antigravity")),
+	])
 	const rows: Block[] = [
 		row(
-			`*ChatGPT*\n${account ? `${ON}  Connected${account.email ? ` as ${escape(account.email)}` : ""}${account.plan === "apiKey" ? "  ·  API key" : PLANS[account.plan] ? `  ·  ${PLANS[account.plan]}` : ""}` : `${OFF}  Not connected`}`,
+			`*ChatGPT*\n${account === undefined ? UNKNOWN : account ? `${ON}  Connected${account.email ? ` as ${escape(account.email)}` : ""}${account.plan === "apiKey" ? "  ·  API key" : PLANS[account.plan] ? `  ·  ${PLANS[account.plan]}` : ""}` : `${OFF}  Not connected`}`,
 			account
 				? button("Disconnect", "home_chatgpt", "signout", {
 						confirm: {
@@ -634,7 +647,7 @@ async function connectionsSection(
 				: undefined,
 		),
 	]
-	if (!account)
+	if (account === null)
 		rows.push({
 			type: "actions",
 			elements: [
@@ -644,10 +657,9 @@ async function connectionsSection(
 				button("Use an API key", "home_chatgpt_key", "key"),
 			],
 		} as Block)
-	const claude = await claudeAccount(config, person).catch(() => null)
 	rows.push(
 		row(
-			`*Claude*\n${claude ? `${ON}  Connected${claude.email ? ` as ${escape(claude.email)}` : ""}  ·  ${claude.method === "key" ? "API key" : (CLAUDE_PLANS[claude.plan ?? ""] ?? "Claude plan")}` : `${OFF}  Not connected`}`,
+			`*Claude*\n${claude === undefined ? UNKNOWN : claude ? `${ON}  Connected${claude.email ? ` as ${escape(claude.email)}` : ""}  ·  ${claude.method === "key" ? "API key" : (CLAUDE_PLANS[claude.plan ?? ""] ?? "Claude plan")}` : `${OFF}  Not connected`}`,
 			claude
 				? button("Disconnect", "home_claude", "signout", {
 						confirm: {
@@ -659,7 +671,7 @@ async function connectionsSection(
 				: undefined,
 		),
 	)
-	if (!claude)
+	if (claude === null)
 		rows.push({
 			type: "actions",
 			elements: [
@@ -669,11 +681,24 @@ async function connectionsSection(
 				button("Use an API key", "home_claude_key", "key"),
 			],
 		} as Block)
-	const agy = await agyAccount(config, person).catch(() => null)
+	const agyStatus = () => {
+		if (agy === undefined) return UNKNOWN
+		if (!agy) return `${OFF}  Not connected`
+		if (agy.rejected)
+			return `:warning:  Google didn't accept the ${agy.shared ? "shared API key" : "API key"}. Add a new one, or sign in with Google.`
+		const how =
+			agy.method === "plan"
+				? "Google account"
+				: agy.shared
+					? "API key shared with you"
+					: "API key"
+		return `${ON}  Connected${agy.email ? ` as ${escape(agy.email)}` : ""}  ·  ${how}`
+	}
 	rows.push(
 		row(
-			`*Antigravity*\n${agy ? `${ON}  Connected${agy.email ? ` as ${escape(agy.email)}` : ""}  ·  ${agy.method === "key" ? "API key" : "Google account"}` : `${OFF}  Not connected`}`,
-			agy
+			`*Antigravity*\n${agyStatus()}`,
+			// A shared key isn't theirs to remove.
+			agy && !agy.shared
 				? button("Disconnect", "home_agy", "signout", {
 						confirm: {
 							title: "Disconnect Antigravity?",
@@ -684,7 +709,7 @@ async function connectionsSection(
 				: undefined,
 		),
 	)
-	if (!agy)
+	if (agy === null || agy?.shared || agy?.rejected)
 		rows.push({
 			type: "actions",
 			elements: [
@@ -1295,8 +1320,47 @@ const built = new Map<string, Block[][]>()
 /** Counts each person's redraws, so a slow one doesn't cover a newer one. */
 const redraws = new Map<string, number>()
 const firstNames = new Map<string, string>()
-/** People whose page showTab() just drew from built, so refreshHome() can skip an identical redraw. */
-const shown = new Set<string>()
+/** The sections showTab() just drew from built, so refreshHome() can skip an identical redraw. */
+const shown = new Map<string, string>()
+/** Counts each tab's builds, so a slow older one doesn't replace what a newer one found. */
+const builds = new Map<string, number>()
+
+async function buildLatest(
+	client: WebClient,
+	person: Person,
+	tab: Tab,
+): Promise<Block[][]> {
+	const id = `${personKey(person)}|${tab}`
+	const build = (builds.get(id) ?? 0) + 1
+	builds.set(id, build)
+	const sections = await buildTab(client, person, tab)
+	if (builds.get(id) === build) built.set(id, sections)
+	return sections
+}
+
+/** Each person's last publish: Slack keeps whichever lands last, so they go one at a time. */
+const publishing = new Map<string, Promise<unknown>>()
+
+/** Publishes the page unless a newer redraw took over while it waited its turn; whether it did. */
+async function publishLatest(
+	redraw: number,
+	...page: Parameters<typeof publish>
+): Promise<boolean> {
+	const key = personKey(page[1])
+	const before = publishing.get(key)
+	const next = (async () => {
+		await before?.catch(() => {})
+		if (redraws.get(key) !== redraw) return false
+		await publish(...page)
+		return true
+	})()
+	publishing.set(key, next)
+	try {
+		return await next
+	} finally {
+		if (publishing.get(key) === next) publishing.delete(key)
+	}
+}
 
 /** The sections of one tab. A section that fails shows a short note instead of breaking the page. */
 function buildTab(
@@ -1445,17 +1509,15 @@ async function publish(
 async function showTab(client: WebClient, person: Person): Promise<void> {
 	const key = personKey(person)
 	// Whatever redraw is still building is for the tab they just left.
-	redraws.set(key, (redraws.get(key) ?? 0) + 1)
+	const redraw = (redraws.get(key) ?? 0) + 1
+	redraws.set(key, redraw)
 	const tab = tabs.get(key) ?? "overview"
-	if (built.has(`${key}|${tab}`)) shown.add(key)
-	await publish(
-		client,
-		person,
-		tab,
-		built.get(`${key}|${tab}`) ?? [
-			[hint(":hourglass_flowing_sand:  Loading…")],
-		],
-	)
+	const sections = built.get(`${key}|${tab}`) ?? [
+		[hint(":hourglass_flowing_sand:  Loading…")],
+	]
+	shown.delete(key)
+	if (await publishLatest(redraw, client, person, tab, sections))
+		shown.set(key, JSON.stringify(sections))
 }
 
 /** Redraws their Home tab, and builds tabs they haven't seen yet in the background so switching is instant. */
@@ -1468,25 +1530,29 @@ export async function refreshHome(
 	const redraw = (redraws.get(key) ?? 0) + 1
 	redraws.set(key, redraw)
 	const tab = tabs.get(key) ?? "overview"
-	const before = built.get(`${key}|${tab}`)
-	const sections = await buildTab(client, person, tab)
-	built.set(`${key}|${tab}`, sections)
+	const sections = await buildLatest(client, person, tab)
 	if (redraws.get(key) !== redraw) return
 	const notice = notices.get(key)
-	notices.delete(key)
 	// After a tab switch the page already shows these; publishing them again only makes Slack redraw.
-	if (
-		notice ||
-		!shown.has(key) ||
-		JSON.stringify(before) !== JSON.stringify(sections)
-	)
-		await publish(client, person, tab, sections, notice)
+	if (notice || shown.get(key) !== JSON.stringify(sections)) {
+		if (
+			!(await publishLatest(
+				redraw,
+				client,
+				person,
+				tab,
+				sections,
+				notice,
+			))
+		)
+			return
+		// Said once, but only once they've been shown it.
+		if (notices.get(key) === notice) notices.delete(key)
+	}
 	shown.delete(key)
 	for (const other of Object.keys(TABS) as Tab[])
 		if (!built.has(`${key}|${other}`))
-			buildTab(client, person, other)
-				.then(sections => built.set(`${key}|${other}`, sections))
-				.catch(() => {})
+			buildLatest(client, person, other).catch(() => {})
 }
 
 // ---- memory and skill popups ---------------------------------------------------------------
@@ -1867,10 +1933,22 @@ export function registerHome(app: App, given: Deps) {
 				if (notice) notices.set(personKey(person), notice)
 			} catch (error) {
 				console.warn(`[home] ${String(actionId)} failed`, error)
-				notices.set(
-					personKey(person),
-					":warning:  That didn't work. Please try again.",
-				)
+				const problem = ":warning:  That didn't work. Please try again."
+				// Pressed on a message: Home isn't open to say so.
+				if (where)
+					await client.chat
+						.postEphemeral({
+							channel: where.channel,
+							user: person.userId,
+							...(where.threadTs
+								? { thread_ts: where.threadTs }
+								: {}),
+							text: problem,
+						})
+						.catch(failed =>
+							console.warn("[home] couldn't say so", failed),
+						)
+				else notices.set(personKey(person), problem)
 			}
 			if (body.view?.type === "home")
 				await refreshHome(client, person).catch(error =>
@@ -2006,6 +2084,15 @@ export function registerHome(app: App, given: Deps) {
 				return `:envelope_with_arrow:  Sign-in code sent to your DM with ${systemName()}. This page updates once you're connected.`
 		},
 	)
+	/** Closing a form while its link loads is no failure: there's just nothing left to update. */
+	const updateOpen = (
+		client: WebClient,
+		viewId: string,
+		view: types.ModalView,
+	) =>
+		client.views
+			.update({ view_id: viewId, view })
+			.catch(error => console.warn("[home] couldn't update", error))
 	// One action id per button: Slack wants them unique within a view or message.
 	control(
 		/^home_claude(_key|_connect)?$/,
@@ -2027,14 +2114,15 @@ export function registerHome(app: App, given: Deps) {
 				console.warn("[home] couldn't start the Claude sign-in", error)
 				return null
 			})
-			await client.views.update({
-				view_id: viewId,
-				view: signIn
+			await updateOpen(
+				client,
+				viewId,
+				signIn
 					? claudeConnectView(signIn.link)
 					: claudeDoneView(
 							":warning:  Couldn't start the sign-in. Close this and try again.",
 						),
-			})
+			)
 		},
 	)
 	app.view("home_chatgpt_key", async ({ ack, body, view, client }) => {
@@ -2062,6 +2150,13 @@ export function registerHome(app: App, given: Deps) {
 				response_action: "errors",
 				errors: { code: "Paste the code Claude showed you." },
 			})
+		if (!wholeClaudeCode(code))
+			return ack({
+				response_action: "errors",
+				errors: {
+					code: "That's only part of the code. Copy all of it, including the # and what follows.",
+				},
+			})
 		await ack({
 			response_action: "update",
 			view: claudeDoneView(
@@ -2076,8 +2171,9 @@ export function registerHome(app: App, given: Deps) {
 		// The sign-in this form showed; a new one if it expired in the meantime.
 		const signIn = await claudeSignIn(config, person).catch(() => null)
 		const connected = await signIn?.paste(code).catch(() => false)
+		// Signed in, even if who as can't be read just now.
 		const account = connected
-			? await claudeAccount(config, person).catch(() => null)
+			? await claudeAccount(config, person).catch(() => ({ email: null }))
 			: null
 		if (account) {
 			const resumed = resumeAfterSignIn(person, "claude")
@@ -2142,14 +2238,15 @@ export function registerHome(app: App, given: Deps) {
 				)
 				return null
 			})
-			await client.views.update({
-				view_id: viewId,
-				view: signIn
+			await updateOpen(
+				client,
+				viewId,
+				signIn
 					? agyConnectView(signIn.link)
 					: agyDoneView(
 							":warning:  Couldn't start the sign-in. Close this and try again.",
 						),
-			})
+			)
 		},
 	)
 	app.view("home_agy_code", async ({ ack, body, view, client }) => {
@@ -2174,8 +2271,9 @@ export function registerHome(app: App, given: Deps) {
 		// The sign-in this form showed; a new one if it expired in the meantime.
 		const signIn = await agySignIn(config, person).catch(() => null)
 		const connected = await signIn?.paste(code).catch(() => false)
+		// Signed in, even if who as can't be read just now.
 		const account = connected
-			? await agyAccount(config, person).catch(() => null)
+			? await agyAccount(config, person).catch(() => ({ email: null }))
 			: null
 		if (account) {
 			const resumed = resumeAfterSignIn(person, "agy")
@@ -2209,13 +2307,36 @@ export function registerHome(app: App, given: Deps) {
 				response_action: "errors",
 				errors: { [form.field]: form.problem },
 			})
-		await ack()
-		await saved(client, person, async () => {
-			await saveKey(config, person, form.name, form.note, form.value)
-			await connectedAgy(person)
-			const resumed = resumeAfterSignIn(person, "agy")
-			return `:white_check_mark:  Antigravity connected with your Gemini API key. ${resumed ? "Picking up your request now." : "Send your message again."}`
+		// The outcome goes in the form: it may have been opened from a message, away from Home.
+		await ack({
+			response_action: "update",
+			view: agyDoneView(
+				":hourglass_flowing_sand:  Checking the key…",
+				false,
+			),
 		})
+		const problem = await geminiKeyProblem(form.value)
+		if (problem) {
+			const again = keyView("home_agy_key", "", agyKeyForm())
+			await updateOpen(client, view.id, {
+				...again,
+				blocks: [row(`:warning:  ${problem}`), ...again.blocks],
+			})
+			return
+		}
+		let outcome: string
+		try {
+			await saveKey(config, person, form.name, form.note, form.value)
+			await connectedAgy(config, person)
+			outcome = `:white_check_mark:  *Antigravity connected* with your Gemini API key. ${resumeAfterSignIn(person, "agy") ? "Picking up your request now." : "Send your message again."}`
+		} catch (error) {
+			console.warn("[home] save failed", error)
+			outcome = `:warning:  ${toolProblem(error)}`
+		}
+		await updateOpen(client, view.id, agyDoneView(outcome))
+		await refreshHome(client, person).catch(error =>
+			console.warn("[home] couldn't publish", error),
+		)
 	})
 	control("home_disconnect", async ({ person, client, value }) => {
 		if (value === "slack") await slackSignIn.disconnect(client, person)
@@ -2379,7 +2500,9 @@ export function registerHome(app: App, given: Deps) {
 	control("home_connection_remove", async ({ person, value }) => {
 		const [kind, name] = value.split("|") as [string, string]
 		if (kind !== "key" && kind !== "mcp") return
-		await runTool(config, person, ["connections", kind, "remove", name])
+		if (kind === "key") await removeKey(config, person, name)
+		else
+			await runTool(config, person, ["connections", kind, "remove", name])
 	})
 	control("home_key_share", async ({ person, client, body }) => {
 		const found = JSON.parse(
