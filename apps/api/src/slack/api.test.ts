@@ -521,3 +521,54 @@ test("explicit MCP rejections preserve token cleanup and Slack Connect delivery"
 		else Bun.env.SLACK_MCP_SEND = previous
 	}
 })
+
+test("attributed reports preserve mentions and render Markdown links and bold in Slack sections", async () => {
+	const text =
+		"<@U00000001> **Match** [Profile](https://example.org/a_(b)) and <https://example.org|Site> \u0060**literal**\u0060"
+	const rendered =
+		"<@U00000001> *Match* <https://example.org/a_(b)|Profile> and <https://example.org|Site> \u0060**literal**\u0060"
+	await callSlack(client, person, {
+		method: "chat.postMessage",
+		args: { channel: "C00000001", text },
+		as: "laddu",
+		footer: "Agent",
+	})
+	expect(apiCall.mock.calls[0]![1]).toMatchObject({
+		text: rendered,
+		blocks: [
+			{ type: "section", text: { type: "mrkdwn", text: rendered } },
+			{ type: "context" },
+		],
+	})
+})
+
+test("Slack's invalid_blocks fallback uses the same link target and bold as the report", async () => {
+	apiCall.mockRejectedValueOnce({ data: { error: "invalid_blocks" } })
+	await callSlack(client, person, {
+		method: "chat.postMessage",
+		args: {
+			channel: "C00000001",
+			text: "**Result** [Example](https://example.org/a)",
+		},
+		as: "laddu",
+		footer: "Agent",
+	})
+	expect(apiCall.mock.calls[1]![1]).toEqual({
+		channel: "C00000001",
+		text: "*Result* <https://example.org/a|Example>\n\n_Agent_",
+	})
+})
+
+test("a long report moves a complete link to the next Slack section", async () => {
+	const text = "a".repeat(2980) + " [Profile](https://example.org/profile)"
+	await callSlack(client, person, {
+		method: "chat.postMessage",
+		args: { channel: "C00000001", text },
+		as: "laddu",
+		footer: "Agent",
+	})
+	const blocks = apiCall.mock.calls[0]![1].blocks as {
+		text: { text: string }
+	}[]
+	expect(blocks[1]!.text.text).toBe("<https://example.org/profile|Profile>")
+})

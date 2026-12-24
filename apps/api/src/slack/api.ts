@@ -8,6 +8,7 @@ import {
 	contextFooterBlock,
 	escapeMrkdwn,
 } from "../attribution"
+import { reportText } from "./report-text"
 import { chunkMarkdown } from "./reply"
 import { connection, forget } from "./user-tokens"
 
@@ -496,6 +497,12 @@ export async function callSlack(
 		)
 	const token = identity === "user" ? saved!.token : undefined
 	const options = { ...args }
+	if (
+		ATTRIBUTED_POSTS.has(input.method) &&
+		!options.blocks &&
+		typeof options.text === "string"
+	)
+		options.text = reportText(options.text)
 	try {
 		for (const key of ["channel", "channel_id"])
 			if (options[key] !== undefined) {
@@ -580,12 +587,12 @@ export async function callSlack(
 			if (
 				synthesizedBlocks &&
 				footer &&
-				typeof args.text === "string" &&
+				typeof options.text === "string" &&
 				(code === "invalid_blocks" || code === "msg_too_long")
 			) {
 				const fallback = { ...options }
 				delete fallback.blocks
-				fallback.text = `${args.text}\n\n_${escapeMrkdwn(footer)}_`
+				fallback.text = `${options.text}\n\n_${escapeMrkdwn(footer)}_`
 				result = (await client.apiCall(input.method, {
 					...fallback,
 					...(token ? { token } : {}),
