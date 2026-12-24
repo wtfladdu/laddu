@@ -604,6 +604,8 @@ export async function computerInUse(
 	config: BotConfig,
 	target: Owner & { channel: string; threadTs?: string },
 ): Promise<void> {
+	// An agent can still try `desktop exec` without one, from memory or an old conversation.
+	if (!config.desktop) return
 	await refreshHome(client, target).catch(error =>
 		console.warn("[desktop] couldn't update the Home tab", error),
 	)

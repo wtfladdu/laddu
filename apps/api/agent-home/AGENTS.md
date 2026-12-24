@@ -141,8 +141,8 @@ record. Do not present a contact as ready for outreach from a single unverified 
   and `--connect-timeout 10 --max-time 30`. Inspect the HTTP status and content type before
   treating the body as JSON, an image or a document. With Python requests, set a timeout and
   call `raise_for_status()` before parsing. A 200 response can still be a login or bot-check page.
-- A 403, browser-verification page or JavaScript-only page needs the desktop browser or a
-  supported integration. A 429 needs a wait or another source; don't repeatedly hit the same
+- A 403, browser-verification page or JavaScript-only page needs a real browser (your computer, if
+  you have one) or a supported integration; without either, say so. A 429 needs a wait or another source; don't repeatedly hit the same
   blocked endpoint. Use actual links from pages/APIs instead of inventing image or download URLs.
 - Check the actual error before changing a script or installing packages: JSONDecodeError after
   a fetch often means the response wasn't JSON. Verify expected fields and file types first.

@@ -1,8 +1,8 @@
 # Per-user runtime for laddu: every Slack user gets their own container from this image.
 # Their agent (Codex, Claude Code, Antigravity or OpenCode) runs inside it, so whatever it executes
 # only sees this container, never the host.
-# Two images from one base: `light`, and `desktop` with a computer to use (DESKTOP), which adds
-# about 1.2 GB. CI publishes both (.github/workflows/runtime.yml); src/agent/runtime-image.ts downloads
+# Two images from one base: `light`, headless, for DESKTOP="false"; and `desktop` with a computer to
+# use, which adds about 1 GB. CI publishes both (.github/workflows/runtime.yml); src/agent/runtime-image.ts downloads
 # the one the bot needs, or builds it here. The build context also holds `codex/`, the platform folder
 # of the @openai/codex npm package (same version the SDK expects), layout intact. It's copied last,
 # as it changes most often.
@@ -16,11 +16,19 @@ ARG OPENCODE
 WORKDIR /opt/opencode-plugin
 RUN npm install --no-audit --no-fund --save-exact "@opencode-ai/plugin@${OPENCODE}"
 
-FROM debian:trixie AS base
+# Codex without its voice host (about 50 MB), which needs a microphone and speakers.
+FROM debian:trixie-slim AS codex
+COPY codex /opt/codex
+RUN rm -rf /opt/codex/codex-resources/voice
+
+# Slim: no manuals or translations, for everything installed below as well.
+FROM debian:trixie-slim AS base
 
 # Shell basics, then what Codex needs to read and make files people send and ask for: data and
 # charts (pandas, matplotlib), documents (pandoc: Markdown ⇄ docx/pptx/html; python-docx,
 # openpyxl, reportlab, pypdf; poppler/qpdf for PDFs), images and media (Pillow, ImageMagick, ffmpeg).
+# ffmpeg's playback window brings a GPU driver and its compiler (Mesa, LLVM, Z3: about 200 MB), loaded
+# only to draw on a screen. Their files go in the same layer; `desktop-base` puts them back.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       bash ca-certificates curl git jq less procps file ripgrep sqlite3 unzip zip xz-utils \
@@ -28,7 +36,8 @@ RUN apt-get update \
       python3-reportlab python3-pypdf python3-pil python3-bs4 python3-requests python3-yaml \
       pandoc poppler-utils qpdf ghostscript imagemagick ffmpeg \
       fonts-dejavu-core fonts-noto-color-emoji \
- && rm -rf /var/lib/apt/lists/*
+ && dpkg -L libllvm19 mesa-libgallium libz3-4 | grep '\.so' | xargs rm -f \
+ && rm -rf /usr/share/unicode /var/lib/apt/lists/*
 
 RUN useradd --create-home --uid 1000 --shell /bin/bash laddu \
  && mkdir -p /home/laddu/workspace /home/laddu/.codex /home/laddu/.claude /home/laddu/.gemini \
@@ -50,7 +59,8 @@ RUN apt-get update \
  && /opt/laddu/audio/bin/pip install --no-cache-dir \
       faster-whisper==1.2.1 av==16.1.0 ctranslate2==4.8.3 \
  && /opt/laddu/audio/bin/python -c 'from faster_whisper.utils import download_model; download_model("base", output_dir="/opt/laddu/audio/model", revision="ebe41f70d5b6dfa9166e2c581c45c9c0cfc57b66")' \
- && /opt/laddu/audio/bin/pip check
+ && /opt/laddu/audio/bin/pip check \
+ && rm -rf /opt/laddu/audio/lib/python3*/site-packages/pip /opt/laddu/audio/lib/python3*/site-packages/hf_xet*
 
 # OpenCode, laddu's other agent (src/agent/opencode.ts): one binary from its npm platform package.
 ARG OPENCODE
@@ -114,6 +124,7 @@ RUN arch="$(dpkg --print-architecture)" \
       dbus dbus-x11 at-spi2-core libatk-adaptor python3-gi gir1.2-atspi-2.0 python3-pyatspi \
       xdotool wmctrl xclip x11-utils x11-xserver-utils \
       chromium fonts-liberation \
+ && apt-get install -y --reinstall --no-install-recommends libllvm19 mesa-libgallium libz3-4 \
  && rm -rf /var/lib/apt/lists/* /tmp/kasmvnc.deb
 # For every Chromium launch (from laddu, the menu, or someone who took control): the container is
 # the sandbox (Chromium's own needs namespaces the container doesn't grant), pages appear in the
@@ -208,7 +219,7 @@ RUN apt-get update \
       '</property></channel>' > /etc/xdg/xfce4/panel/default.xml
 
 FROM base AS light
-COPY codex /opt/codex
+COPY --from=codex /opt/codex /opt/codex
 USER laddu
 WORKDIR /home/laddu/workspace
 ENV HOME=/home/laddu CODEX_HOME=/home/laddu/.codex PATH=/opt/codex/bin:/opt/codex/codex-path:$PATH \
@@ -217,7 +228,7 @@ CMD ["sleep", "infinity"]
 
 # Last, so a plain `docker build` makes the full one.
 FROM desktop-base AS desktop
-COPY codex /opt/codex
+COPY --from=codex /opt/codex /opt/codex
 USER laddu
 WORKDIR /home/laddu/workspace
 ENV HOME=/home/laddu CODEX_HOME=/home/laddu/.codex PATH=/opt/codex/bin:/opt/codex/codex-path:$PATH \

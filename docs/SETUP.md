@@ -236,6 +236,28 @@ spreadsheet, a chart, a document or a web page at the same moment. All 20 finish
 using 1.6 GB, and the longest wait was 76 seconds. Bigger tasks take longer and hold their place in
 line for longer.
 
+Smaller still, without the computer (`laddu setup` picks these):
+
+| Memory | People        | Settings                                    | Swap         |
+| ------ | ------------- | ------------------------------------------- | ------------ |
+| 1 GB   | up to about 5 | `MAX_TURNS="1"`, `CONTAINER_MEMORY="600m"`  | add 2 GB     |
+| 2 GB   | about 10      | `MAX_TURNS="1"`, `CONTAINER_MEMORY="1200m"` | worth adding |
+
+The system, Docker and the bot use about 350 MB, an idle person's container about 10 MB, and a request
+at work roughly 100 MB (Codex), 200 MB (Claude Code) or 500 MB (OpenCode) plus whatever its commands
+need. On 2 GB, `MAX_TURNS="2"` halves the wait and used 1.5 GB at its peak with 10 people asking at
+once. On 1 GB, one request nearly fills the server, so add swap, and expect a task with large files to
+be stopped at its limit:
+
+```sh
+sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
+echo "/swapfile none swap sw 0 0" | sudo tee -a /etc/fstab
+```
+
+Give it a 20 GB disk: the image takes about 4.5 GB, and older ones stay after an update.
+`docker images laddu-runtime` lists them and `docker rmi laddu-runtime:<tag>` removes one; Docker
+refuses if someone's container still uses it.
+
 ### Slack Free tools and sending as people (optional)
 
 Without this, DMs laddu sends for someone come from laddu ("<them> asked me to send you this:"). With

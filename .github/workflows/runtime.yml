@@ -15,6 +15,8 @@ on:
   pull_request:
     paths:
       - apps/api/docker/**
+      - apps/api/package.json
+      - apps/api/src/agent/runtime-image.ts
       - .github/workflows/runtime.yml
   workflow_dispatch:
 
@@ -55,9 +57,13 @@ jobs:
             "$RUNNER_TEMP/context"
       - name: Try it
         if: env.DONE != '1'
+        working-directory: apps/api
+        # As people's containers run: their user, no capabilities, and the least memory setup gives
+        # them. No network, so nothing missing can be downloaded instead.
         run: |
           docker images "$PART" --format '{{.Size}}'
-          docker run --rm "$PART" sh -c 'codex --version && claude --version && opencode --version && python3 -c "import pandas" && /opt/laddu/audio/bin/python -c "import faster_whisper"'
+          docker run --rm -i --init --network none --cap-drop ALL --security-opt no-new-privileges --memory 600m \
+            "$PART" bash -s ${{ matrix.flavor }} < docker/smoke.sh
       - name: Push
         if: github.event_name != 'pull_request' && env.DONE != '1'
         # The registry sometimes loses a layer it said it had; pushing again sends it.

@@ -202,8 +202,11 @@ labels and renamed in place when the name changes):
   keeps their own container, and `MAX_TURNS` limits how many turns run at once (`agent/slots.ts`).
   The rest wait in line and see their place in it, with people's messages ahead of scheduled tasks
   and memory reviews. `CONTAINER_MEMORY` lowers the 3 GB (2 GB without the desktop) each may use.
-- There are two images from one Dockerfile: `desktop`, and `light` without the computer (`DESKTOP="false"`),
-  which is about 1.2 GB smaller. CI publishes both for x64 and arm64
+- There are two images from one Dockerfile: `desktop`, and `light`, headless, for `DESKTOP="false"`:
+  no display server, window manager or browser, and about 0.9 GB smaller. Without the computer, agents
+  aren't told about it and the `desktop` command and its tools aren't there. The choice changes disk
+  and download, not idle memory: a desktop only starts when it's first used. `docker/smoke.sh` checks
+  an image does everything the persona promises; CI runs it on both, and publishes both for x64 and arm64
   (`.github/workflows/runtime.yml`), named by Codex's version and a hash of the Dockerfile
   (`agent/runtime-image.ts`). The bot downloads the one it needs, and builds it when that exact one
   isn't published (a changed Dockerfile, say).

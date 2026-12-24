@@ -9,7 +9,7 @@ const previousDataDir = Bun.env.DATA_DIR
 Bun.env.DATA_DIR = dataDir
 const { callerCredential, startBotApi } = await import("./bot-api")
 const { withReaction } = await import("./bot-api")
-const { sendDesktopLink } = await import("./desktop")
+const { computerInUse, sendDesktopLink } = await import("./desktop")
 const { oauthCallback } = await import("../slack/user-tokens")
 const microsoft = await import("../integrations/microsoft")
 const {
@@ -1334,6 +1334,26 @@ test("slack ask CLI reads stdin (-), styles --danger buttons, and supports --rad
 	)
 	expect(await radio.exited).toBe(0)
 	expect(JSON.stringify(posts.at(-1)?.blocks)).toContain('"radio_buttons"')
+})
+
+test("without a computer, a step that tries one sends no link to it", async () => {
+	await computerInUse(
+		client,
+		{
+			desktop: false,
+			desktopViewer: {
+				publicUrl: "https://laddu.example.com",
+				tailnetUsers: new Map<string, string>(),
+			},
+		} as unknown as BotConfig,
+		{
+			teamId: caller.teamId,
+			userId: caller.userId,
+			channel: "D00000001",
+		},
+	)
+	expect(posts).toHaveLength(0)
+	expect(ephemerals).toHaveLength(0)
 })
 
 test("desktop link sends a durable DM from channels, posts in-thread in DMs, and falls back to ephemeral", async () => {
