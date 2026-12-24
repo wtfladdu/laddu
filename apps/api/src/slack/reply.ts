@@ -122,7 +122,12 @@ export function chunkMarkdown(
 			window.lastIndexOf("\n\n"),
 			window.lastIndexOf("\n"),
 		)
-		const at = cut > max / 2 ? cut : max
+		// A Slack <url|label> must live entirely in one section.
+		const open = window.lastIndexOf("<")
+		const link =
+			open > window.lastIndexOf(">") &&
+			/^<https?:\/\//i.test(rest.slice(open, open + 9))
+		const at = cut > max / 2 ? cut : link && open > 0 ? open : max
 		chunks.push(rest.slice(0, at))
 		rest = rest.slice(at).replace(/^\n+/, "")
 	}
@@ -229,6 +234,9 @@ export async function openReply(
 	/** Every step so far, to start the steps again below a newly posted list. */
 	const steps = new Map<string, Step>()
 	let hasStreamedText = false
+	// Slack auto-links incomplete URLs even while a stream is open. Keep only
+	// the trailing URL (including a split scheme) until a delimiter or finish.
+	let pendingUrl = ""
 	let chain: Promise<void> = Promise.resolve()
 	let closed = false
 	const remember = (message: ReplyMessage) =>
@@ -312,6 +320,7 @@ export async function openReply(
 		latestTodos: () => currentTodos,
 		step(step) {
 			if (closed) return
+			pendingUrl = ""
 			steps.set(step.id, step)
 			if (!step.notice) target.onStep?.(step)
 			// The native agent status covers the time before the first real action.
@@ -328,6 +337,13 @@ export async function openReply(
 		},
 		text(delta) {
 			if (!delta || closed) return
+			const combined = pendingUrl + delta
+			pendingUrl =
+				combined.match(
+					/\b(?:https?:\/\/[^\s<>]*|https?:\/?|https?|htt?|h)$/i,
+				)?.[0] ?? ""
+			delta = combined.slice(0, combined.length - pendingUrl.length)
+			if (!delta) return
 			hasStreamedText = true
 			if (!posted) {
 				posted = show({ text: delta })
@@ -789,7 +805,9 @@ async function openStream(
 			if (!textBatch) return
 		}
 		const chunks: Chunk[] = []
-		if (hasPlan) {
+		// Slack starts a new rich_text block after every plan/task chunk. Keep all
+		// deltas in one segment adjacent, even across clock ticks and stopStream.
+		if (hasPlan && (batch.size || !streamedSegment)) {
 			chunks.push(
 				{
 					type: "plan_update",
@@ -854,7 +872,7 @@ async function openStream(
 	let clock: Timer | undefined
 	const tick = () => {
 		if (stopped) return
-		if (hasPlan && !inFlight && !timer) flush()
+		if (hasPlan && !streamedSegment && !inFlight && !timer) flush()
 		clock = setTimeout(tick, clockInterval())
 	}
 	if (hasPlan) clock = setTimeout(tick, clockInterval())
@@ -966,7 +984,7 @@ async function openStream(
 				}
 			}
 			const doneTitle = `Done · ${total()} step${total() === 1 ? "" : "s"} · ${elapsed()}`
-			const done: Chunk[] = hasPlan
+			const stopChunks: Chunk[] = hasPlan
 				? [
 						...tasks,
 						{
@@ -975,9 +993,11 @@ async function openStream(
 						},
 					]
 				: []
-			const stopChunks: Chunk[] = inline
-				? [...done, { type: "markdown_text", text: inline }]
-				: done
+			if (inline) {
+				const tail: Chunk = { type: "markdown_text", text: inline }
+				if (streamedSegment) stopChunks.unshift(tail)
+				else stopChunks.push(tail)
+			}
 			const inlineFooter =
 				footer &&
 				rest.length === 0 &&

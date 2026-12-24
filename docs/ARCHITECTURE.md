@@ -169,7 +169,10 @@ The native working indicator is the only progress UI until the agent executes it
 starts writing its answer. Actions open the streamed accordion, titled with the current action and
 containing actual tools, commands and file edits, and answer text streams incrementally as
 `markdown_text` chunks into the same Slack stream (or opens a text-only stream when there are no
-actions). There are no synthetic reading or thinking steps. Quiet or reaction-only turns never open
+actions). Slack parses consecutive text chunks together. The progress clock pauses during answer
+text, and the final text suffix precedes the completion updates so a link cannot span two blocks.
+A trailing HTTP URL waits for a delimiter or the completed answer before it becomes clickable.
+There are no synthetic reading or thinking steps. Quiet or reaction-only turns never open
 a stream, and completed action streams retain an activity record.
 The message is saved for restart recovery when it is actually posted, rather than when work starts.
 

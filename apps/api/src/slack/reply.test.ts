@@ -1353,3 +1353,51 @@ test("text-only reply falls back to placeholder editing when streaming is unavai
 		}),
 	)
 })
+
+test("a live answer stays in one Markdown block across flushes, clock ticks and the final suffix", async () => {
+	const { client, appendStream, stopStream, postMessage } = streamingClient()
+	const reply = await openReply(client, target)
+	reply.step({ id: "s1", title: "Research", status: "in_progress" })
+	const prefix = "**Result** [Profile](https://example.org/pro"
+	reply.text?.(prefix)
+	await Bun.sleep(1150)
+	expect(
+		appendStream.mock.calls.flatMap(([call]) => call.chunks),
+	).toContainEqual({ type: "markdown_text", text: "**Result** [Profile](" })
+	reply.text?.("file) and https://example.org/othe")
+	await Bun.sleep(380)
+	expect(appendStream.mock.calls.at(-1)![0].chunks).toEqual([
+		{ type: "markdown_text", text: "https://example.org/profile) and " },
+	])
+	const answer = prefix + "file) and https://example.org/other"
+	await reply.finish(answer, "Agent")
+	const chunks = [
+		...appendStream.mock.calls,
+		...stopStream.mock.calls,
+	].flatMap(([call]) => call.chunks ?? [])
+	const first = chunks.findIndex(x => x.type === "markdown_text")
+	const last = chunks.findLastIndex(x => x.type === "markdown_text")
+	expect(
+		chunks
+			.slice(first, last + 1)
+			.map(x => (x.type === "markdown_text" ? x.text : "[break]"))
+			.join(""),
+	).toBe(answer)
+	expect(chunks.at(-1)?.type).toBe("plan_update")
+	expect(postMessage).not.toHaveBeenCalled()
+})
+
+test("a URL split at any point in its scheme is never clickable until complete", async () => {
+	const url = "https://example.org/profile"
+	for (let cut = 1; cut < url.length; cut++) {
+		const { client, startStream, stopStream } = streamingClient()
+		const reply = await openReply(client, target)
+		reply.text?.(url.slice(0, cut))
+		reply.text?.(url.slice(cut) + " ")
+		await reply.finish(url + " ")
+		expect(startStream.mock.calls[0]![0].chunks).toEqual([
+			{ type: "markdown_text", text: url + " " },
+		])
+		expect(stopStream.mock.calls[0]![0].chunks).toBeUndefined()
+	}
+})
