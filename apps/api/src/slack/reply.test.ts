@@ -1401,3 +1401,205 @@ test("a URL split at any point in its scheme is never clickable until complete",
 		expect(stopStream.mock.calls[0]![0].chunks).toBeUndefined()
 	}
 })
+
+/** What a person reads in the thread, message by message, from what Slack accepted. */
+function visibleText(client: ReturnType<typeof streamingClient>) {
+	const shown: string[] = []
+	const accept = (chunks: { type: string; text?: string }[] = []) => {
+		shown[shown.length - 1] += chunks
+			.map(chunk => (chunk.type === "markdown_text" ? chunk.text : ""))
+			.join("")
+	}
+	client.startStream.mockImplementation(async args => {
+		shown.push("")
+		accept(args.chunks as never)
+		return { ok: true, ts: `2.00${shown.length}` }
+	})
+	client.appendStream.mockImplementation(async args => {
+		accept(args.chunks as never)
+		return { ok: true }
+	})
+	client.stopStream.mockImplementation(async args => {
+		accept(args.chunks as never)
+		return { ok: true }
+	})
+	client.postMessage.mockImplementation(async args => {
+		const { markdown_text, text } = args as {
+			markdown_text?: string
+			text?: string
+		}
+		shown.push(markdown_text ?? text ?? "")
+		return { ok: true, ts: `3.00${shown.length}` }
+	})
+	return shown
+}
+
+test("an answer isn't repeated when an update with part of it failed", async () => {
+	const slack = streamingClient()
+	const shown = visibleText(slack)
+	const accept = slack.appendStream.getMockImplementation()!
+	const reply = await openReply(slack.client, target)
+	reply.step({ id: "s1", title: "Research", status: "complete" })
+	await Bun.sleep(20)
+	reply.text?.("First. ")
+	await Bun.sleep(350)
+	slack.appendStream.mockImplementationOnce(async () => {
+		throw { data: { error: "msg_too_long" } }
+	})
+	reply.text?.("Second. ")
+	await Bun.sleep(350)
+	slack.appendStream.mockImplementation(accept)
+	reply.text?.("Third. ")
+	await Bun.sleep(350)
+	await reply.finish("First. Second. Third. Done.", "Agent")
+	expect(shown.join("")).toBe("First. Second. Third. Done.")
+})
+
+test("commentary still being sent when a tool starts doesn't make the answer repeat", async () => {
+	const slack = streamingClient()
+	const shown = visibleText(slack)
+	const accept = slack.appendStream.getMockImplementation()!
+	const reply = await openReply(slack.client, target)
+	reply.step({ id: "s1", title: "Reading", status: "complete" })
+	await Bun.sleep(20)
+	slack.appendStream.mockImplementationOnce(async args => {
+		await Bun.sleep(150)
+		return accept(args)
+	})
+	reply.text?.("Checking now.")
+	await Bun.sleep(350)
+	reply.step({ id: "s2", title: "Running check", status: "complete" })
+	reply.text?.("Result: ")
+	await Bun.sleep(500)
+	await reply.finish("Result: 42", "Agent")
+	expect(shown).toEqual(["Checking now.\n\nResult: 42"])
+})
+
+test("an answer too long for one message continues below without a gap or a repeat", async () => {
+	const slack = streamingClient()
+	const shown = visibleText(slack)
+	const reply = await openReply(slack.client, target)
+	const answer = Array.from(
+		{ length: 400 },
+		(_, i) => `Line ${i} ${"x".repeat(30)}`,
+	).join("\n")
+	const now = Date.now()
+	const clock = spyOn(Date, "now")
+	try {
+		reply.step({ id: "s1", title: "Research", status: "complete" })
+		await Bun.sleep(20)
+		reply.text?.(answer.slice(0, 12_000))
+		await Bun.sleep(350)
+		clock.mockImplementation(() => now + 9.5 * 60_000)
+		reply.text?.(answer.slice(12_000, 13_000))
+		await Bun.sleep(350)
+		await reply.finish(answer, "Agent")
+	} finally {
+		clock.mockRestore()
+	}
+	expect(shown.join("").replaceAll("\n", "")).toBe(
+		answer.replaceAll("\n", ""),
+	)
+})
+
+test("once Slack refuses more text, the rest of the answer goes below, once", async () => {
+	const slack = streamingClient()
+	const shown = visibleText(slack)
+	const reply = await openReply(slack.client, target)
+	reply.step({ id: "s1", title: "Research", status: "complete" })
+	await Bun.sleep(20)
+	reply.text?.("First. ")
+	await Bun.sleep(350)
+	const close = slack.stopStream.getMockImplementation()!
+	const full = async (args: { chunks?: { type: string }[] }) => {
+		if (args.chunks?.some(chunk => chunk.type === "markdown_text"))
+			throw { data: { error: "msg_too_long" } }
+		return close(args as never)
+	}
+	slack.appendStream.mockImplementation(full as never)
+	slack.stopStream.mockImplementation(full as never)
+	const attempts = slack.appendStream.mock.calls.length
+	for (const part of ["Second. ", "Third. ", "Fourth. "]) {
+		reply.text?.(part)
+		await Bun.sleep(350)
+	}
+	// It isn't asked again and again.
+	expect(
+		slack.appendStream.mock.calls
+			.slice(attempts)
+			.filter(([args]) =>
+				args.chunks?.some(chunk => chunk.type === "markdown_text"),
+			),
+	).toHaveLength(1)
+	await reply.finish("First. Second. Third. Fourth. Done.", "Agent")
+	expect(shown).toEqual(["First. ", "Second. Third. Fourth. Done."])
+})
+
+test.each([
+	["reaches", false],
+	["was ended at", true],
+])(
+	"an answer isn't repeated when its message %s Slack's time limit halfway",
+	async (_name, ended) => {
+		const slack = streamingClient()
+		const shown = visibleText(slack)
+		const reply = await openReply(slack.client, target)
+		const now = Date.now()
+		const clock = spyOn(Date, "now")
+		try {
+			reply.step({ id: "s1", title: "Research", status: "complete" })
+			await Bun.sleep(20)
+			reply.text?.("First. ")
+			await Bun.sleep(350)
+			if (ended)
+				slack.appendStream.mockImplementationOnce(async () => {
+					throw { data: { error: "message_not_in_streaming_state" } }
+				})
+			else clock.mockImplementation(() => now + 9.5 * 60_000)
+			reply.text?.("Second. ")
+			await Bun.sleep(350)
+			reply.text?.("Third. ")
+			await Bun.sleep(350)
+			await reply.finish("First. Second. Third. Done.", "Agent")
+		} finally {
+			clock.mockRestore()
+		}
+		expect(shown).toEqual(["First. ", "Second. Third. Done."])
+		expect(slack.stopStream.mock.calls.at(-1)![0].blocks).toHaveLength(1)
+	},
+)
+
+test("a finished answer isn't posted again when it closes near Slack's time limit", async () => {
+	const slack = streamingClient()
+	const shown = visibleText(slack)
+	const reply = await openReply(slack.client, target)
+	const now = Date.now()
+	const clock = spyOn(Date, "now")
+	try {
+		reply.step({ id: "s1", title: "Research", status: "complete" })
+		await Bun.sleep(20)
+		reply.text?.("All of it.")
+		await Bun.sleep(350)
+		clock.mockImplementation(() => now + 9.5 * 60_000)
+		await reply.finish("All of it.", "Agent")
+	} finally {
+		clock.mockRestore()
+	}
+	expect(shown).toEqual(["All of it."])
+})
+
+test.each([
+	["\n\nAll of it.\n", "All of it."],
+	["All of it.", "\nAll of it.\n"],
+])(
+	"blank lines around the answer don't make it repeat (%j, %j)",
+	async (streamed, final) => {
+		const slack = streamingClient()
+		const shown = visibleText(slack)
+		const reply = await openReply(slack.client, target)
+		reply.text?.(streamed)
+		await Bun.sleep(20)
+		await reply.finish(final, "Agent")
+		expect(shown.join("").trim()).toBe("All of it.")
+	},
+)
