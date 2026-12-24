@@ -624,3 +624,156 @@ else:
 		Bun.fileURLToPath(new URL("../../", import.meta.url)),
 	)
 })
+
+/** The real wrappers, with a `docker` that runs their setup here: /opt/laddu and HOME are in a
+ * temporary folder, and the agent only reports which of its skills it can't read. */
+async function wrapperSandbox() {
+	const root = (await Bun.$`mktemp -d`.text()).trim()
+	const write = (path: string, text: string) =>
+		Bun.write(`${root}/${path}`, text, { createPath: true })
+	const names = Array.from({ length: 12 }, (_, index) => `skill-${index}`)
+	for (const name of names) {
+		await write(`opt/shared/skills/x/shared-${name}/SKILL.md`, "shared")
+		await write(`home/.codex/skills/${name}/SKILL.md`, "personal")
+	}
+	await write(
+		"opt/shared/index.json",
+		JSON.stringify({
+			items: names.map(name => ({
+				kind: "skill",
+				name: `shared-${name}`,
+				path: `${root}/opt/shared/skills/x/shared-${name}`,
+			})),
+		}),
+	)
+	await write("opt/persona/skills/built-in/SKILL.md", "built-in")
+	await write("opt/runtime/persona.md", "persona")
+	await write("opt/runtime/config.toml", "")
+	await write("home/.laddu/claude-mcp.json", "{}")
+	await Bun.$`mkdir -p ${root}/home/workspace`
+	const share = await Bun.file(
+		new URL("../../runtime/share", import.meta.url),
+	).text()
+	await write(
+		"opt/runtime/bin/share",
+		share.replaceAll("/opt/laddu", `${root}/opt`),
+	)
+	await write(
+		"bin/docker",
+		`#!/bin/bash
+while [ "$1" != test-container ]; do shift; done
+script="\${4//\\/opt\\/laddu/$ROOT/opt}"
+exec bash -c "$script" "\${@:5}"
+`,
+	)
+	for (const agent of ["codex", "claude", "agy", "opencode"])
+		await write(
+			`bin/${agent}`,
+			`#!/bin/bash
+for round in 1 2 3 4 5; do
+  for skill in $EXPECTED; do [ -f "$HOME/$SKILLS/$skill/SKILL.md" ] || echo "missing $skill"; done
+  sleep 0.02
+done
+echo started
+`,
+		)
+	await Bun.$`chmod -R +x ${root}/bin ${root}/opt/runtime/bin`
+	const start = async (agent: string, skills: string, expected: string[]) => {
+		const child = Bun.spawn(
+			[
+				Bun.fileURLToPath(
+					new URL(
+						`../../scripts/${agent}-docker.sh`,
+						import.meta.url,
+					),
+				),
+			],
+			{
+				env: {
+					PATH: `${root}/bin:${Bun.env.PATH}`,
+					ROOT: root,
+					HOME: `${root}/home`,
+					CODEX_HOME: `${root}/home/.codex`,
+					LADDU_CONTAINER: "test-container",
+					SKILLS: skills,
+					EXPECTED: expected.join(" "),
+				},
+				stdin: "ignore",
+				stdout: "pipe",
+				stderr: "pipe",
+			},
+		)
+		const [code, stdout, stderr] = await Promise.all([
+			child.exited,
+			new Response(child.stdout).text(),
+			new Response(child.stderr).text(),
+		])
+		return { code, stdout, stderr }
+	}
+	return { root, names, start }
+}
+
+const SKILL_FOLDERS = [
+	["codex", ".agents/skills/shared"],
+	["claude", ".claude/skills"],
+	["agy", ".gemini/config/skills"],
+	["opencode", ".config/opencode/skills"],
+] as const
+
+test.each(SKILL_FOLDERS)(
+	"%s turns that start together all start, with every skill",
+	async (agent, skills) => {
+		const { root, names, start } = await wrapperSandbox()
+		try {
+			const expected = [
+				...names.map(name => `shared-${name}`),
+				...(agent === "codex" ? [] : names),
+				...(agent === "claude" || agent === "agy" ? ["built-in"] : []),
+			]
+			// A skill that is gone since the last turn, and a folder of their own.
+			await Bun.$`mkdir -p ${root}/home/${skills}/own-folder && ln -s ${root}/gone ${root}/home/${skills}/removed`
+			for (let round = 0; round < 3; round++) {
+				const starts = await Promise.all(
+					Array.from({ length: 8 }, () =>
+						start(agent, skills, expected),
+					),
+				)
+				for (const result of starts)
+					expect(result).toEqual({
+						code: 0,
+						stdout: "started\n",
+						stderr: "",
+					})
+			}
+			expect(
+				(await Bun.$`ls -A ${root}/home/${skills}`.text())
+					.trim()
+					.split("\n")
+					.sort(),
+			).toEqual([...expected, "own-folder"].sort())
+		} finally {
+			await Bun.$`rm -rf ${root}`.quiet()
+		}
+	},
+	30_000,
+)
+
+test.each(SKILL_FOLDERS.slice(1))(
+	"%s doesn't start, and says why, when its skills can't be set up",
+	async (agent, skills) => {
+		const { root, start } = await wrapperSandbox()
+		const folder = `${root}/home/${skills}`
+		try {
+			await Bun.$`mkdir -p ${folder} && ln -s ${root}/gone ${folder}/removed && chmod 555 ${folder}`
+			const result = await start(agent, skills, [])
+			expect(result.code).not.toBe(0)
+			expect(result.stdout).toBe("")
+			// The bot shows the last line.
+			expect(result.stderr.trim().split("\n").at(-1)).toMatch(
+				/couldn't set up skills: .*Permission denied/,
+			)
+		} finally {
+			await Bun.$`chmod 755 ${folder} && rm -rf ${root}`.quiet()
+		}
+	},
+)

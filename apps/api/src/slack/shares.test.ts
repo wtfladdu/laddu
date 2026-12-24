@@ -633,8 +633,8 @@ test("the container links shared skills under names still free; theirs always wi
 			],
 		}),
 	)
-	const run = (dest: string, channel: string, flat = false) =>
-		Bun.$`python3 ${import.meta.dir}/../../runtime/share link-skills ${dest} ${flat ? ["--flat"] : []}`
+	const run = (dest: string, channel: string, own = false) =>
+		Bun.$`python3 ${import.meta.dir}/../../runtime/share link-skills ${dest} ${own ? ["--own", "all"] : []}`
 			.env({
 				...Bun.env,
 				LADDU_SHARED_DIR: shared,
@@ -659,7 +659,8 @@ test("the container links shared skills under names still free; theirs always wi
 	await run(`${root}/flat`, "COPS", true)
 	expect(
 		(await Bun.$`ls ${root}/flat`.text()).split("\n").filter(Boolean),
-	).toEqual(["lead-research"])
+	).toEqual(["lead-research", "notes"])
+	expect(await Bun.file(`${root}/flat/notes/SKILL.md`).text()).toBe("mine")
 	expect(await Bun.file(`${root}/flat/lead-research/SKILL.md`).text()).toBe(
 		"ops",
 	)

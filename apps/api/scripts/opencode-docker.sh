@@ -17,21 +17,13 @@ exec docker exec -i -e LADDU_CALLER -e LADDU_KEY_CHOICE -e LADDU_API -e LADDU_TI
     notes=/opt/laddu/persona-local; [ -d "$notes" ] || notes=/opt/laddu/persona
     if [ -f "$notes/AGENTS.local.md" ]; then printf "\n\n"; cat "$notes/AGENTS.local.md"; fi
   } > "$config/AGENTS.md" &&
-  # Older installs linked the entire personal folder. Project links separately so
-  # an explicit preference never changes anything in the personal folder.
-  if [ -L "$config/skills" ]; then rm "$config/skills"; fi &&
-  mkdir -p "$config/skills" &&
-  find "$config/skills" -mindepth 1 -maxdepth 1 -type l -delete &&
-  for skill in "$CODEX_HOME"/skills/*/; do
-    if [ -f "$skill/SKILL.md" ]; then ln -sfn "${skill%/}" "$config/skills/$(basename "$skill")"; fi
-  done &&
   mkdir -p "$HOME/.local/bin" && ln -sfn /opt/laddu/runtime/bin/* "$HOME/.local/bin/" &&
   mkdir -p "$HOME/.agents/skills" &&
   for pair in laddu:/opt/laddu/persona/skills team:$notes/skills.local; do
     link="$HOME/.agents/skills/${pair%%:*}" source="${pair#*:}"
     if [ -d "$source" ]; then ln -sfn "$source" "$link"; else rm -f "$link"; fi
   done &&
-  { /opt/laddu/runtime/bin/share link-skills "$config/skills" --flat || true; } &&
+  /opt/laddu/runtime/bin/share link-skills "$config/skills" --own personal &&
   for key in "$HOME"/.laddu/keys/*; do
     case "${key##*/}" in [A-Z]*) case "${key##*/}" in *[!A-Z0-9_]*) ;; *) export "${key##*/}=$(cat "$key")" 2>/dev/null || true ;; esac ;; esac
   done &&

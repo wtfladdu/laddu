@@ -148,6 +148,24 @@ try {
 			).trim() === source,
 			engine + " wrapper loads the selected share",
 		)
+		const starts = await Promise.all(
+			Array.from({ length: 8 }, () =>
+				Bun.$`timeout 60 ${wrapper(engine)} ${args} < /dev/null`
+					.env(env)
+					.nothrow()
+					.quiet(),
+			),
+		)
+		check(
+			starts.every(
+				start =>
+					start.exitCode === 0 &&
+					!/cannot delete|set up skills/.test(
+						start.stderr.toString(),
+					),
+			),
+			engine + " starts eight turns at once",
+		)
 	}
 	const listed =
 		await Bun.$`docker exec -e OPENCODE_DISABLE_AUTOUPDATE=1 ${container} opencode debug skill`

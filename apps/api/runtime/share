@@ -29,9 +29,11 @@ Keys shared with them: /opt/laddu/shared/keys/<share>/<version>/NAME (one folder
 where each is from by `connections key list`. Reserved names (PATH, HOME, LD_*, LADDU_*, …) can't
 be shared as keys.
 
-For the wrappers (not for you to use): share link-skills DEST [--flat], share key-env
+For the wrappers (not for you to use): share link-skills DEST [--own all|personal],
+share key-env
 """
 import argparse
+import fcntl
 import json
 import os
 import re
@@ -109,38 +111,76 @@ def ranked(items, kind):
     return sorted((item for item in items if item.get("kind") == kind), key=rank)
 
 
-def link_skills(dest, flat, codex=False):
-    """Only replace a personal skill link when the user chose this share. Never change its source."""
+def link_skills(dest, own=None, codex=False):
+    """
+    Make DEST hold one link per skill for this turn: the shared ones, plus (own) "personal" skills
+    or "all" of theirs, built-in and team included. Theirs win unless they chose the shared one.
+    Never changes what a link points to, or anything in DEST that isn't a link.
+
+    One person's turns share DEST and can start together, while another agent is reading it. So
+    setups take turns, and only links that differ are touched: clearing DEST first would make one
+    start fail on, or run without, links another had just removed.
+    """
     dest = Path(dest)
-    if not flat:
-        # Only ever links this command made.
-        if dest.is_dir() and not dest.is_symlink():
-            for entry in dest.iterdir():
-                if entry.is_symlink():
-                    entry.unlink()
-        dest.mkdir(parents=True, exist_ok=True)
-    taken = own_skill_names() | ({entry.name for entry in dest.iterdir()} if flat and dest.is_dir() else set())
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    # Released when this process exits, however it ends. The folder itself is the lock, so no lock
+    # file is left in the agent's settings.
+    lock = os.open(dest.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        disabled = sync_links(dest, own, codex)
+    finally:
+        os.close(lock)
+    # Codex appends this to its config. Disable only the originals in this run, once their
+    # replacement is in place; the shared SKILL.md stays enabled.
+    for path in disabled:
+        print("\n[[skills.config]]\npath = " + json.dumps(path) + "\nenabled = false")
+
+
+def sync_links(dest, own, codex):
+    if own == "personal" and dest.is_symlink():
+        # Older installs linked OpenCode's whole folder to the personal one.
+        dest.unlink()
+    dest.mkdir(exist_ok=True)
+    kept = {entry.name for entry in dest.iterdir() if not entry.is_symlink()}
+    roots = own_skill_roots()
+    links = {}
+    for folder in {"all": roots, "personal": roots[-1:]}.get(own, ()):
+        if folder.is_dir():
+            links |= {entry.name: entry for entry in folder.iterdir()
+                      if not entry.name.startswith(".") and (entry / "SKILL.md").is_file()}
+    taken = own_skill_names() | kept
+    disabled, chosen = [], set()
     for item in ranked(index(), "skill"):
         source = Path(item.get("path", ""))
         name = item.get("name", "")
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", name) or not (source / "SKILL.md").is_file():
             continue
-        if item.get("preferred"):
-            link = dest / name
-            if flat and link.is_symlink():
-                link.unlink()
-            if link.exists() or link.is_symlink():
-                continue
-            if codex:
-                # Disable only the originals in this run. The shared SKILL.md stays enabled.
-                for folder in own_skill_roots():
-                    original = folder / name / "SKILL.md"
-                    if original.is_file() and original.resolve() != (source / "SKILL.md").resolve():
-                        print("\n[[skills.config]]\npath = " + json.dumps(str(original.resolve())) + "\nenabled = false")
-        elif name in taken:
+        if name in chosen | kept or (name in taken and not item.get("preferred")):
             continue
-        taken.add(name)
-        (dest / name).symlink_to(source)
+        if codex and item.get("preferred"):
+            for folder in roots:
+                original = folder / name / "SKILL.md"
+                if original.is_file() and original.resolve() != (source / "SKILL.md").resolve():
+                    disabled.append(str(original.resolve()))
+        chosen.add(name)
+        links[name] = source
+
+    # If they made DEST itself a link to a folder of their own, the other links there are theirs.
+    if not dest.is_symlink():
+        for entry in dest.iterdir():
+            if entry.is_symlink() and entry.name not in links:
+                entry.unlink(missing_ok=True)
+    # Made outside DEST, so an agent reading it never sees a half-made skill.
+    fresh = dest.resolve().parent / ".laddu-skill-link"
+    for name, source in links.items():
+        link = dest / name
+        if name in kept or (link.is_symlink() and os.readlink(link) == str(source)):
+            continue
+        fresh.unlink(missing_ok=True)
+        fresh.symlink_to(source)
+        fresh.replace(link)
+    return disabled
 
 
 # Names a shared key can't have (src/agent/shared.ts keeps the same list): they'd change how the
@@ -260,7 +300,7 @@ def main():
     revoke.add_argument("--recall", action="store_true")
     link = commands.add_parser("link-skills")
     link.add_argument("dest")
-    link.add_argument("--flat", action="store_true")
+    link.add_argument("--own", choices=["all", "personal"])
     link.add_argument("--codex", action="store_true")
     commands.add_parser("key-env")
     args = parser.parse_args()
@@ -278,7 +318,10 @@ def main():
     elif args.command == "revoke":
         bot("POST", "/share/revoke", {"kind": args.kind, "name": args.name, "to": args.to, "except": args.without, "recall": args.recall})
     elif args.command == "link-skills":
-        link_skills(args.dest, args.flat, args.codex)
+        try:
+            link_skills(args.dest, args.own, args.codex)
+        except OSError as error:
+            sys.exit(f"error: couldn't set up skills: {error}")
 
 
 if __name__ == "__main__":
