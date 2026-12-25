@@ -43,8 +43,10 @@ test("a pasted log is shortened before any message is left out", () => {
 
 // ---- in a real turn's input --------------------------------------------------------------------
 
-const ALICE = "U0ALICE01"
-const BOB = "U0BOB0002"
+// Nobody else's IDs: names are remembered for the whole process, so sharing one with another test
+// file gives that file these names when it runs later.
+const ALICE = "U0CMPALICE"
+const BOB = "U0CMPBOB01"
 const BOT = "U0BOT0003"
 const channel = "C0PROJ001"
 const parent = "1796738000.000100"
