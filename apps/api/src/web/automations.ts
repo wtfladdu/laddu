@@ -10,20 +10,34 @@ import {
 	type SlackAutomations,
 } from "../slack/automations"
 import { SlackToolError } from "../slack/api"
+import {
+	DAYS as JOB_DAYS,
+	existingReady,
+	readyMade,
+	setUpReady,
+} from "../slack/ready-made"
 import { canMaintain, runnerOf } from "../slack/channel-sharing"
 import { ShareChanged } from "../slack/channel-share-card"
-import { describeRule } from "../slack/home"
+import { describeRule, onlyIf } from "../slack/home"
 import {
 	decideJobRevision,
 	jobRevision,
 	manageJob,
+	mayRun,
 	shareJob,
 	visibleSharedJobs,
 } from "../slack/shared-schedules"
-import { type Job, listJobs, nextRun } from "../scheduler"
-import { controls, quietOf, runsToday, setQuiet } from "../proactive"
+import {
+	type Job,
+	listJobs,
+	nextRun,
+	snoozed,
+	SNOOZE_HELP,
+	snoozeEnd,
+} from "../scheduler"
+import { controls, offNow, quietOf, runsToday, setQuiet } from "../proactive"
 import { userTimezone } from "../slack/context"
-import { describeProactive, pauseProactive } from "../slack/proactive"
+import { describeProactive, switchBackground } from "../slack/proactive"
 import { logoFinder, setLogo } from "../logos"
 import { channelMembers } from "../slack/shares"
 import { answering, type Deps, namesOf, Problem, strings } from "./api"
@@ -206,7 +220,16 @@ async function overview(deps: Deps, person: Person) {
 								)
 						: item.proactive
 							? await plain(deps, describeProactive(item), nameOf)
-							: `${inWords(item)}, in ${channel}`,
+							: await plain(
+									deps,
+									[
+										`${inWords(item)}, in ${item.post === "dm" ? "your DMs" : channel}`,
+										onlyIf(item),
+									]
+										.filter(Boolean)
+										.join(", "),
+									nameOf,
+								),
 				proactive: (kind === "job" && item.proactive?.kind) || null,
 				next: next?.toISOString() ?? null,
 				text:
@@ -216,6 +239,8 @@ async function overview(deps: Deps, person: Person) {
 							? null
 							: item.text) ?? null,
 				on: kind === "rule" ? item.enabled : !item.paused,
+				snoozed: snoozed(item)?.toISOString() ?? null,
+				canRun: kind === "job" && mayRun(item, person.userId),
 				channel,
 				// Only something in a channel can be shared, with people who are in it.
 				shareable:
@@ -351,14 +376,29 @@ const simple = (operation: string) =>
 export const automationsApi = answering("automations", {
 	get: {
 		"": overview,
-		/** Their one switch for watches and inbox checks, quiet hours, and what laddu did lately. */
-		async proactive({ config, client }, person) {
+		/** Their one switch for all background work, quiet hours, what laddu did, and ready-made jobs. */
+		async background({ config, client }, person) {
 			const limit = config.proactiveDailyRuns
 			const mine = await controls(person)
 			const timezone = await userTimezone(client, person.userId)
+			const off = offNow(mine)
 			return {
-				available: limit > 0,
-				on: !mine.paused,
+				on: !off,
+				until: off && off !== "paused" ? off.toISOString() : null,
+				days: JOB_DAYS,
+				ready: await Promise.all(
+					readyMade(config).map(async ([kind, item]) => ({
+						kind,
+						title: item.title,
+						what: item.what,
+						time: item.time,
+						days: item.days,
+						task: item.task,
+						project: !!item.project,
+						/** The one they have, where there can be only one. */
+						id: (await existingReady(person, kind))?.id ?? null,
+					})),
+				),
 				quiet: mine.quiet
 					? `${mine.quiet.from}-${mine.quiet.to}`
 					: "off",
@@ -383,15 +423,68 @@ export const automationsApi = answering("automations", {
 		},
 	},
 	post: {
-		proactive: action(async (_deps, person, input) => {
+		background: action(async ({ client }, person, input) => {
 			if (typeof input.on === "boolean")
-				await pauseProactive(person, !input.on)
+				await switchBackground(person, input.on ? null : "paused")
+			if (typeof input.snooze === "string") {
+				const until = snoozeEnd(
+					input.snooze,
+					await userTimezone(client, person.userId),
+				)
+				if (!until) throw new Problem(SNOOZE_HELP)
+				await switchBackground(person, until)
+			}
 			if (typeof input.quiet === "string") {
 				const quiet = quietOf(input.quiet)
 				if (!quiet && input.quiet !== "off")
 					throw new Problem("Those hours don’t work.")
 				await setQuiet(person, quiet)
 			}
+		}),
+		/** Sets up a ready-made job from the same form as on the Home tab; what to tell them. */
+		ready: (deps, person, input) =>
+			run(deps, person, async () => {
+				const kind = String(input.kind ?? "")
+				const { text } = await setUpReady(
+					deps.client,
+					deps.config,
+					person,
+					kind,
+					{
+						time: input.time,
+						days: input.days,
+						task: input.task,
+						project: input.project,
+						runNow: input.runNow === true,
+					},
+				)
+				return { text }
+			}),
+		run: (deps, person, input) =>
+			run(deps, person, async () => {
+				const { kind, id } = target(input)
+				if (kind !== "job")
+					throw new Problem(
+						"It runs when something happens in Slack.",
+					)
+				const text = await manage(deps, person, kind, id, {
+					operation: "run",
+				})
+				return {
+					text: await plain(
+						deps,
+						String(text),
+						await namesOf(deps, person),
+					),
+				}
+			}),
+		snooze: action(async (deps, person, input) => {
+			const { kind, id } = target(input)
+			await manage(deps, person, kind, id, {
+				operation: "snooze",
+				for: input.for,
+				timezone: await userTimezone(deps.client, person.userId),
+			})
 		}),
 		toggle: action((deps, person, input) => {
 			const { kind, id } = target(input)

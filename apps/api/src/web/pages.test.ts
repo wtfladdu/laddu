@@ -355,11 +355,10 @@ test("watches and the inbox check are listed, paused, edited and stopped like ot
 	expect(await inboxJob(sam)).toBeUndefined()
 })
 
-test("the proactive switch and quiet hours are each person's own", async () => {
-	const path = "/api/automations/proactive"
+test("the background switch and quiet hours are each person's own", async () => {
+	const path = "/api/automations/background"
 	const get = async (person: typeof sam) => (await call(person, path)).body
 	expect(await get(sam)).toMatchObject({
-		available: true,
 		on: true,
 		quiet: "off",
 		used: 0,

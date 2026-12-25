@@ -6,15 +6,18 @@ the task to stand on its own: what to do, for whom, and what the answer should l
 
   schedule add --at "YYYY-MM-DD HH:MM" --task "<what to do>" [--name "<label>"] [--post thread|channel|dm]
   schedule add --cron "<min> <hour> <day> <month> <weekday>" --task "<what to do>" [--name ...] [--post ...]
+      add --if-no-reply ["<message link>"] [--from U123]   only if nobody has replied by then
   schedule list                                   yours, and those shared in channels you're in
   schedule remove <id>
   schedule update <id> [--task "<new task>"] [--name "<label>"] [--at "YYYY-MM-DD HH:MM" | --cron "<cron>"]
-  schedule pause|resume|history|share|unshare|takeover <id>
+  schedule run|pause|resume|history|share|unshare|takeover <id>
+  schedule snooze <id> 1h|3d|tomorrow
   schedule backup <id> on|off
   schedule watch --task "<what to look at, and when it's over>" [--every 15m] [--for 24h] [--checks N] [--name ...] [--post thread|dm]
   schedule inbox on [--every 30m | --digest HH:MM] [--checklist "<what matters>"] [--channel C123]...
   schedule inbox off|status
   schedule background status|pause|resume
+  schedule background snooze 1h|3d|tomorrow
   schedule background quiet 22:00-08:00|off
   schedule maintainers <id> [--add U123]... [--remove U123]...
 
@@ -32,7 +35,14 @@ minute: use "* * * * *" for every minute or "*/5 * * * *" for every five minutes
 watch looks again and again until something happens, it runs out of time (at most 14 days) or of
 checks, then tells them and stops. inbox collects messages that mention them (and everything in the
 channels given), looks at them together, and DMs only what matches the checklist; --channel replaces
-the channels followed. background is all their watches and inbox checks together.
+the channels followed. background is everything that runs without them asking each time: scheduled
+tasks, watches, the inbox check and automations. Quiet hours hold watches and the inbox check; a task
+runs at the time it was given.
+
+--if-no-reply is checked in Slack when the task is due, before anything runs: if someone replied (to
+the message with that link, or in this thread from now on), it's dropped without a run. --from
+counts only that person's reply. run does a task once, now, and keeps its times; for a one-off that's
+it done.
 
 A run that finds nothing worth saying replies exactly [SILENT] and nothing is posted.
 """
@@ -80,6 +90,8 @@ def main():
     add.add_argument("--name")
     add.add_argument("--post", choices=["thread", "channel", "dm"], default="thread")
     add.add_argument("--allow-duplicate", action="store_true")
+    add.add_argument("--if-no-reply", nargs="?", const="", metavar="LINK")
+    add.add_argument("--from", dest="only_from")
     commands.add_parser("list")
     remove = commands.add_parser("remove")
     remove.add_argument("id")
@@ -90,8 +102,11 @@ def main():
     update_when = update.add_mutually_exclusive_group()
     update_when.add_argument("--at")
     update_when.add_argument("--cron")
-    for name in ("pause", "resume", "history", "share", "unshare", "takeover"):
+    for name in ("run", "pause", "resume", "history", "share", "unshare", "takeover"):
         commands.add_parser(name).add_argument("id")
+    snooze = commands.add_parser("snooze")
+    snooze.add_argument("id")
+    snooze.add_argument("lasts")
     backup = commands.add_parser("backup")
     backup.add_argument("id")
     backup.add_argument("state", choices=["on", "off"])
@@ -110,7 +125,7 @@ def main():
     inbox.add_argument("--checklist")
     inbox.add_argument("--channel", action="append")
     background = commands.add_parser("background")
-    background.add_argument("operation", choices=["status", "pause", "resume", "quiet"])
+    background.add_argument("operation", choices=["status", "pause", "resume", "snooze", "quiet"])
     background.add_argument("hours", nargs="?")
     maintainers = commands.add_parser("maintainers")
     maintainers.add_argument("id")
@@ -155,7 +170,13 @@ def main():
             if not args.hours:
                 parser.error("quiet needs hours like 22:00-08:00, or off")
             body["quiet"] = args.hours
+        if args.operation == "snooze":
+            if not args.hours:
+                parser.error("snooze needs how long, like 1h, 3d or tomorrow")
+            body["for"] = args.hours
         call("POST", "/schedule/background", body)
+    elif args.command == "snooze":
+        call("POST", f"/schedule/{args.id}", {"operation": "snooze", "for": args.lasts, "timezone": os.environ.get("LADDU_TIMEZONE", "UTC")})
     elif args.command == "backup":
         call("POST", f"/schedule/{args.id}", {"operation": "backup", "on": args.state == "on"})
     elif args.command == "maintainers":
@@ -165,6 +186,11 @@ def main():
     else:
         body = {"task": args.task, "name": args.name, "post": args.post, "timezone": os.environ.get("LADDU_TIMEZONE", "UTC"), "allowDuplicate": args.allow_duplicate}
         body["at" if args.at else "cron"] = args.at or args.cron
+        if args.only_from and args.if_no_reply is None:
+            parser.error("--from goes with --if-no-reply")
+        if args.if_no_reply is not None:
+            body["ifNoReply"] = args.if_no_reply
+            body["from"] = args.only_from
         call("POST", "/schedule", body)
 
 

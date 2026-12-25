@@ -7,8 +7,22 @@
 import { paths } from "./config"
 import { readJson, writeJsonPrivate } from "./files"
 import { emptyInbox } from "./inbox"
-import { MAX_WATCHES, type Proactive } from "./proactive"
+import { localTime, MAX_WATCHES, minutesOf, type Proactive } from "./proactive"
 import { runnerOf, sameSchedule, type Sharing } from "./slack/channel-sharing"
+
+/**
+ * A follow-up's condition: it only goes ahead if nobody answered a message. Read from Slack when the
+ * job is due, before any agent starts (slack/no-reply.ts).
+ */
+export type NoReply = {
+	channel: string
+	/** Replies after this message count. */
+	since: string
+	/** The thread it's in, when it isn't the first message of one. */
+	threadTs?: string
+	/** Only an answer from this person counts; missing: anyone's but theirs. */
+	from?: string
+}
 
 export type Job = {
 	id: string
@@ -32,9 +46,18 @@ export type Job = {
 	failures?: number
 	/** Paused from the Home tab or `schedule pause`; missing means it runs. */
 	paused?: boolean
+	/** Off until then; a one-off that comes due meanwhile runs when it's over. */
+	snoozedUntil?: string
+	/** They pressed Run now: the next check runs it once, whatever its time. Cleared as it starts. */
+	runAsked?: boolean
+	/** It goes ahead only if nobody answered; once someone has, it's done with. */
+	unless?: NoReply
+	/** The ready-made job it was set up as (slack/ready-made.ts). */
+	ready?: string
 	/**
-	 * A one-off shared task on hold because nobody eligible could run it (#106): tried again at this
-	 * time, or as soon as someone opts in or takes over. Holding doesn't use its retries.
+	 * A one-off on hold: a shared one nobody eligible could run (#106), or one that came due while
+	 * its owner had paused all background work. Tried again from this time on, or as soon as someone
+	 * opts in or takes over, and never reported as missed. Holding doesn't use its retries.
 	 */
 	waitUntil?: string
 	/** A bounded watch, or the check of their event inbox (proactive.ts); missing: an ordinary task. */
@@ -80,11 +103,13 @@ export const stopRun = (id: string) => live.get(id)?.abort()
 function change<T>(apply: (all: Job[]) => T): Promise<T> {
 	const next = chain.then(async () => {
 		const all = await load()
+		// Only pausing stops a run: Run now can start one that's already paused.
+		const paused = new Set(all.filter(job => job.paused).map(job => job.id))
 		const result = apply(all)
 		await writeJsonPrivate(file, all)
 		for (const [id, run] of live) {
 			const job = all.find(job => job.id === id)
-			if (!job || job.paused) run.abort()
+			if (!job || (job.paused && !paused.has(id))) run.abort()
 		}
 		return result
 	})
@@ -268,13 +293,50 @@ function cronMatches(cron: string, date: Date, timezone: string): boolean {
 	)
 }
 
+const MAX_SNOOZE_MIN = 14 * 24 * 60
+export const SNOOZE_HELP =
+	'Give how long to snooze, like "1h" or "3d" (14 days at most), or "tomorrow".'
+/**
+ * When a snooze ends: "1h", "3d" (14 days at most), or "tomorrow", which is 6:00 so that tomorrow's
+ * morning jobs still run. Before 4:00 it's still tonight, so "tomorrow" is that same morning.
+ */
+export function snoozeEnd(
+	text: string,
+	timezone: string,
+	now = new Date(),
+): Date | null {
+	if (text.trim().toLowerCase() === "tomorrow") {
+		const { day, time } = localTime(now, timezone)
+		const next = new Date(`${day}T00:00:00Z`)
+		if (time >= "04:00") next.setUTCDate(next.getUTCDate() + 1)
+		return zonedToUtc(`${next.toISOString().slice(0, 10)} 06:00`, timezone)
+	}
+	const minutes = minutesOf(text)
+	return minutes && minutes <= MAX_SNOOZE_MIN
+		? new Date(now.getTime() + minutes * 60_000)
+		: null
+}
+
+/** When this one's own snooze ends, or null when it isn't snoozed. */
+export function snoozed(
+	{ snoozedUntil }: { snoozedUntil?: string },
+	now = new Date(),
+): Date | null {
+	const end = snoozedUntil ? new Date(snoozedUntil) : null
+	return end && end > now ? end : null
+}
+
 /** The next time a job runs, scanning up to ~5 weeks ahead (enough for anything but yearly jobs). */
 export function nextRun(
-	job: Pick<Job, "cron" | "at" | "timezone" | "lastRun">,
+	job: Pick<Job, "cron" | "at" | "timezone" | "lastRun" | "snoozedUntil">,
 	from = new Date(),
 ): Date | null {
-	if (job.at) return job.lastRun ? null : new Date(job.at)
-	const start = Math.ceil(from.getTime() / 60_000) * 60_000
+	const awake = snoozed(job, from)?.getTime() ?? 0
+	if (job.at)
+		return job.lastRun
+			? null
+			: new Date(Math.max(new Date(job.at).getTime(), awake))
+	const start = Math.ceil(Math.max(from.getTime(), awake) / 60_000) * 60_000
 	for (
 		let t = start, end = start + 35 * 24 * 60 * 60_000;
 		t < end;
@@ -343,7 +405,19 @@ export function addJob(
 			).length >= MAX_JOBS_PER_USER
 		)
 			return `You already have ${MAX_JOBS_PER_USER} scheduled tasks; remove one first.`
-		const { proactive } = job
+		const { proactive, ready } = job
+		// Pressing Save twice, or in Slack and the web app, sets it up once. Projects can each have one.
+		if (
+			ready &&
+			all.some(
+				other =>
+					other.teamId === job.teamId &&
+					other.userId === job.userId &&
+					other.ready === ready &&
+					(ready !== "update" || other.name === job.name),
+			)
+		)
+			return `“${job.name}” is already set up.`
 		if (proactive) {
 			const same = all.filter(
 				other =>
@@ -411,16 +485,20 @@ export const willRetry = (job: Job) =>
 
 /** Whether a job is due now, or a one-off is too late to run ("missed"). */
 export function dueNow(job: Job, now: Date): boolean | "missed" {
-	if (job.paused) return false
+	if (job.paused || snoozed(job, now)) return false
 	if (job.cron)
 		return (
 			job.lastRun !== now.toISOString().slice(0, 16) &&
 			cronMatches(job.cron, now, job.timezone)
 		)
 	if (!job.at || job.lastRun) return false
-	// Held for a runner: it waits as long as it takes, so it's never "missed".
+	// On hold: it waits as long as it takes, so it's never "missed".
 	if (job.waitUntil) return now.getTime() >= new Date(job.waitUntil).getTime()
-	const at = new Date(job.at).getTime()
+	// Snoozed past its time: it's due when the snooze ends.
+	const at = Math.max(
+		new Date(job.at).getTime(),
+		new Date(job.snoozedUntil ?? 0).getTime(),
+	)
 	if (now.getTime() - at > LATE_LIMIT_MS) return "missed"
 	return now.getTime() >= at
 }
@@ -433,12 +511,14 @@ export const timingOf = (job: Pick<Job, "cron" | "at" | "timezone">) =>
  * Records how a run went: history, retries, and whether a one-off is done with. `timing` is the
  * job's timing when the run started (timingOf); if it was moved during the run, the run belongs to
  * the old time, so it's only recorded: the job is neither removed nor marked run at its new time.
+ * `asked` is a Run now: a one-off it got done is over, and one it didn't keeps its own time.
  */
 export function settleRun(
 	id: string,
 	outcome: RunOutcome,
 	runner?: string,
 	timing?: string,
+	asked = false,
 ) {
 	return change(all => {
 		const index = all.findIndex(job => job.id === id)
@@ -456,6 +536,8 @@ export function settleRun(
 			].slice(-10)
 		if (timing !== undefined && timing !== timingOf(current)) return
 		if (outcome === "finished") return void remove()
+		if (asked && current.at && outcome !== "done" && outcome !== "partial")
+			return void delete current.lastRun
 		if (outcome === "done") {
 			current.failures = 0
 			delete current.waitUntil
@@ -488,12 +570,30 @@ export function settleRun(
 	})
 }
 
+/** The scheduler running in this process, so Run now doesn't wait for the next check. */
+let active: { running: Set<string>; wake: () => void } | undefined
+
+/** Runs a job once, now; its own times stay as they are. "running": it's at it already. */
+export async function askRun(
+	id: string,
+): Promise<"asked" | "running" | "gone"> {
+	if (active?.running.has(id)) return "running"
+	const found = await editJob(id, job => {
+		if (job) job.runAsked = true
+		return !!job
+	})
+	if (found) active?.wake()
+	return found ? "asked" : "gone"
+}
+
 /**
  * Starts the 30-second check. `run` does one job (a Codex turn plus posting) and reports how it
- * went; `missed` reports a one-off the bot was down for.
+ * went; `asked` when someone pressed Run now. `missed` reports a one-off the bot was down for.
  */
 export function startScheduler(handlers: {
-	run: (job: Job) => Promise<RunOutcome>
+	run: (job: Job, asked: boolean) => Promise<RunOutcome>
+	/** Whether its owner has all their background work off: then it isn't started or used up. */
+	off?: (job: Job) => Promise<boolean>
 	missed: (job: Job) => Promise<void>
 	/** Who actually ran a shared job's run, for its history; the stored runner may have changed. */
 	ranAs?: (id: string) => string | undefined
@@ -505,9 +605,19 @@ export function startScheduler(handlers: {
 	const check = async () => {
 		const now = new Date()
 		const minute = now.toISOString().slice(0, 16)
-		for (const job of await load()) {
+		for (const job of [...(await load())]) {
 			if (running.has(job.id)) continue
-			const due = dueNow(job, now)
+			const asked = !!job.runAsked
+			const due = asked || dueNow(job, now)
+			if (!due) continue
+			if (!asked && (await handlers.off?.(job))) {
+				// A one-off isn't lost: it runs once they turn things on again.
+				if (job.at && !job.waitUntil)
+					await editJob(job.id, stored => {
+						if (stored) stored.waitUntil = now.toISOString()
+					})
+				continue
+			}
 			if (due === "missed") {
 				await change(() => void removeFrom(job.id))
 				void handlers
@@ -517,19 +627,18 @@ export function startScheduler(handlers: {
 					)
 				continue
 			}
-			if (!due) continue
-
-			running.add(job.id)
 			const timing = timingOf(job)
-			await change(
-				all =>
-					void (
-						find(all, job.id) &&
-						(find(all, job.id)!.lastRun = minute)
-					),
-			)
+			// Claimed before it starts, unless it was removed or paused a moment ago.
+			const claimed = await editJob(job.id, stored => {
+				if (!stored || (!asked && stored.paused)) return false
+				stored.lastRun = minute
+				delete stored.runAsked
+				running.add(job.id)
+				return true
+			})
+			if (!claimed) continue
 			const run = handlers
-				.run(job)
+				.run(job, asked)
 				.catch((): RunOutcome => "failed")
 				.then(outcome =>
 					settleRun(
@@ -537,6 +646,7 @@ export function startScheduler(handlers: {
 						outcome,
 						handlers.ranAs?.(job.id),
 						timing,
+						asked,
 					),
 				)
 				.catch(error =>
@@ -553,24 +663,26 @@ export function startScheduler(handlers: {
 	let last: Promise<void> = Promise.resolve()
 	const tick = () => (last = last.catch(() => {}).then(check))
 
-	const find = (all: Job[], id: string) => all.find(job => job.id === id)
 	const removeFrom = (id: string) => {
 		const index = jobs!.findIndex(job => job.id === id)
 		if (index >= 0) jobs!.splice(index, 1)
 	}
 
-	const timer = setInterval(
-		() =>
-			void tick().catch(error =>
-				console.error("[scheduler] tick failed:", error),
-			),
-		TICK_MS,
-	)
-	void tick().catch(error => console.error("[scheduler] tick failed:", error))
+	const wake = () =>
+		void tick().catch(error =>
+			console.error("[scheduler] tick failed:", error),
+		)
+	const mine = { running, wake }
+	active = mine
+	const timer = setInterval(wake, TICK_MS)
+	wake()
 	return {
 		tick,
 		/** Once every run going on now has ended and is saved. */
 		settled: async () => void (await Promise.all(runs)),
-		stop: () => clearInterval(timer),
+		stop: () => {
+			clearInterval(timer)
+			if (active === mine) active = undefined
+		},
 	}
 }

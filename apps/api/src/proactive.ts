@@ -2,8 +2,9 @@
  * Work laddu does without being asked each time (#78), kept small on purpose: bounded watches
  * ("tell me when the deploy finishes") and the check of a person's event inbox (inbox.ts). Both are
  * scheduled jobs (scheduler.ts), so they're listed, paused and removed like any other. This file has
- * what's theirs alone: the limits, each person's one switch and quiet hours, how many checks they've
- * used today, and the log of what laddu did. slack/proactive.ts runs them.
+ * what's theirs alone (the limits, how many checks were used today, the log of what laddu did) and
+ * each person's one switch for all background work, scheduled tasks and automations included (#28).
+ * slack/proactive.ts runs them.
  */
 import { paths } from "./config"
 import { readJson, writeJsonPrivate } from "./files"
@@ -171,8 +172,10 @@ export type LogEntry = {
 	what: string
 }
 export type Controls = {
-	/** Everything proactive is off until they turn it back on. */
+	/** All their background work is off until they turn it back on. */
 	paused?: boolean
+	/** Or off until then. */
+	snoozedUntil?: string
 	quiet?: Quiet
 	/** The local day `runs` counts. */
 	day?: string
@@ -203,11 +206,26 @@ export async function controls(person: Person): Promise<Controls> {
 	return ((await readJson<Store>(file())) ?? {})[personKey(person)] ?? {}
 }
 
-export const setPaused = (person: Person, paused: boolean) =>
+/** Turns all their background work off, for good or until a time, or on again (null). */
+export const setOff = (person: Person, off: "paused" | Date | null) =>
 	change(person, mine => {
-		if (paused) mine.paused = true
-		else delete mine.paused
+		delete mine.paused
+		delete mine.snoozedUntil
+		if (off === "paused") mine.paused = true
+		else if (off) mine.snoozedUntil = off.toISOString()
 	})
+
+/** Whether all their background work is off now, and until when ("paused" has no end). */
+export function offNow(
+	mine: Controls,
+	now = new Date(),
+): "paused" | Date | null {
+	if (mine.paused) return "paused"
+	const end = mine.snoozedUntil ? new Date(mine.snoozedUntil) : null
+	return end && end > now ? end : null
+}
+export const backgroundOff = async (person: Person, now = new Date()) =>
+	offNow(await controls(person), now)
 
 export const setQuiet = (person: Person, quiet: Quiet | null) =>
 	change(person, mine => {

@@ -34,7 +34,7 @@ import { skillsApi } from "./web/skills"
 import { SlackAutomations } from "./slack/automations"
 import { SlackForms } from "./slack/forms"
 import { markExistingPeople } from "./slack/onboarding"
-import { proactiveRunner } from "./slack/proactive"
+import { jobOff, proactiveRunner } from "./slack/proactive"
 import { setSystemName } from "./slack/system"
 import { runnerCheck, sharedScheduleRunner } from "./slack/shared-schedules"
 
@@ -160,6 +160,7 @@ const scheduled = scheduledRunner(app.client, config)
 const shared = sharedScheduleRunner(app.client, scheduled, canRun)
 startScheduler({
 	...shared,
+	off: jobOff,
 	run: proactiveRunner(app.client, config, {
 		turn: scheduled.run,
 		others: shared.run,

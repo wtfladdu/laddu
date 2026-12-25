@@ -23,21 +23,16 @@ import type { TurnOptions } from "../agent/turn"
 import type { BotConfig } from "../config"
 import { takeItems, waiting } from "../inbox"
 import { controls, setQuiet } from "../proactive"
-import {
-	addJob,
-	listJobs,
-	removeJob,
-	startScheduler,
-	type Job,
-} from "../scheduler"
+import { listJobs, removeJob, startScheduler, type Job } from "../scheduler"
 import { registerHandlers, scheduledRunner } from "./handlers"
 import {
 	collectMessage,
 	inboxJob,
-	pauseProactive,
+	jobOff,
 	pickedBy,
 	proactiveRunner,
 	startWatch,
+	switchBackground,
 	turnOnInbox,
 } from "./proactive"
 import { jobShareable, manageJob } from "./shared-schedules"
@@ -120,7 +115,9 @@ function boot(limit = config.proactiveDailyRuns) {
 	})
 	scheduler = startScheduler({
 		// Other tests' jobs are in the same file.
-		run: async job => (job.teamId === teamId ? run(job) : "held"),
+		run: async (job, asked) =>
+			job.teamId === teamId ? run(job, asked) : "held",
+		off: jobOff,
 		missed: async () => {},
 	})
 }
@@ -301,7 +298,7 @@ test.each(["pause", "remove", "pause all"])(
 		setSystemTime(new Date(Date.now() + 10 * 60_000))
 		await scheduler.tick()
 		await running
-		if (how === "pause all") await pauseProactive(person, true)
+		if (how === "pause all") await switchBackground(person, "paused")
 		else await manageJob(client, person, job.id, { operation: how })
 		await scheduler.settled()
 		expect(turns[0]!.signal!.aborted).toBe(true)
@@ -448,25 +445,6 @@ test("turned off for the whole bot, nothing starts", async () => {
 	await expect(
 		turnOnInbox(client, off, person, place, "UTC"),
 	).rejects.toThrow("off")
-})
-
-test("ordinary scheduled tasks run as before", async () => {
-	const job = await addJob({
-		...person,
-		...place,
-		name: "Stand-up",
-		task: "Remind me",
-		cron: "17 10 * * *",
-		timezone: "UTC",
-		post: "thread",
-	})
-	if (typeof job === "string") throw new Error(job)
-	await pauseProactive(person, true)
-	answer = () => "Stand-up time."
-	await pass(10)
-	expect(posts[0]!.said).toContain("Stand-up time.")
-	expect(posts[0]!.said).toContain(":alarm_clock:")
-	await removeJob(teamId, person.userId, job.id)
 })
 
 // ── The inbox ─────────────────────────────────────────────────────────────────────────────────
@@ -620,10 +598,10 @@ test("messages survive a restart, and one that keeps stopping the check is let g
 test("pausing all stops collecting too, and turning the inbox off keeps nothing", async () => {
 	const job = await inboxOn()
 	await said("<@U_ANA> one")
-	await pauseProactive(person, true)
+	await switchBackground(person, "paused")
 	await said("<@U_ANA> two")
 	expect(await waiting(person)).toEqual([])
-	await pauseProactive(person, false)
+	await switchBackground(person, null)
 	await said("<@U_ANA> three")
 	expect(await waiting(person)).toHaveLength(1)
 	await manageJob(client, person, job.id, { operation: "remove" })
@@ -728,7 +706,9 @@ test("the Home tab's buttons turn it on, edit, pause and stop it", async () => {
 	)
 	const user = { id: person.userId }
 	const click = (id: string, value: string) =>
-		actions.find(([action]) => action === id)![1]({
+		actions.find(([action]) =>
+			typeof action === "string" ? action === id : action.test(id),
+		)![1]({
 			ack: async () => {},
 			body: {
 				type: "block_actions",
@@ -746,7 +726,7 @@ test("the Home tab's buttons turn it on, edit, pause and stop it", async () => {
 	const inbox = (await inboxJob(person))!
 	expect(inbox).toMatchObject({ channel: "U_ANA", threadTs: "60.001" })
 
-	await click("home_proactive_job", `edit|${inbox.id}`)
+	await click("home_job", `edit|${inbox.id}`)
 	expect(opened[0]!.view.callback_id).toBe("home_checklist_save")
 	await forms.get("home_checklist_save")!({
 		ack: async () => {},
@@ -759,24 +739,24 @@ test("the Home tab's buttons turn it on, edit, pause and stop it", async () => {
 	expect((await inboxJob(person))!.task).toBe("Deadlines")
 
 	const job = await watch()
-	await click("home_proactive_job", `pause|${job.id}`)
+	await click("home_job", `pause|${job.id}`)
 	expect((await stored(job.id))!.paused).toBe(true)
-	await click("home_proactive_job", `resume|${job.id}`)
+	await click("home_job", `resume|${job.id}`)
 	expect((await stored(job.id))!.paused).toBeUndefined()
 	await pass(10)
-	await click("home_proactive_log", "log")
+	await click("home_background_log", "log")
 	expect(JSON.stringify(updated.at(-1))).toContain("Checked: nothing new")
-	await click("home_proactive_job", `remove|${job.id}`)
+	await click("home_job", `remove|${job.id}`)
 	expect(await stored(job.id)).toBeUndefined()
 	await click("home_quiet", "22:00-08:00")
-	await click("home_proactive", "pause")
+	await click("home_background_pause", "pause")
 	expect(await controls(person)).toMatchObject({
 		paused: true,
 		quiet: { from: "22:00", to: "08:00" },
 	})
 	await click("home_quiet", "off")
 	expect((await controls(person)).quiet).toBeUndefined()
-	await click("home_proactive_job", `off|${inbox.id}`)
+	await click("home_job_remove", inbox.id)
 	expect(await inboxJob(person)).toBeUndefined()
 
 	// Someone else's watch can't be reached by its ID.
@@ -786,7 +766,7 @@ test("the Home tab's buttons turn it on, edit, pause and stop it", async () => {
 		watch: {},
 	})
 	if (typeof theirs === "string") throw new Error(theirs)
-	await click("home_proactive_job", `remove|${theirs.job.id}`)
+	await click("home_job", `remove|${theirs.job.id}`)
 	expect(await listJobs(teamId, "U_BO")).toHaveLength(1)
 	await removeJob(teamId, "U_BO", theirs.job.id)
 })

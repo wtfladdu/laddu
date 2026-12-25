@@ -5,11 +5,18 @@
  */
 import type { BotConfig } from "../config"
 import { usagePause } from "../agent/errors"
+import { waiting } from "../inbox"
 import { agentFor, preferences } from "../preferences"
+import { controls } from "../proactive"
 import {
+	askRun,
 	cronProblem,
 	describeWhen,
 	editJob,
+	snoozed,
+	SNOOZE_HELP,
+	snoozeEnd,
+	stopRun,
 	validTimezone,
 	zonedToUtc,
 	removeJob,
@@ -85,7 +92,10 @@ const twinError = (twin: Job) =>
 		409,
 	)
 
-/** Membership, the allow-list, and no usage or sign-in pause on the engine they use. */
+/**
+ * Membership, the allow-list, no usage or sign-in pause on the engine they use, and background work
+ * they haven't paused. A snooze is short, so shared work carries on through that.
+ */
 export function runnerCheck(
 	client: SlackClient,
 	config: BotConfig,
@@ -95,6 +105,8 @@ export function runnerCheck(
 	return async (person, channel) => {
 		const problem = await member(person, channel)
 		if (problem) return problem
+		if ((await controls(person)).paused)
+			return "is on pause for all background work"
 		const agent = agentFor(config, await preferences(person))
 		return usagePause(person, agent)
 			? "is paused on a usage or sign-in limit"
@@ -168,6 +180,11 @@ export async function jobShareable(
 			"Watches and inbox checks are personal; only ordinary scheduled tasks can be shared.",
 			409,
 		)
+	if (job.unless)
+		throw new SlackToolError(
+			"A follow-up that waits for a reply is personal; only ordinary scheduled tasks can be shared.",
+			409,
+		)
 	if (!/^[CG]/.test(job.channel) || job.post === "dm")
 		throw new SlackToolError(
 			"Only a task that posts in a channel (or a thread in one) can be shared to it; this one posts in a DM.",
@@ -214,7 +231,7 @@ export async function shareJob(
 }
 
 const listed = (job: Job) =>
-	`${job.id}  ${job.name}${job.paused ? "  [paused]" : ""}  (${describeWhen(job)}; posts to ${job.post})${
+	`${job.id}  ${job.name}${job.paused ? "  [paused]" : snoozed(job) ? "  [snoozed]" : ""}  (${describeWhen(job)}; posts to ${job.post}${job.unless ? `; only if ${job.unless.from ? `<@${job.unless.from}> hasn't` : "nobody has"} replied in <#${job.unless.channel}>` : ""})${
 		job.shared
 			? `\n    shared in <#${job.channel}>; owner <@${job.userId}>; runs as <@${runnerOf(job)}>${job.backups?.length ? `; backups ${job.backups.map(id => `<@${id}>`).join(" ")}` : ""}${job.maintainers?.length ? `; co-maintainers ${job.maintainers.map(id => `<@${id}>`).join(" ")}` : ""}`
 			: ""
@@ -311,6 +328,10 @@ export async function decideJobRevision(
 		: `:no_entry_sign: Denied; "${result.saved.name}" keeps its current task.`
 }
 
+/** Who may press Run now: the person it runs as, its owner and its co-maintainers. */
+export const mayRun = (job: Job, userId: string) =>
+	runnerOf(job) === userId || canMaintain(job, userId)
+
 /** A validated new --at or --cron for `update` (the same rules as `schedule add`), or null. */
 function newTime(
 	input: Record<string, unknown>,
@@ -343,7 +364,7 @@ function newTime(
 }
 
 /**
- * pause | resume | remove | update | history | maintainers | backup | takeover | unshare, on their own job
+ * run | snooze | pause | resume | remove | update | history | maintainers | backup | takeover | unshare, on their own job
  * or a shared one in a channel they're in. Returns what to tell them.
  */
 export async function manageJob(
@@ -371,6 +392,10 @@ export async function manageJob(
 					if (operation === "pause") stored.paused = true
 					else {
 						delete stored.paused
+						delete stored.snoozedUntil
+						// Its time passed meanwhile: it runs now, rather than being called missed.
+						if (stored.at && new Date(stored.at) <= new Date())
+							stored.waitUntil = new Date().toISOString()
 						// A fresh start for one that was paused after failing.
 						if (stored.proactive) {
 							delete stored.failures
@@ -380,6 +405,42 @@ export async function manageJob(
 				},
 			)
 			return `${operation === "pause" ? "Paused" : "Resumed"} ${id}.`
+		case "snooze": {
+			const until = snoozeEnd(
+				String(input.for ?? ""),
+				typeof input.timezone === "string" &&
+					validTimezone(input.timezone)
+					? input.timezone
+					: job.timezone,
+			)
+			if (!until) throw new SlackToolError(SNOOZE_HELP)
+			await edit(
+				id,
+				stored => stillShared(stored, person.userId),
+				stored => {
+					delete stored.paused
+					stored.snoozedUntil = until.toISOString()
+				},
+			)
+			if (job.proactive) stopRun(id)
+			return `Snoozed ${id} until ${until.toISOString().slice(0, 16).replace("T", " ")} UTC.`
+		}
+		case "run": {
+			// It uses the runner's account, so in a shared one it's theirs or its editors' to start.
+			if (!mayRun(job, person.userId))
+				throw new SlackToolError(
+					`It runs on <@${runnerOf(job)}>'s account, so only they, its owner and its co-maintainers can run it now.`,
+					403,
+				)
+			if (job.proactive?.kind === "inbox" && !(await waiting(job)).length)
+				return "Nothing has come in since its last look."
+			const asked = await askRun(id)
+			return asked === "asked"
+				? `Running “${job.name}” now. The answer comes ${job.post === "dm" ? "by DM" : job.post === "channel" ? `in <#${job.channel}>` : "in the thread it was set up in"}.`
+				: asked === "running"
+					? `“${job.name}” is running already.`
+					: `No task ${id}.`
+		}
 		case "remove":
 			if (job.userId === person.userId)
 				return (await removeJob(person.teamId, person.userId, id))
@@ -582,7 +643,7 @@ export async function manageJob(
 		return `${id} now runs as <@${person.userId}>.`
 	}
 	throw new SlackToolError(
-		"Use pause, resume, update, remove, history, maintainers, backup, takeover, unshare or share.",
+		"Use run, snooze, pause, resume, update, remove, history, maintainers, backup, takeover, unshare or share.",
 	)
 }
 

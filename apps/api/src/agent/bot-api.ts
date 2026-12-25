@@ -95,6 +95,7 @@ import {
 	proactiveStatus,
 	startWatch,
 } from "../slack/proactive"
+import { noReplyCondition } from "../slack/no-reply"
 import { userTimezone } from "../slack/context"
 import { systemName } from "../slack/system"
 import { sendDesktopLink } from "./desktop"
@@ -209,6 +210,10 @@ type NewJob = {
 	at?: string
 	post?: string
 	timezone?: string
+	/** Only if nobody replied: to the message with this link, or ("") in this thread. */
+	ifNoReply?: unknown
+	/** With `ifNoReply`: only this person's reply counts. */
+	from?: unknown
 	/** `schedule watch`: how often, for how long and how many checks at most. */
 	watch?: unknown
 }
@@ -333,10 +338,23 @@ async function handleSchedule(
 		when = { at: at.toISOString() }
 	}
 
+	let unless: Job["unless"]
+	if (typeof body.ifNoReply === "string")
+		try {
+			unless = await noReplyCondition(deps.client, person, place, {
+				message: body.ifNoReply,
+				from: body.from,
+			})
+		} catch (error) {
+			const failure = slackFailure(error)
+			return reply(failure.status, failure.message)
+		}
+
 	const job = await addJob(
 		{
 			teamId,
 			userId,
+			...(unless ? { unless } : {}),
 			name: body.name?.trim() || task.slice(0, 60),
 			task,
 			...when,
@@ -350,7 +368,7 @@ async function handleSchedule(
 	if (typeof job === "string") return reply(409, job)
 	return reply(
 		200,
-		`Scheduled ${job.id}: ${job.name} — ${describeWhen(job)}; posts to ${job.post}.`,
+		`Scheduled ${job.id}: ${job.name} — ${describeWhen(job)}; posts to ${job.post}.${unless ? " It's skipped if someone replies first." : ""}`,
 	)
 }
 
