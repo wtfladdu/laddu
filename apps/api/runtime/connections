@@ -153,11 +153,12 @@ def agy_run(state, key_names, args):
     """Use a private Gemini directory for this turn's MCP config and link back to durable state."""
     turn = os.environ.get("LADDU_TURN", "")
     command = [f"agy[turn={turn}]", *args]
+    own = os.environ.get("LADDU_GEMINI_DIR")
     if not state["mcp"]:
-        os.execvp("agy", command)
+        os.execvp("agy", [*command, *(["--gemini-dir", own] if own else [])])
     # The wrapper supplies the names exported from key files. Leave other environment variables out.
     keys = {name: value for name in key_names if (value := os.environ.get(name))}
-    gemini = HOME / ".gemini"
+    gemini = Path(own) if own else HOME / ".gemini"
     with tempfile.TemporaryDirectory(prefix="laddu-agy-", dir="/dev/shm") as temp:
         run_dir = Path(temp)
         config_dir = run_dir / "config"

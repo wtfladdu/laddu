@@ -1074,5 +1074,5 @@ test("a top-level mention only counts what they wrote in it as pointing somewher
 		contextMessages: 20,
 	})
 	expect(turn.said).toEqual(["<@U0BOT0003> what's new?"])
-	expect(turn.text).toContain("slack-files/C0GEN0001/")
+	expect(turn.text).toContain("in your workspace: slack-files/")
 })

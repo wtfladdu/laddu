@@ -9,6 +9,7 @@ import { writePrivate } from "../files"
 import { extrasOf, hasTool, renderPersona } from "./persona"
 import { ensureRuntimeImage } from "./runtime-image"
 import { codexConfig } from "./codex-config"
+import { MOVE_FILES, MOVED } from "./legacy-files"
 import { botApiUrl } from "./bot-api"
 import { ensurePersonDir, personDir, SHARED_MOUNT } from "./shared"
 
@@ -22,6 +23,30 @@ export const CONTAINER_WORKDIR = `${CONTAINER_HOME}/workspace`
 export const TOOLS_DIR = `${appRoot}runtime`
 /** The same commands in the runtime mount; scripts/codex-docker.sh puts them on PATH. */
 export const CONTAINER_TOOLS_DIR = "/opt/laddu/runtime/bin"
+
+/**
+ * Where each conversation's workspace and agent sessions are, by scope (memory.ts). It's in the home
+ * volume, mounted a second time here and hidden in the home folder: runtime/confine can only close a
+ * folder to a turn when it isn't inside an open one.
+ */
+export const CONTAINER_CONVERSATIONS = "/laddu/.conversations"
+const CONFINE = `${CONTAINER_TOOLS_DIR}/confine`
+
+/**
+ * `docker exec` arguments for running something in a container as one conversation, or as none (null).
+ * Everything the bot runs there on files or settings a turn could have changed goes through this: the
+ * bot isn't confined itself, so a link left in an outbox could make it post another channel's file.
+ */
+export const inConversation = (container: string, scope: string | null) => [
+	"-e",
+	`LADDU_CONVERSATION=${scope ?? ""}`,
+	container,
+	CONFINE,
+]
+
+/** The folder a conversation's turns work in. */
+export const workspaceOf = (scope: string) =>
+	`${CONTAINER_CONVERSATIONS}/${scope}/workspace`
 
 /** Port of the desktop's web viewer inside each container (runtime/desktop). */
 export const DESKTOP_VIEWER_PORT = 6901
@@ -110,8 +135,21 @@ export async function prepareDocker(config: BotConfig): Promise<string> {
 				: undefined,
 		}),
 	)
+	if (config.isolateConversations) await checkConfine(tag)
 	imageTag = tag
 	return tag
+}
+
+/** Refuses to start where the kernel can't keep one person's conversations apart. */
+async function checkConfine(image: string): Promise<void> {
+	const check =
+		await Bun.$`docker run --rm -i --network none --cap-drop ALL --entrypoint python3 ${image} -I - --check < ${Bun.file(`${TOOLS_DIR}/confine`)}`
+			.quiet()
+			.nothrow()
+	if (check.exitCode === 0) return
+	throw new Error(
+		`${check.stderr.toString().trim().split("\n").at(-1)} To run without it, set ISOLATE_CONVERSATIONS="false": a command in one channel could then open files from the same person's other channels and DMs.`,
+	)
 }
 
 const slug = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, "")
@@ -164,6 +202,9 @@ export function containerOptions({
 }): string[] {
 	const isolated = config.isolateNetwork
 	const unlimited = isUnlimitedContainerUser(config, userId)
+	const home = ["laddu-home", slug(instance), slug(teamId), slug(userId)]
+		.filter(Boolean)
+		.join("-")
 	return [
 		"--init", // PID 1 reaps finished child processes
 		"--hostname",
@@ -206,7 +247,16 @@ export function containerOptions({
 		// Always networked: Codex reaches the model over the internet. With ISOLATE_NETWORK on,
 		// it's limited to the internet (see isolate()).
 		"--volume",
-		`${["laddu-home", slug(instance), slug(teamId), slug(userId)].filter(Boolean).join("-")}:${CONTAINER_HOME}`,
+		`${home}:${CONTAINER_HOME}`,
+		// Again, for its conversations (CONTAINER_CONVERSATIONS), with an empty folder over them in the
+		// home folder. Without that cover, every turn could open all of them there.
+		"--volume",
+		`${home}:${CONTAINER_CONVERSATIONS.replace(/\/[^/]+$/, "")}`,
+		"--tmpfs",
+		`${CONTAINER_HOME}/.conversations:size=4k,mode=0555`,
+		...(config.isolateConversations
+			? []
+			: ["--env", "LADDU_CONVERSATIONS_OPEN=1"]),
 		// Directories, not files: a file bind mount keeps the old inode when an editor replaces the
 		// file. scripts/codex-docker.sh links these into CODEX_HOME before every run.
 		"--volume",
@@ -290,8 +340,8 @@ export function ensureContainer(
 		if (isolated) await isolate(name)
 		// Never start a tailnet listener from Docker's entrypoint. The network
 		// rules disappear on restart and must be back in place first.
-		await Bun.$`docker exec -d ${name} sh -c ${'if test -f "$HOME/.local/share/tailscale/ssh/authorized_keys"; then exec /opt/laddu/runtime/bin/tailnet resume; fi'}`.quiet()
-		await ensureWorkdir(name)
+		await Bun.$`docker exec -d ${name} sh -c ${'if test -f "$HOME/.local/share/tailscale/ssh/authorized_keys"; then exec /opt/laddu/runtime/bin/confine /opt/laddu/runtime/bin/tailnet resume; fi'}`.quiet()
+		await ensureFolders(name)
 		return name
 	})()
 
@@ -301,19 +351,22 @@ export function ensureContainer(
 }
 
 /**
- * If ~/workspace goes missing from the volume (laddu deleted it), Docker recreates the image's
- * WORKDIR as root on the next start, and laddu can't write there. The container has no
- * capabilities, so a short-lived root helper hands it back.
+ * Makes sure laddu can write where it works. If ~/workspace goes missing from the volume (laddu
+ * deleted it), Docker recreates the image's WORKDIR as root on the next start, and it makes the
+ * conversations' folder as root the first time. The container has no capabilities, so a short-lived
+ * root helper hands them back. Then files from before conversations had their own are moved, before
+ * any turn runs.
  */
-async function ensureWorkdir(name: string): Promise<void> {
-	const owner =
-		await Bun.$`docker exec ${name} stat -c %U ${CONTAINER_WORKDIR}`
+async function ensureFolders(name: string): Promise<void> {
+	const ready =
+		await Bun.$`docker exec ${name} sh -c ${`test -O ${CONTAINER_WORKDIR} && test -O ${CONTAINER_CONVERSATIONS} && test -e ${CONTAINER_CONVERSATIONS}/${MOVED}`}`
 			.quiet()
 			.nothrow()
-	if (owner.exitCode === 0 && owner.stdout.toString().trim() === "laddu")
-		return
-	await Bun.$`docker run --rm --volumes-from ${name} --user root --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --network none --entrypoint sh ${imageTag!} -c ${`mkdir -p ${CONTAINER_WORKDIR} && chown laddu:laddu ${CONTAINER_WORKDIR}`}`.quiet()
-	console.log(`[containers] ${name}: gave ${CONTAINER_WORKDIR} back to laddu`)
+	if (ready.exitCode === 0) return
+	const folders = `${CONTAINER_WORKDIR} ${CONTAINER_CONVERSATIONS}`
+	await Bun.$`docker run --rm --volumes-from ${name} --user root --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --network none --entrypoint sh ${imageTag!} -c ${`mkdir -p ${folders} && chown laddu:laddu ${folders}`}`.quiet()
+	await Bun.$`docker exec ${name} python3 -I -c ${MOVE_FILES}`.quiet()
+	console.log(`[containers] ${name}: conversations have their own folders`)
 }
 
 /** Addresses that aren't the public internet: this machine, the home network, other containers. */
@@ -378,26 +431,32 @@ async function isolate(name: string): Promise<void> {
 	console.log(`[containers] ${name}: internet only`)
 }
 
-/** Writes a file into the container as its user, creating parent directories. */
+/** Writes a file into one of a conversation's folders, creating parent directories. */
 export async function writeIntoContainer(
 	container: string,
+	scope: string,
 	path: string,
 	data: Uint8Array,
 ): Promise<void> {
-	await Bun.$`docker exec -i ${container} sh -c ${'mkdir -p "$(dirname "$1")" && cat > "$1"'} sh ${path} < ${data}`.quiet()
+	await Bun.$`docker exec -i ${inConversation(container, scope)} sh -c ${'mkdir -p "$(dirname "$1")" && cat > "$1"'} sh ${path} < ${data}`.quiet()
 }
 
 export async function makeDirInContainer(
 	container: string,
+	scope: string,
 	path: string,
 ): Promise<void> {
-	await Bun.$`docker exec ${container} mkdir -p ${path}`.quiet()
+	await Bun.$`docker exec ${inConversation(container, scope)} mkdir -p ${path}`.quiet()
 }
 
-/** The regular files directly inside a container directory, each read on demand. */
-export async function listContainerDir(container: string, dir: string) {
+/** The regular files directly inside one of a conversation's folders, each read on demand. */
+export async function listContainerDir(
+	container: string,
+	scope: string,
+	dir: string,
+) {
 	const listing =
-		await Bun.$`docker exec ${container} find ${dir} -maxdepth 1 -type f -printf ${"%s %f\\n"}`
+		await Bun.$`docker exec ${inConversation(container, scope)} find ${dir} -maxdepth 1 -type f -printf ${"%s %f\\n"}`
 			.quiet()
 			.nothrow()
 			.text()
@@ -409,7 +468,7 @@ export async function listContainerDir(container: string, dir: string) {
 			const name = line.slice(space + 1)
 			const read = async () =>
 				new Uint8Array(
-					await Bun.$`docker exec ${container} cat ${`${dir}/${name}`}`
+					await Bun.$`docker exec ${inConversation(container, scope)} cat ${`${dir}/${name}`}`
 						.quiet()
 						.arrayBuffer(),
 				)

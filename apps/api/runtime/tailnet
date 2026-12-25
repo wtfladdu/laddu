@@ -36,6 +36,8 @@ LOG = STATE_DIR / "tailscaled.log"
 INBOUND = STATE_DIR / "ssh"
 AUTHORIZED = INBOUND / "authorized_keys"
 HOST_KEY = INBOUND / "host_key"
+# What keeps running after this turn serves every conversation, so it can open none of their files.
+APART = ["env", "-u", "LADDU_CONVERSATION", str(Path(__file__).resolve().with_name("confine"))]
 
 
 def tailscale(*args, **kwargs):
@@ -57,7 +59,7 @@ def start_daemon():
         return
     SOCKET.unlink(missing_ok=True)
     subprocess.Popen(
-        ["tailscaled", "--tun=userspace-networking", f"--state={STATE}", f"--socket={SOCKET}"],
+        [*APART, "tailscaled", "--tun=userspace-networking", f"--state={STATE}", f"--socket={SOCKET}"],
         stdin=subprocess.DEVNULL, stdout=open(LOG, "ab"), stderr=subprocess.STDOUT,
         start_new_session=True,
     )
@@ -94,7 +96,7 @@ def up():
         return status()
     if not found.get("AuthURL"):
         subprocess.Popen(
-            ["tailscale", f"--socket={SOCKET}", "up", "--hostname=laddu", "--accept-dns=false"],
+            [*APART, "tailscale", f"--socket={SOCKET}", "up", "--hostname=laddu", "--accept-dns=false"],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             start_new_session=True,
         )
@@ -162,7 +164,7 @@ def ssh_server():
     pid = INBOUND / "pid"
     if pid.exists() and Path(f"/proc/{pid.read_text().strip()}/exe").resolve() == Path("/usr/sbin/dropbear"):
         return
-    subprocess.run(["/usr/sbin/dropbear", "-s", "-w", "-j", "-k", "-p", "127.0.0.1:2222",
+    subprocess.run([*APART, "/usr/sbin/dropbear", "-s", "-w", "-j", "-k", "-p", "127.0.0.1:2222",
                     "-P", pid, "-r", HOST_KEY, "-D", INBOUND], check=True)
 
 

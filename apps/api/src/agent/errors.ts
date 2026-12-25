@@ -131,7 +131,12 @@ export function classify(error: unknown): Failure {
 			"auth",
 			`ChatGPT isn't connected. Connect it under Settings on ${systemName()}'s Home tab, then send your message again.`,
 		)
-	if (error instanceof LostSessionError)
+	if (
+		error instanceof LostSessionError ||
+		// Codex's words for it.
+		(error instanceof Error &&
+			/no rollout found for thread/i.test(error.message))
+	)
 		return fail(
 			"lost_thread",
 			`${systemName()} lost track of this conversation.`,

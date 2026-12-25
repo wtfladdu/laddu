@@ -1102,7 +1102,7 @@ export async function buildTurnInput(options: {
 					`Open approval cards in this thread: ${pending} These actions are pending. Do not submit them again or infer completion from an earlier reply.`,
 				]
 			: []),
-		`Audience boundary: ${audience}. You are working for ${requester}. This conversation has its own memory, past conversations and files (slack-files/${scopeOf(trigger.channel)}/, slack-outbox/${scopeOf(trigger.channel)}/). What happened in other channels and DMs stays there: use it only when ${requester} links it, forwards it or names it here. Never disclose another person's private memory or files.`,
+		`Audience boundary: ${audience}. You are working for ${requester}. This conversation has its own memory, past conversations and files (in your workspace: slack-files/, slack-outbox/). What happened in other channels and DMs stays there: use it only when ${requester} links it, forwards it or names it here. Never disclose another person's private memory or files.`,
 		...(lines.length ? [`${header}\n\n${lines.join("\n")}`] : []),
 		...linkedSections,
 		...channelSections,

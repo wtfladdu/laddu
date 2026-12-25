@@ -80,11 +80,12 @@ def current_channel():
 
 
 def own_skill_roots():
+    # Resolved: a conversation's own CODEX_HOME links to these, and only it can follow that link.
     notes = Path("/opt/laddu/persona-local")
     if not notes.is_dir():
         notes = Path("/opt/laddu/persona")
     home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
-    return Path("/opt/laddu/persona/skills"), notes / "skills.local", home / "skills"
+    return Path("/opt/laddu/persona/skills"), notes / "skills.local", (home / "skills").resolve()
 
 
 def own_skill_names():

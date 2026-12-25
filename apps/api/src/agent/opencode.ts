@@ -16,9 +16,10 @@ import type { BotConfig } from "../config"
 import { runAcpTurn } from "./acp"
 import {
 	CONTAINER_TOOLS_DIR,
-	CONTAINER_WORKDIR,
+	CONTAINER_CONVERSATIONS,
 	OPENCODE_DOCKER_WRAPPER,
 	ensureContainer,
+	inConversation,
 	runtimeImage,
 	stopRun,
 } from "./containers"
@@ -30,6 +31,7 @@ import {
 	childEnv,
 	collectOutbox,
 	containerWorkspace,
+	folderOf,
 	loadMemory,
 	memoryNote,
 	newTurnId,
@@ -264,6 +266,44 @@ const IMAGE_TYPES: Record<string, string> = {
 	webp: "image/webp",
 }
 
+/**
+ * New lines of a conversation's OpenCode log. `docker exec` passes on neither signals nor its own end,
+ * so killing it here left `tail` running in the container for good. What does get through is its
+ * input closing, however this end goes, a killed bot included: the shell waits for that, then ends
+ * `tail`.
+ */
+function followLog(container: string, scope: string) {
+	const log = `${CONTAINER_CONVERSATIONS}/${scope}/data/opencode/log/opencode.log`
+	const child = Bun.spawn(
+		[
+			"docker",
+			"exec",
+			"-i",
+			...inConversation(container, scope),
+			"sh",
+			"-c",
+			'tail -n0 -F "$1" 2>/dev/null & read -r _; kill $!',
+			"sh",
+			log,
+		],
+		{
+			env: childEnv({}),
+			stdin: "pipe",
+			stdout: "pipe",
+			stderr: "ignore",
+		},
+	)
+	return {
+		stdout: child.stdout,
+		/** Ends it on both sides; not waited for, as the answer is ready. */
+		stop: () => {
+			child.stdin.end()
+			const late = setTimeout(() => child.kill(), 5000)
+			void child.exited.finally(() => clearTimeout(late))
+		},
+	}
+}
+
 export async function runOpenCodeTurn(
 	options: TurnOptions,
 ): Promise<TurnResult> {
@@ -278,7 +318,7 @@ export async function runOpenCodeTurn(
 		ensureContainer(config, user.teamId, user.userId),
 		allModels(),
 	])
-	const { outbox, saveFile, listOutbox } = await containerWorkspace(
+	const { cwd, outbox, saveFile, listOutbox } = await containerWorkspace(
 		container,
 		turnId,
 		options,
@@ -335,17 +375,7 @@ export async function runOpenCodeTurn(
 	// so); its log does, so the turn ends with that instead of hanging.
 	const limited = new AbortController()
 	let limit: string | null = null
-	const watch = Bun.spawn(
-		[
-			"docker",
-			"exec",
-			container,
-			"sh",
-			"-c",
-			"tail -n0 -F ~/.local/share/opencode/log/opencode.log 2>/dev/null",
-		],
-		{ stdout: "pipe", stderr: "ignore" },
-	)
+	const watch = followLog(container, folderOf(options))
 	void (async () => {
 		const lines = watch.stdout.pipeThrough(new TextDecoderStream())
 		for await (const chunk of lines)
@@ -386,7 +416,7 @@ export async function runOpenCodeTurn(
 				OPENCODE_CONFIG_CONTENT: CONFIG,
 				...turnEnv(turnId, user, options.slack, options.review),
 			}),
-			cwd: CONTAINER_WORKDIR,
+			cwd,
 			mcpServers,
 			model: config.model,
 			effort: config.reasoningEffort,
@@ -435,7 +465,7 @@ export async function runOpenCodeTurn(
 				throw new NotSignedInError("opencode")
 			throw error
 		})
-		.finally(() => watch.kill())
+		.finally(() => watch.stop())
 	const { files, skipped } = await collectOutbox(await listOutbox())
 	return {
 		threadId: result.sessionId,

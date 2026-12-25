@@ -54,7 +54,7 @@ export function adoptLegacy(config: BotConfig, person: Person): Promise<void> {
 		)
 		if (state !== "imported") {
 			const legacy =
-				(await Bun.$`docker exec ${container} python3 -c ${READ}`
+				(await Bun.$`docker exec ${container} python3 -I -c ${READ}`
 					.quiet()
 					.json()) as Legacy
 			if (legacy.user || legacy.notes || legacy.turns.length)

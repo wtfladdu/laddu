@@ -7,9 +7,9 @@ import type { BotConfig } from "../config"
 import { render, scopeOf } from "../memory"
 import { botApiUrl, callerCredential, type Reaction } from "./bot-api"
 import {
-	CONTAINER_WORKDIR,
 	listContainerDir,
 	makeDirInContainer,
+	workspaceOf,
 	writeIntoContainer,
 } from "./containers"
 import { adoptLegacy } from "./legacy-memory"
@@ -124,9 +124,11 @@ export function turnEnv(
 	review?: string,
 ): Record<string, string> {
 	const api = botApiUrl()
+	const conversation = folderOf({ slack, review })
 	if (review)
 		return {
 			LADDU_TURN: turnId,
+			LADDU_CONVERSATION: conversation,
 			LADDU_CALLER: callerCredential({
 				...user,
 				channel: review,
@@ -138,6 +140,7 @@ export function turnEnv(
 		}
 	return {
 		LADDU_TURN: turnId,
+		LADDU_CONVERSATION: conversation,
 		...(slack
 			? {
 					LADDU_CALLER:
@@ -179,27 +182,33 @@ export const turnScope = ({
 	return channel ? scopeOf(channel) : null
 }
 
+/** Whose files a turn works with (LADDU_CONVERSATION): its scope's, never nobody's. */
+export const folderOf = (where: Pick<TurnOptions, "slack" | "review">) =>
+	turnScope(where) ?? "other"
+
 /**
- * Attachments are saved under `slack-files/<conversation>/`, the turn's outbox is
- * `slack-outbox/<conversation>/<turn>/`: each conversation's files on their own.
+ * The conversation's own workspace, which turns in other conversations can't open (runtime/confine):
+ * attachments are saved in `slack-files/`, the turn's outbox is `slack-outbox/<turn>/`.
  */
 export async function containerWorkspace(
 	container: string,
 	turnId: string,
 	options: Pick<TurnOptions, "slack" | "review">,
 ) {
-	const folder = turnScope(options) ?? "other"
-	// In the user's workspace, so they can come back to these files later.
-	const outbox = `${CONTAINER_WORKDIR}/slack-outbox/${folder}/${turnId}`
-	await makeDirInContainer(container, outbox)
+	const folder = folderOf(options)
+	const cwd = workspaceOf(folder)
+	// In the workspace, so they can come back to these files later.
+	const outbox = `${cwd}/slack-outbox/${turnId}`
+	await makeDirInContainer(container, folder, outbox)
 	return {
+		cwd,
 		outbox,
 		saveFile: async (file: TurnFile) => {
-			const path = `${CONTAINER_WORKDIR}/slack-files/${folder}/${file.fileName}`
-			await writeIntoContainer(container, path, file.data)
+			const path = `${cwd}/slack-files/${file.fileName}`
+			await writeIntoContainer(container, folder, path, file.data)
 			return path
 		},
-		listOutbox: () => listContainerDir(container, outbox),
+		listOutbox: () => listContainerDir(container, folder, outbox),
 	}
 }
 

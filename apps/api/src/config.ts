@@ -180,6 +180,12 @@ export function loadBotConfig() {
 		 */
 		isolateNetwork: optional("ISOLATE_NETWORK", "true") === "true",
 		/**
+		 * A person's turns can only open files of the conversation they're in (runtime/confine). Needs
+		 * Landlock in the kernel; the bot doesn't start without it. Off: separate folders only.
+		 */
+		isolateConversations:
+			optional("ISOLATE_CONVERSATIONS", "true") === "true",
+		/**
 		 * Slack users whose containers run without Docker CPU, memory or PID caps ("*" for everyone,
 		 * or comma-separated member IDs). Default: none (every container is capped).
 		 */

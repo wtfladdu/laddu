@@ -527,8 +527,9 @@ async function wrapperSandbox() {
 		"bin/docker",
 		`#!/bin/bash
 while [ "$1" != test-container ]; do shift; done
-script="\${4//\\/opt\\/laddu/$ROOT/opt}"
-exec bash -c "$script" "\${@:5}"
+# <container> confine bash -c <script> <args>; conversations.test.ts covers confine itself.
+script="\${5//\\/opt\\/laddu/$ROOT/opt}"
+exec bash -c "$script" "\${@:6}"
 `,
 	)
 	for (const agent of ["codex", "claude", "agy", "opencode"])

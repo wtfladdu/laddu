@@ -591,7 +591,7 @@ export async function runAgyTurn(options: TurnOptions): Promise<TurnResult> {
 	)
 	const turnId = newTurnId()
 	const container = await ensureContainer(config, user.teamId, user.userId)
-	const { outbox, saveFile, listOutbox } = await containerWorkspace(
+	const { cwd, outbox, saveFile, listOutbox } = await containerWorkspace(
 		container,
 		turnId,
 		options,
@@ -663,7 +663,7 @@ export async function runAgyTurn(options: TurnOptions): Promise<TurnResult> {
 				LADDU_CONTAINER: container,
 				...turnEnv(turnId, user, options.slack, options.review),
 			}),
-			cwd: CONTAINER_WORKDIR,
+			cwd,
 			mcpServers,
 			authMethod: account.method === "key" ? "gemini-api-key" : undefined,
 			model: config.model || undefined,

@@ -27,6 +27,7 @@ ${
 [mcp_servers.desktop]
 command = "${desktop}"
 args = ["mcp"]
+env_vars = ["LADDU_CONVERSATION", "LADDU_CALLER", "LADDU_API"]
 startup_timeout_sec = 30
 tool_timeout_sec = 90
 `

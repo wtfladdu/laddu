@@ -9,10 +9,11 @@
 # among them, if they'd rather pay per use than sign in). The wrapper gives Antigravity a private
 # MCP configuration with the keys selected for this turn.
 # The process is named agy[turn=$LADDU_TURN] so a cancelled turn can end exactly this run.
+# `confine` gives it the conversation's own files and sessions, and keeps the others' closed to it.
 # Keys shared with them are exported as in scripts/codex-docker.sh (`share key-env`, worked out for each turn).
-exec docker exec -i -e LADDU_CALLER -e LADDU_KEY_CHOICE -e LADDU_API -e LADDU_TIMEZONE -e LADDU_TURN "$LADDU_CONTAINER" bash -c '
-  config="$HOME/.gemini" &&
-  mkdir -p "$config/config/skills" "$config/antigravity-cli" "$CODEX_HOME/skills" "$HOME/.laddu" &&
+exec docker exec -i -e LADDU_CONVERSATION -e LADDU_CALLER -e LADDU_KEY_CHOICE -e LADDU_API -e LADDU_TIMEZONE -e LADDU_TURN "$LADDU_CONTAINER" /opt/laddu/runtime/bin/confine bash -c '
+  config="${LADDU_GEMINI_DIR:-$HOME/.gemini}" &&
+  mkdir -p "$HOME/.gemini/config/skills" "$config/config" "$config/antigravity-cli" "$CODEX_HOME/skills" "$HOME/.laddu" &&
   { cat /opt/laddu/runtime/persona.md
     notes=/opt/laddu/persona-local; [ -d "$notes" ] || notes=/opt/laddu/persona
     if [ -f "$notes/AGENTS.local.md" ]; then printf "\n\n"; cat "$notes/AGENTS.local.md"; fi
@@ -37,15 +38,15 @@ exec docker exec -i -e LADDU_CALLER -e LADDU_KEY_CHOICE -e LADDU_API -e LADDU_TI
       unset "$name" 2>/dev/null || true
     fi
   done &&
-  /opt/laddu/runtime/bin/share link-skills "$config/config/skills" --own all &&
+  /opt/laddu/runtime/bin/share link-skills "$HOME/.gemini/config/skills" --own all &&
   if [ "$(readlink "$config/config/mcp_config.json")" = "$HOME/.laddu/agy-mcp.json" ]; then
     rm -f "$config/config/mcp_config.json"
   fi &&
   rm -f "$HOME/.laddu/agy-mcp.json" &&
-  cd "$HOME/workspace" &&
+  cd "${LADDU_WORKSPACE:-$HOME/workspace}" &&
   export BROWSER=true &&
   if [ "$1" = acp ] && [ "$2" != --login ] && [ -n "$LADDU_CALLER" ]; then
     exec connections agy-run "${agy_keys[@]}" "$@"
   else
-    exec -a "agy[turn=$LADDU_TURN]" agy "$@"
+    exec -a "agy[turn=$LADDU_TURN]" agy "$@" ${LADDU_GEMINI_DIR:+--gemini-dir "$LADDU_GEMINI_DIR"}
   fi' agy "$@"

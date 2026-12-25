@@ -43,6 +43,7 @@ import {
 	CONTAINER_TOOLS_DIR,
 	DESKTOP_VIEWER_PORT,
 	ensureContainer,
+	inConversation,
 	ownContainers,
 } from "./containers"
 
@@ -697,7 +698,7 @@ async function upstream(
 	if (!fresh && cached && Date.now() - cached.at < UPSTREAM_CACHE_MS)
 		return cached.value
 	const container = await ensureContainer(config, owner.teamId, owner.userId)
-	await Bun.$`docker exec ${container} ${desktop()} start`.quiet()
+	await Bun.$`docker exec ${inConversation(container, null)} ${desktop()} start`.quiet()
 	const ip = (
 		await Bun.$`docker inspect --format ${"{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}"} ${container}`.text()
 	).trim()
@@ -707,6 +708,15 @@ async function upstream(
 	const value = { container, ip, logins }
 	upstreams.set(ownerKey, { value, at: Date.now() })
 	return value
+}
+
+/** Starts someone's desktop. Not from a turn: it serves every conversation, so it's in none of them. */
+export async function startDesktop(
+	config: BotConfig,
+	owner: Owner,
+): Promise<void> {
+	const container = await ensureContainer(config, owner.teamId, owner.userId)
+	await Bun.$`docker exec ${inConversation(container, null)} ${desktop()} start`.quiet()
 }
 
 /** Open viewer connections per container, and when the last one closed (for the idle check). */
@@ -719,7 +729,7 @@ const lastViewed = new Map<string, number>()
  * leave laddu waiting. laddu's actions wait meanwhile.
  */
 const tellControl = (container: string, on: boolean) =>
-	Bun.$`docker exec ${container} ${desktop()} control ${on ? "on" : "off"}`
+	Bun.$`docker exec ${inConversation(container, null)} ${desktop()} control ${on ? "on" : "off"}`
 		.quiet()
 		.nothrow()
 
@@ -744,7 +754,13 @@ function follow(
 	let feed = feeds.get(container)
 	if (!feed) {
 		const process = Bun.spawn(
-			["docker", "exec", container, desktop(), "events"],
+			[
+				"docker",
+				"exec",
+				...inConversation(container, null),
+				desktop(),
+				"events",
+			],
 			{ stdout: "pipe", stderr: "ignore" },
 		)
 		const started: Feed = { process, pages: new Set() }
@@ -1347,13 +1363,16 @@ export function startDesktopReaper(config: BotConfig): void {
 		for (const name of listing.split("\n").filter(Boolean)) {
 			if (viewers.get(name)) continue
 			if (Date.now() - (lastViewed.get(name) ?? 0) < idleMs) continue
-			const status = await Bun.$`docker exec ${name} ${desktop()} status`
-				.quiet()
-				.nothrow()
-				.text()
+			const status =
+				await Bun.$`docker exec ${inConversation(name, null)} ${desktop()} status`
+					.quiet()
+					.nothrow()
+					.text()
 			const idle = Number(status.match(/idle (\d+)s/)?.[1] ?? -1)
 			if (idle * 1000 < idleMs) continue
-			await Bun.$`docker exec ${name} ${desktop()} stop`.quiet().nothrow()
+			await Bun.$`docker exec ${inConversation(name, null)} ${desktop()} stop`
+				.quiet()
+				.nothrow()
 			console.log(
 				`[desktop] stopped ${name}'s desktop (idle ${Math.round(idle / 60)} min)`,
 			)

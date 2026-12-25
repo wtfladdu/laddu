@@ -9,8 +9,9 @@
 # servers (~/.laddu/opencode.json, from `connections`) and keys (~/.laddu/keys, in the
 # environment) are added. The process is named
 # opencode[turn=$LADDU_TURN] so a cancelled turn can end exactly this run.
+# `confine` gives it the conversation's own files and sessions, and keeps the others' closed to it.
 # Keys shared with them are exported as in scripts/codex-docker.sh (`share key-env`, worked out for each turn).
-exec docker exec -i -e LADDU_CALLER -e LADDU_KEY_CHOICE -e LADDU_API -e LADDU_TIMEZONE -e LADDU_TURN -e OPENCODE_CONFIG_CONTENT "$LADDU_CONTAINER" bash -c '
+exec docker exec -i -e LADDU_CONVERSATION -e LADDU_CALLER -e LADDU_KEY_CHOICE -e LADDU_API -e LADDU_TIMEZONE -e LADDU_TURN -e OPENCODE_CONFIG_CONTENT "$LADDU_CONTAINER" /opt/laddu/runtime/bin/confine bash -c '
   config="$HOME/.config/opencode" &&
   mkdir -p "$config" "$CODEX_HOME/skills" &&
   { cat /opt/laddu/runtime/persona.md
@@ -51,7 +52,7 @@ exec docker exec -i -e LADDU_CALLER -e LADDU_KEY_CHOICE -e LADDU_API -e LADDU_TI
     ln -sfn "$plugin/node_modules" "$config/node_modules"
   fi &&
   if [ -f "$HOME/.laddu/opencode.json" ]; then export OPENCODE_CONFIG="$HOME/.laddu/opencode.json"; fi &&
-  cd "$HOME/workspace" &&
+  cd "${LADDU_WORKSPACE:-$HOME/workspace}" &&
   PATH="$HOME/.local/bin:$PATH" OPENCODE_ENABLE_EXA=1 OPENCODE_DISABLE_AUTOUPDATE=1 \
     OPENCODE_DISABLE_CLAUDE_CODE=1 OPENCODE_DISABLE_LSP_DOWNLOAD=1 \
     exec -a "opencode[turn=$LADDU_TURN]" opencode acp'
