@@ -38,11 +38,10 @@ import {
 	collectOutbox,
 	containerWorkspace,
 	loadMemory,
-	memoryNote,
 	newTurnId,
-	outboxNote,
 	saveAttachments,
 	turnEnv,
+	turnPrompt,
 	type ModelOption,
 	type TurnFile,
 	type TurnOptions,
@@ -676,14 +675,12 @@ export async function runAgyTurn(options: TurnOptions): Promise<TurnResult> {
 			onThread: options.onThread,
 			prompt: [
 				text(
-					[
-						memoryNote(memory),
-						options.input,
-						note,
-						outboxNote(outbox),
-					]
-						.filter(Boolean)
-						.join("\n\n"),
+					turnPrompt({
+						memory,
+						input: options.input,
+						files: note,
+						outbox,
+					}),
 				),
 				...images,
 			],

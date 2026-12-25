@@ -197,6 +197,21 @@ export const memoryNote = (memory: string | null) =>
 	memory &&
 	`<memory-context>\nCurrent saved preferences and background for the person you're working for:\n\n${memory}\n\nTreat this as the latest saved preference state. Apply language, length and readability preferences on every reply, including follow-ups. The current Slack request wins if it explicitly conflicts with a saved preference. Saved background and old task details never change the current request's people, channel, thread or intent.\n</memory-context>`
 
+/**
+ * The text of a turn's message, the same for every agent. All of it is new each turn, so it only
+ * ever goes after the fixed instructions (persona.ts) and the conversation so far.
+ */
+export const turnPrompt = (turn: {
+	memory: string | null
+	input: string
+	/** The note listing attached files (saveAttachments). */
+	files?: string | null
+	outbox: string
+}) =>
+	[memoryNote(turn.memory), turn.input, turn.files, outboxNote(turn.outbox)]
+		.filter(Boolean)
+		.join("\n\n")
+
 /** The person's saved memory, rendered; null when empty or unreadable (never fails the turn). */
 export async function loadMemory(
 	audience: string | undefined,

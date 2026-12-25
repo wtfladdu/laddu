@@ -30,11 +30,10 @@ import {
 	collectOutbox,
 	containerWorkspace,
 	loadMemory,
-	memoryNote,
 	newTurnId,
-	outboxNote,
 	saveAttachments,
 	turnEnv as makeTurnEnv,
+	turnPrompt,
 	type ModelOption,
 	type TurnFile,
 	type TurnOptions,
@@ -646,8 +645,6 @@ export async function runCodexTurn(options: TurnOptions): Promise<TurnResult> {
 			runTool(config, options.user, ["memory", "show"]),
 		)
 		const { note, images } = await attach(options.files ?? [])
-		const recalled = memoryNote(memory)
-		const notes = [note, outboxNote(outbox)].filter(Boolean)
 
 		let answer = ""
 		const commentaryItems = new Set<string>()
@@ -827,11 +824,7 @@ export async function runCodexTurn(options: TurnOptions): Promise<TurnResult> {
 			{
 				threadId,
 				input: [
-					text(
-						[recalled, input, ...notes]
-							.filter(Boolean)
-							.join("\n\n"),
-					),
+					text(turnPrompt({ memory, input, files: note, outbox })),
 					...images,
 				],
 			},
