@@ -16,6 +16,7 @@ for (const path of [
 	"src",
 	"web",
 	"runtime",
+	"plugins",
 	"docker",
 	"scripts",
 	"agent-home",
@@ -28,8 +29,11 @@ for (const path of [
 // Tests, deployment-private files and local caches stay out.
 const excluded = [
 	"*.test.ts",
+	"*.test.tsx",
+	"*_test.py",
 	"AGENTS.local.md",
 	"skills.local",
+	"plugins.local",
 	"__pycache__",
 	"*.pyc",
 ]

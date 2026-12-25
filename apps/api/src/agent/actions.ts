@@ -3,8 +3,10 @@
  * person's OK first (slack/approvals.ts), and which ones a restart must not repeat (inflight.ts).
  * Pure, so the rules are easy to read and test; bot-api.ts gathers the inputs.
  */
+import type { ActionRules } from "../plugins/contract"
+
 export type ApiRequest = {
-	/** The first path segment: slack, ms, ado, codecommit, schedule… */
+	/** The first path segment: slack, schedule, or one a plugin answers. */
 	resource: string
 	/** The second: dm, api, request, write, git… */
 	action?: string
@@ -32,8 +34,16 @@ export type Risky = {
 	detail: string
 }
 
-const text = (value: unknown) => (typeof value === "string" ? value : "")
-const escape = (value: string) =>
+/** The rules for requests a plugin answers (plugins/registry.ts sets it); none for laddu's own. */
+let rulesOf: (resource: string) => ActionRules | undefined = () => undefined
+export const useRules = (lookup: typeof rulesOf) => {
+	const before = rulesOf
+	rulesOf = lookup
+	return before
+}
+
+export const text = (value: unknown) => (typeof value === "string" ? value : "")
+export const escape = (value: string) =>
 	value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
 const escapeSlackText = (value: string) =>
 	value
@@ -44,7 +54,7 @@ const escapeSlackUrl = (value: string) =>
 	value.replace(/&(?!(?:amp|lt|gt);)/g, "&amp;")
 const clip = (value: string, max = 600) =>
 	value.length > max ? `${value.slice(0, max)}…` : value
-const quote = (value: string) =>
+export const quote = (value: string) =>
 	escape(clip(value))
 		.split("\n")
 		.map(line => `> ${line}`)
@@ -372,82 +382,9 @@ function plainSlack(
 	return null
 }
 
-/** Graph requests in plain words, from what the path and body say; null for the rest. */
-function plainGraph(
-	method: string,
-	path: string,
-	body: unknown,
-): string | null {
-	const data = (body ?? {}) as Record<string, any>
-	const message = data.message ?? data
-	const recipients = (list: unknown) =>
-		(Array.isArray(list) ? list : [])
-			.map(r => escape(text(r?.emailAddress?.address)))
-			.filter(Boolean)
-			.join(", ")
-	const content = (value: unknown) =>
-		text(value)
-			.replace(/<[^>]+>/g, " ")
-			.replace(/[ \t]+/g, " ")
-			.trim()
-	if (method === "DELETE") {
-		const what = /\/events\//i.test(path)
-			? "a calendar event"
-			: /\/messages\//i.test(path)
-				? "an email"
-				: /\/(drive|items)\//i.test(path)
-					? "a file"
-					: "something"
-		return `Delete ${what} in your Microsoft 365`
-	}
-	if (/(^|\/)sendMail$/i.test(path)) {
-		const to = recipients(message.toRecipients)
-		const subject = text(message.subject)
-		const said = content(message.body?.content)
-		return `Send an email *as you*${to ? ` to ${to}` : ""}${subject ? `, subject "${escape(subject)}"` : ""}${said ? `:\n${quote(said)}` : ""}`
-	}
-	if (/(^|\/)(reply|replyAll|forward)$/i.test(path)) {
-		const kind = /forward$/i.test(path)
-			? "Forward an email"
-			: "Reply to an email"
-		const to = recipients(data.toRecipients ?? message.toRecipients)
-		const said = content(data.comment)
-		return `${kind} *as you*${to ? ` to ${to}` : ""}${said ? `:\n${quote(said)}` : ""}`
-	}
-	if (/(^|\/)(chats|channels)\/[^/]+\/messages/i.test(path)) {
-		const said = content(data.body?.content)
-		return `Send a Teams message *as you*${said ? `:\n${quote(said)}` : ""}`
-	}
-	if (/(^|\/)(invite|grant)$/i.test(path)) {
-		const to = recipients(data.recipients)
-		return `Share a file *as you*${to ? ` with ${to}` : ""}`
-	}
-	if (/(^|\/)createLink$/i.test(path)) return "Make a sharing link for a file"
-	if (/\/messages\/[^/]+\/send$/i.test(path))
-		return "Send a draft email *as you*"
-	return null
-}
-
-const graphPath = (body: Record<string, unknown> | null) =>
-	text(body?.path).split("?")[0]!
-
 /** Slack writes that only touch the person's own view or settings; they don't need an OK. */
 const OWN_SLACK =
 	/^(conversations\.(join|leave|open|close|mark)|users\.(profile\.set|setPresence)|dnd\..+|reactions\..+|reminders\..+|chat\.postEphemeral)$/
-
-/** Graph requests that send, reply, share or invite as the person. */
-const GRAPH_SENDS =
-	/(^|\/)(sendMail|send|reply|replyAll|forward|invite|createLink|grant)$|(^|\/)(chats|channels)\/[^/]+\/messages(\/[^/]+\/replies)?$/i
-
-// Azure Repos also accepts pushes and branch updates through its JSON API.
-function changesRefs(body: Record<string, unknown> | null) {
-	const path = text(body?.path).split(/[?#]/)[0]!
-	try {
-		return /\/(pushes|refs)(?:\/|$)/i.test(decodeURIComponent(path))
-	} catch {
-		return true
-	}
-}
 
 /** Requests that act as the person where others see it, or that can't be undone: null for the rest. */
 export function needsOk(request: ApiRequest): Risky | null {
@@ -470,61 +407,13 @@ export function needsOk(request: ApiRequest): Risky | null {
 				plain ?? `Make a change in Slack *as you* (${escape(method)})`,
 		}
 	}
-	if (resource === "ms" && action === "request") {
-		const method = (text(body?.method) || "GET").toUpperCase()
-		const path = graphPath(body)
-		if (
-			method !== "DELETE" &&
-			!(method === "POST" && GRAPH_SENDS.test(path))
-		)
-			return null
-		const plain = plainGraph(method, path, body?.body)
-		return {
-			label: `${method === "DELETE" ? "delete" : "send or share as them"} in Microsoft 365 (${method} ${path})`,
-			detail:
-				plain ??
-				`${method === "DELETE" ? "Delete something" : "Send or share something"} in your Microsoft 365, *as you*`,
-		}
-	}
-	if (resource === "ado" && action === "write") {
-		const method = (text(body?.method) || "PATCH").toUpperCase()
-		const summary = text(body?.summary) || `${method} ${text(body?.path)}`
-		const change = body?.body as Record<string, unknown> | undefined
-		if (changesRefs(body)) {
-			const target = text(body?.path).split(/[?#]/)[0]!
-			const refs = Array.isArray(change) ? change : change?.refUpdates
-			const names = Array.isArray(refs)
-				? refs.map(ref => text(record(ref).name)).filter(Boolean)
-				: []
-			return {
-				label: "change branches in Azure Repos",
-				detail:
-					"Change branches or tags in Azure Repos as you?\n" +
-					escape(target) +
-					(names.length ? "\n" + escape(names.join(", ")) : ""),
-			}
-		}
-		if (method === "DELETE")
-			return {
-				label: `delete in Azure DevOps (${summary})`,
-				detail: `Delete in Azure DevOps as you: ${escape(summary)}`,
-			}
-		if (
-			text(change?.status).toLowerCase() === "completed" ||
-			change?.autoCompleteSetBy
-		)
-			return {
-				label: `complete (merge) a pull request (${summary})`,
-				detail: `Complete (merge) a pull request in Azure DevOps as you: ${escape(summary)}`,
-			}
-	}
-	return null
+	return rulesOf(resource)?.needsOk?.(request) ?? null
 }
 
 /**
  * Who or what a risky request reaches or changes, so the bot can tell whether the person named it
  * in their own words (askedFor). A person by Slack ID or email, a channel by ID or name, a message
- * by its channel and ts, an Azure DevOps work item or pull request by number, an @channel-style
+ * by its channel and ts, a work item or pull request by number, an @channel-style
  * mention by its group ("here", "subteam^S123").
  */
 export type Target =
@@ -537,7 +426,7 @@ export type Target =
 /** A target, with the names the bot found for it (a person's display and real names…). */
 export type Known = { target: Target; names: string[] }
 
-const record = (value: unknown) =>
+export const record = (value: unknown) =>
 	value && typeof value === "object" && !Array.isArray(value)
 		? (value as Record<string, unknown>)
 		: {}
@@ -610,40 +499,6 @@ function slackTargets(
 	return [...targets, ...notified(JSON.stringify(args))]
 }
 
-function graphTargets(
-	method: string,
-	path: string,
-	body: unknown,
-): Target[] | null {
-	// Deletes, replies, Teams chats and sharing links act on IDs nobody types.
-	if (method !== "POST") return null
-	const data = record(body)
-	const message = record(data.message ?? data)
-	const lists = /(^|\/)sendMail$/i.test(path)
-		? [message.toRecipients, message.ccRecipients, message.bccRecipients]
-		: /(^|\/)forward$/i.test(path)
-			? [
-					data.toRecipients,
-					message.toRecipients,
-					message.ccRecipients,
-					message.bccRecipients,
-				]
-			: /(^|\/)invite$/i.test(path)
-				? [data.recipients]
-				: null
-	if (!lists) return null
-	const emails = lists
-		.flatMap(list => (Array.isArray(list) ? list : []))
-		.map(entry =>
-			text(
-				record(record(entry).emailAddress).address ||
-					record(entry).email,
-			),
-		)
-	if (emails.some(email => !email)) return null
-	return emails.map(email => ({ kind: "person", email }))
-}
-
 /**
  * Everyone and everything a risky request (needsOk) reaches or changes; null when something it
  * acts on can't be named in words (an email's ID, a file, a Teams chat), so the person is asked.
@@ -656,19 +511,7 @@ export function targetsOf(request: ApiRequest): Target[] | null {
 		targets = to && [to, ...notified(text(body?.text))]
 	} else if (resource === "slack" && action === "api")
 		targets = slackTargets(text(body?.method), record(body?.args))
-	else if (resource === "ms" && action === "request")
-		targets = graphTargets(
-			(text(body?.method) || "GET").toUpperCase(),
-			graphPath(body),
-			body?.body,
-		)
-	else if (resource === "ado" && action === "write") {
-		if (changesRefs(body)) return null
-		const number = /\/(?:workitems|pullrequests)\/(\d+)(?:$|[/?])/i.exec(
-			text(body?.path),
-		)?.[1]
-		targets = number ? [{ kind: "item", number }] : null
-	}
+	else targets = rulesOf(resource)?.targetsOf?.(request) ?? null
 	return targets?.length ? targets : null
 }
 
@@ -757,7 +600,6 @@ export function askedFor(
  */
 export function outsideAction(request: ApiRequest): string | null {
 	const { resource, action, method, body } = request
-	const push = method === "POST" && request.path.endsWith("/git-receive-pack")
 	switch (resource) {
 		case "schedule":
 			if (method === "POST" && text(body?.operation) === "history")
@@ -768,10 +610,6 @@ export function outsideAction(request: ApiRequest): string | null {
 					: "added a scheduled task"
 			if (method === "DELETE") return "removed a scheduled task"
 			return null
-		case "ado":
-			if (action === "write")
-				return `changed Azure DevOps: ${text(body?.summary) || `${text(body?.method) || "PATCH"} ${text(body?.path)}`}`
-			return action === "git" && push ? "pushed to Azure Repos" : null
 		case "share": {
 			// Posting a share's card or revoking one: done again on a replay, it would be repeated.
 			if (method !== "POST") return null
@@ -780,16 +618,6 @@ export function outsideAction(request: ApiRequest): string | null {
 			if (action === "revoke") return `stopped sharing ${what}`
 			return action === "skill" || action === "key"
 				? `asked to share ${what} with ${text(body?.to)}`
-				: null
-		}
-		case "codecommit":
-			if (action === "pr") return "opened a CodeCommit pull request"
-			return action === "git" && push ? "pushed to CodeCommit" : null
-		case "ms": {
-			if (action === "upload") return "uploaded a file to Microsoft 365"
-			const verb = (text(body?.method) || "GET").toUpperCase()
-			return action === "request" && verb !== "GET"
-				? `changed Microsoft 365: ${verb} ${graphPath(body)}`
 				: null
 		}
 		case "slack":
@@ -806,7 +634,7 @@ export function outsideAction(request: ApiRequest): string | null {
 				return "changed an event automation"
 			return null
 	}
-	return null
+	return rulesOf(resource)?.outsideAction?.(request) ?? null
 }
 
 /**
@@ -814,10 +642,9 @@ export function outsideAction(request: ApiRequest): string | null {
  * listed here (a new endpoint, a Slack method laddu doesn't know) isn't.
  */
 function onlyReads(request: ApiRequest): boolean {
-	const { resource, action, method, path, body } = request
+	const { resource, action, method, body } = request
 	if (method === "GET" || method === "HEAD") return true
 	const operation = text(body?.operation)
-	const fetch = action === "git" && path.endsWith("/git-upload-pack")
 	switch (resource) {
 		case "schedule":
 			return method === "POST" && ["history", "list"].includes(operation)
@@ -827,18 +654,8 @@ function onlyReads(request: ApiRequest): boolean {
 			if (action === "api") return request.slackRead === true
 			// The agent's own to-do list for the turn, and looking someone up.
 			return action === "todo" || action === "find"
-		case "ms":
-			return (
-				action === "request" &&
-				(text(body?.method) || "GET").toUpperCase() === "GET"
-			)
-		case "ado":
-			// `ado request` refuses anything but reads; writes go through `ado write`.
-			return action === "request" || fetch
-		case "codecommit":
-			return action === "repository" || action === "check" || fetch
 	}
-	return false
+	return rulesOf(resource)?.onlyReads?.(request) ?? false
 }
 
 /**

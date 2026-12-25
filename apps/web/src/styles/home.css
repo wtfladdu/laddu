@@ -682,6 +682,11 @@ main .message .pull {
 	font-weight: 600;
 }
 
+.reach-words p a {
+	text-decoration: underline;
+	text-underline-offset: 3px;
+}
+
 .reach > div {
 	padding-block: 16px;
 	border-top: 1px solid var(--line);

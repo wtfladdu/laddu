@@ -3,8 +3,8 @@
  * Microsoft connection (microsoft.ts). The `ado` command in their container asks the bot API to
  * make requests, signed with the turn's caller credential, so it can only act as the person asking.
  */
-import { relayGit, type ConfirmPush } from "./git-http"
-import * as microsoft from "./microsoft"
+import { relayGit, type ConfirmPush } from "../lib/git-http"
+import * as microsoft from "../lib/microsoft"
 
 type Settings = microsoft.Settings
 type Person = microsoft.Person

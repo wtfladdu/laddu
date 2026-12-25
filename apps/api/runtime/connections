@@ -48,6 +48,9 @@ STATE = DIR / "connections.json"
 CODEX_MCP = DIR / "mcp.toml"
 OPENCODE_MCP = DIR / "opencode.json"
 CLAUDE_MCP = DIR / "claude-mcp.json"
+# MCP servers of the plugins they have on (read-only, from the bot), and the ones last written below.
+PLUGIN_MCP = Path(os.environ.get("LADDU_SHARED_DIR") or "/opt/laddu/shared") / "plugins" / "mcp.json"
+PLUGIN_MCP_USED = DIR / "plugins-mcp.json"
 KEY_NAME = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 MCP_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 # Built in (codex-config.ts, acp-turn.ts).
@@ -88,10 +91,27 @@ def key_value(name):
         return None
 
 
+def plugin_text():
+    try:
+        return PLUGIN_MCP.read_text()
+    except OSError:
+        return "{}"
+
+
+def servers(state, plugins=None):
+    """Theirs and their plugins'; one of theirs wins over a plugin's of the same name."""
+    try:
+        found = json.loads(plugin_text() if plugins is None else plugins)
+    except ValueError:
+        found = {}
+    return {**found, **state["mcp"]}
+
+
 def save(state):
     write_private(STATE, json.dumps(state, indent=2) + "\n")
+    plugins = plugin_text()
     toml, opencode, claude = [], {}, {}
-    for name, server in sorted(state["mcp"].items()):
+    for name, server in sorted(servers(state, plugins).items()):
         toml.append(f"\n[mcp_servers.{name}]")
         if "url" in server:
             toml.append(f"url = {json.dumps(server['url'])}")
@@ -131,29 +151,31 @@ def save(state):
     write_private(CODEX_MCP, ("# Written by `connections`; edits are overwritten.\n" + "\n".join(toml) + "\n") if toml else "")
     write_private(OPENCODE_MCP, json.dumps({"mcp": opencode}, indent=2) + "\n")
     write_private(CLAUDE_MCP, json.dumps({"mcpServers": claude}, indent=2) + "\n")
+    # Last, so `plugins link` runs this again if it was cut short.
+    write_private(PLUGIN_MCP_USED, plugins)
 
 
 def agy_servers(state, keys):
-    servers = {}
-    for name, server in sorted(state["mcp"].items()):
+    found = {}
+    for name, server in sorted(servers(state).items()):
         if "url" in server:
             headers = {header: keys[key] for header, key in (server.get("headers") or {}).items()
                        if key in keys}
             if val := keys.get(server.get("bearer")):
                 headers["Authorization"] = f"Bearer {val}"
-            servers[name] = {"serverUrl": server["url"], "headers": headers}
+            found[name] = {"serverUrl": server["url"], "headers": headers}
         else:
             command, *args = server["command"]
             env = {key: keys[key] for key in (server.get("env") or []) if key in keys}
-            servers[name] = {"command": command, "args": args, "env": env}
-    return servers
+            found[name] = {"command": command, "args": args, "env": env}
+    return found
 
 
 def agy_run(state, key_names, args):
     """Use a private Gemini directory for this turn's MCP config and link back to durable state."""
     turn = os.environ.get("LADDU_TURN", "")
     command = [f"agy[turn={turn}]", *args]
-    if not state["mcp"]:
+    if not servers(state):
         os.execvp("agy", command)
     # The wrapper supplies the names exported from key files. Leave other environment variables out.
     keys = {name: value for name in key_names if (value := os.environ.get(name))}
@@ -325,6 +347,9 @@ def show(state):
     lines.append("MCP servers (yours; the built-in ones aren't listed):")
     lines += [f"  {server['name']}: {server['target']}" + (f" (keys: {', '.join(server['keys'])})" if server["keys"] else "")
               + (f" — {server['note']}" if server["note"] else "") for server in found["mcp"]] or ["  none"]
+    plugins = [name for name in servers({"mcp": {}}) if name not in state["mcp"]]
+    if plugins:
+        lines.append(f"MCP servers from their plugins (`plugins` lists those): {', '.join(sorted(plugins))}")
     lines.append("Accounts signed in on this computer:")
     lines += [f"  {account['name']}: {account['detail']}" + (f" ({account['hint']})" if account.get("hint") else "")
               for account in found["accounts"]] or ["  none found"]
@@ -442,6 +467,8 @@ def main():
     name = args.name
     if args.action == "remove":
         if name not in state["mcp"]:
+            if name in servers(state):
+                sys.exit(f"error: {name} comes from one of their plugins. They can turn it off on the Plugins page.")
             sys.exit(f"error: no MCP server called {name}.")
         del state["mcp"][name]
         save(state)

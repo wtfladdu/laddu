@@ -11,6 +11,9 @@ node_modules/
 # Team skills, per deployment (see apps/api/agent-home/skills/README.md)
 **/skills.local/
 
+# Plugins of this deployment (see docs/PLUGINS.md)
+**/plugins.local/
+
 # Temporary local
 tmp
 

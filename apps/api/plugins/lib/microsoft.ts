@@ -1,6 +1,6 @@
 /**
- * One Microsoft connection per person, shared by Azure DevOps (`ado`) and Microsoft 365 through
- * Microsoft Graph (`ms`: Outlook, Calendar, OneDrive, SharePoint, Teams, Planner).
+ * One Microsoft connection per person, shared by the plugins azure-devops (`ado`) and microsoft-365
+ * (`ms`: Outlook, Calendar, OneDrive, SharePoint, Teams, Planner, through Microsoft Graph).
  *
  * Each person signs in with Microsoft's device code flow: laddu DMs them a code for
  * microsoft.com/devicelogin, polls until they approve, and keeps the tokens here, on the host
@@ -11,16 +11,50 @@
  */
 import type { App } from "@slack/bolt"
 import { decodeJwt } from "jose"
-import type { BotConfig } from "../config"
-import { paths } from "../config"
-import { readJson, writeJsonPrivate } from "../files"
-import { userEmail } from "../slack/context"
-import { sendNotice, systemName, type Where } from "../slack/system"
-import { resumeAfterSignIn } from "../slack/continuations"
+import {
+	isOn,
+	paths,
+	PluginProblem,
+	readJson,
+	rememberToolSignIn,
+	reply,
+	resumeAfterSignIn,
+	sendNotice,
+	systemName,
+	userEmail,
+	writeJsonPrivate,
+	type Account as PluginAccount,
+	type ApiCall,
+	type Person,
+	type Where,
+} from "../../src/plugins/sdk"
 
 type WebClient = App["client"]
-export type Settings = NonNullable<BotConfig["microsoft"]>
-export type Person = { teamId: string; userId: string }
+export type { Person }
+export type Settings = {
+	/** The Entra app registration's client ID, with public client flows on. */
+	clientId: string
+	tenant: string
+	/** Graph permissions asked for at sign-in. */
+	graphScopes: string[]
+}
+
+const GRAPH_SCOPES =
+	"User.Read User.ReadBasic.All Mail.ReadWrite Mail.Send Calendars.ReadWrite Files.ReadWrite.All Sites.ReadWrite.All Chat.ReadWrite ChannelMessage.Send Team.ReadBasic.All Channel.ReadBasic.All Tasks.ReadWrite"
+
+/** The settings both plugins share. */
+export function configure(values: Record<string, string>): Settings {
+	const clientId = values.MICROSOFT_CLIENT_ID
+	if (!clientId)
+		throw new PluginProblem("It still needs the application (client) ID.")
+	return {
+		clientId,
+		tenant: values.MICROSOFT_TENANT || "organizations",
+		graphScopes: (values.MICROSOFT_GRAPH_SCOPES || GRAPH_SCOPES)
+			.split(/[\s,]+/)
+			.filter(Boolean),
+	}
+}
 
 /** The APIs laddu calls, by Entra resource. A token request names one of them. */
 export const RESOURCES = {
@@ -52,7 +86,15 @@ export const NAMES: Record<Resource, string> = {
 	graph: "Microsoft 365",
 	devops: "Azure DevOps",
 }
-const ALL = Object.keys(RESOURCES) as Resource[]
+const PLUGINS: Record<Resource, string> = {
+	graph: "microsoft-365",
+	devops: "azure-devops",
+}
+/** The APIs of the plugins this person has on: one sign-in covers them all. */
+const theirs = (person: Person) =>
+	(Object.keys(RESOURCES) as Resource[]).filter(resource =>
+		isOn(PLUGINS[resource], person),
+	)
 
 export type Account = {
 	refreshToken: string
@@ -250,7 +292,7 @@ export async function connect(
 	const sent = await sendNotice(client, person, where, {
 		icon: ":key:",
 		title: "Connect Microsoft",
-		text: `${systemName()} needs your work account for ${LABELS.graph} and ${LABELS.devops}.${signingIn.has(id) ? " (New code; the earlier one no longer works.)" : ""}`,
+		text: `${systemName()} needs your work account for ${(theirs(person).length ? theirs(person) : [resource]).map(one => LABELS[one]).join(" and ")}.${signingIn.has(id) ? " (New code; the earlier one no longer works.)" : ""}`,
 		steps: [
 			"Open the sign-in page.",
 			"Enter this code, then sign in with your work account:",
@@ -421,7 +463,7 @@ export async function findOrganizations(settings: Settings, person: Person) {
 export async function reach(settings: Settings, person: Person) {
 	const ready: Resource[] = []
 	const missing: { resource: Resource; reason: string }[] = []
-	for (const resource of ALL)
+	for (const resource of theirs(person))
 		try {
 			if ((await account(person))?.tokens[resource]) ready.push(resource)
 			else if (await accessToken(settings, person, resource))
@@ -550,3 +592,78 @@ export async function status(
 	}
 	return `Connected to ${LABELS[resource]} as ${found.name || found.email} (${found.email}).`
 }
+
+/** `ms connect`, `ado disconnect`…: one Microsoft connection for both. Null for other methods. */
+export async function connectionApi(
+	{ request, caller, person, settings, client }: ApiCall<Settings>,
+	resource: Resource,
+): Promise<Response | null> {
+	if (request.method === "POST") {
+		if (caller.scheduled)
+			return reply(403, "A scheduled run can't start a sign-in.")
+		const text = await connect(settings, client, person, resource, {
+			channel: caller.channel,
+			threadTs: caller.threadTs,
+		})
+		rememberToolSignIn(
+			"microsoft",
+			caller,
+			`They've connected their Microsoft account (${NAMES[resource]}). Carry on with their request.`,
+		)
+		return reply(200, text)
+	}
+	if (request.method === "DELETE")
+		return reply(
+			200,
+			(await disconnect(person))
+				? `Disconnected; ${systemName()} no longer keeps their Microsoft sign-in (Azure DevOps and Microsoft 365).`
+				: "They weren't connected.",
+		)
+	return null
+}
+
+/** A failed request, in words for the agent. */
+export function failed(error: unknown, what: string): Response {
+	console.warn(`[${what}]`, error)
+	return reply(
+		502,
+		error instanceof SignInError || error instanceof ConsentError
+			? error.message
+			: `${what} request failed: ${error instanceof Error ? error.message : error}`,
+	)
+}
+
+/** This plugin's row in Settings and on Slack Home. */
+export const signIn = (
+	resource: Resource,
+	about: string,
+): PluginAccount<Settings> => ({
+	name: NAMES[resource],
+	about,
+	async status({ person, settings }) {
+		const found = await account(person)
+		if (!found) return { connected: null }
+		try {
+			// Only this API: the other plugin asks for its own.
+			if (
+				found.tokens[resource] ||
+				(await accessToken(settings, person, resource))
+			)
+				return { connected: found.name || found.email || "Connected" }
+			return { connected: null }
+		} catch (error) {
+			return {
+				connected: null,
+				note:
+					error instanceof ConsentError
+						? "Not approved yet"
+						: "Microsoft didn’t answer; try again soon",
+			}
+		}
+	},
+	connect: ({ settings, client, person, where }) =>
+		connect(settings, client, person, resource, where),
+	disconnect: ({ person }) => disconnect(person),
+	warning:
+		"Microsoft 365 and Azure DevOps share one sign-in, so this signs out of both.",
+})

@@ -1,0 +1,65 @@
+{
+	"id": "microsoft-365",
+	"name": "Microsoft 365",
+	"summary": "Mail, calendar, OneDrive, SharePoint, Teams and Planner, as you.",
+	"about": "Reads and changes only what you can. Sending, replying, sharing and deleting wait for your OK. Sign-ins stay with the bot, outside your computer.",
+	"category": "Work",
+	"site": "microsoft.com",
+	"docs": "https://github.com/wtfladdu/laddu/blob/main/docs/SETUP.md#microsoft-365-and-azure-devops",
+	"scope": "workspace",
+	"setup": [
+		"In Microsoft Entra, register an app and turn on public client flows.",
+		"Give it the delegated Microsoft Graph permissions you want laddu to use.",
+		"Fill in its application (client) ID and directory (tenant) ID.",
+		"Each person signs in with their own work account."
+	],
+	"settings": [
+		{
+			"name": "MICROSOFT_CLIENT_ID",
+			"label": "Application (client) ID",
+			"about": "Of the Entra app registration. Azure DevOps uses the same one.",
+			"for": "workspace",
+			"required": true,
+			"pattern": "^[A-Za-z0-9-]{1,64}$",
+			"invalid": "Copy the Application (client) ID from the app’s Overview page.",
+			"aliases": ["AZURE_DEVOPS_CLIENT_ID"]
+		},
+		{
+			"name": "MICROSOFT_TENANT",
+			"label": "Directory (tenant) ID",
+			"about": "Leave it empty for any work account.",
+			"for": "workspace",
+			"default": "organizations",
+			"pattern": "^[A-Za-z0-9][A-Za-z0-9.-]{0,127}$",
+			"invalid": "Copy the Directory (tenant) ID from the app’s Overview page.",
+			"aliases": ["AZURE_DEVOPS_TENANT"]
+		},
+		{
+			"name": "MICROSOFT_GRAPH_SCOPES",
+			"label": "Graph permissions",
+			"about": "Asked for at sign-in, separated by spaces. Leave it empty for all of them.",
+			"for": "workspace",
+			"pattern": "^[A-Za-z. ,]+$",
+			"invalid": "List permission names, such as Mail.ReadWrite Calendars.ReadWrite."
+		}
+	],
+	"commands": [
+		{
+			"name": "ms",
+			"about": "Outlook, Calendar, OneDrive, SharePoint, Teams and Planner",
+			"doing": {
+				"": "Checking Microsoft 365",
+				"mail": "Checking Outlook",
+				"calendar": "Checking the calendar",
+				"files": "Working with OneDrive and SharePoint",
+				"workbook": "Updating a workbook",
+				"teams": "Checking Teams",
+				"planner": "Checking Planner",
+				"connect": "Setting up Microsoft 365",
+				"disconnect": "Setting up Microsoft 365"
+			}
+		}
+	],
+	"api": ["ms"],
+	"guides": ["instructions.md"]
+}

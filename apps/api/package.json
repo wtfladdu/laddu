@@ -38,6 +38,7 @@
 		"tw-animate-css": "^1.5.0"
 	},
 	"devDependencies": {
+		"@happy-dom/global-registrator": "21.0.4",
 		"@repo/typescript-config": "workspace:*",
 		"@types/bun": "latest",
 		"@types/react": "^19.3.0",

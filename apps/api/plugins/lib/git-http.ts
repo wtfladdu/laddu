@@ -1,3 +1,12 @@
+/** The Git side of plugins that host code: a relay that adds credentials here, never in a container. */
+import type { ApiRequest } from "../../src/plugins/sdk"
+
+/** For their action rules: a push changes something, a fetch only reads. */
+export const pushes = ({ action, method, path }: ApiRequest) =>
+	action === "git" && method === "POST" && path.endsWith("/git-receive-pack")
+export const fetches = ({ action, path }: ApiRequest) =>
+	action === "git" && path.endsWith("/git-upload-pack")
+
 export type ConfirmPush = (
 	repository: string,
 	updates: string[],

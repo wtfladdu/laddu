@@ -15,12 +15,16 @@
 # ~/.agents/skills, a Codex skill root; personal skills live in $CODEX_HOME/skills; skills others
 # shared with them (read-only, /opt/laddu/shared) are linked into ~/.agents/skills/shared unless they
 # already have one of that name (`share link-skills`). The process is named codex[turn=$LADDU_TURN] so a cancelled turn can end exactly this run.
+# `plugins link` puts the commands and MCP servers of the plugins they have on in place, first.
 exec docker exec -i -e LADDU_CALLER -e LADDU_KEY_CHOICE -e LADDU_API -e LADDU_TIMEZONE -e LADDU_AUDIENCE -e LADDU_TURN "$LADDU_CONTAINER" bash -c '
   rm -f "$CODEX_HOME/AGENTS.md" &&
   { cat /opt/laddu/runtime/persona.md
+    if [ -s /opt/laddu/shared/plugins/instructions.md ]; then printf "\n\n"; cat /opt/laddu/shared/plugins/instructions.md; fi
     notes=/opt/laddu/persona-local; [ -d "$notes" ] || notes=/opt/laddu/persona
     if [ -f "$notes/AGENTS.local.md" ]; then printf "\n\n"; cat "$notes/AGENTS.local.md"; fi
   } > "$CODEX_HOME/AGENTS.md" &&
+  mkdir -p "$HOME/.local/bin" && ln -sfn /opt/laddu/runtime/bin/* "$HOME/.local/bin/" &&
+  /opt/laddu/runtime/bin/plugins link &&
   rm -f "$CODEX_HOME/config.toml" &&
   cat /opt/laddu/runtime/config.toml $(ls "$HOME/.laddu/mcp.toml" 2>/dev/null) > "$CODEX_HOME/config.toml" &&
   for key in "$HOME"/.laddu/keys/*; do
@@ -37,7 +41,6 @@ exec docker exec -i -e LADDU_CALLER -e LADDU_KEY_CHOICE -e LADDU_API -e LADDU_TI
       unset "$name" 2>/dev/null || true
     fi
   done &&
-  mkdir -p "$HOME/.local/bin" && ln -sfn /opt/laddu/runtime/bin/* "$HOME/.local/bin/" &&
   mkdir -p "$HOME/.agents/skills" &&
   for pair in laddu:/opt/laddu/persona/skills team:$notes/skills.local; do
     link="$HOME/.agents/skills/${pair%%:*}" source="${pair#*:}"

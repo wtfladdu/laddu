@@ -4,7 +4,7 @@
  * their container asks the bot API to make requests as the person asking; reads and changes run
  * directly, and changes are logged.
  */
-import * as microsoft from "./microsoft"
+import * as microsoft from "../lib/microsoft"
 
 type Settings = microsoft.Settings
 type Person = microsoft.Person

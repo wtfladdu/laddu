@@ -651,13 +651,15 @@ async function wrapperSandbox() {
 	await write("opt/runtime/config.toml", "")
 	await write("home/.laddu/claude-mcp.json", "{}")
 	await Bun.$`mkdir -p ${root}/home/workspace`
-	const share = await Bun.file(
-		new URL("../../runtime/share", import.meta.url),
-	).text()
-	await write(
-		"opt/runtime/bin/share",
-		share.replaceAll("/opt/laddu", `${root}/opt`),
-	)
+	for (const command of ["share", "plugins", "connections"])
+		await write(
+			`opt/runtime/bin/${command}`,
+			(
+				await Bun.file(
+					new URL(`../../runtime/${command}`, import.meta.url),
+				).text()
+			).replaceAll("/opt/laddu", `${root}/opt`),
+		)
 	await write(
 		"bin/docker",
 		`#!/bin/bash
@@ -781,3 +783,115 @@ test.each(SKILL_FOLDERS.slice(1))(
 		}
 	},
 )
+
+/** What each agent reads: its instructions, and where its MCP servers are. */
+const AGENT_FILES = [
+	["codex", ".codex/AGENTS.md", ".codex/config.toml"],
+	["claude", ".claude/CLAUDE.md", ".laddu/claude-mcp.json"],
+	["opencode", ".config/opencode/AGENTS.md", ".laddu/opencode.json"],
+	["agy", ".gemini/AGENTS.md", null],
+] as const
+
+test.each(AGENT_FILES)(
+	"%s gets the commands, servers and instructions of the plugins that are on, and loses them after",
+	async (agent, instructions, servers) => {
+		const { root, start } = await wrapperSandbox()
+		const plugins = `${root}/opt/shared/plugins`
+		const read = (path: string) => Bun.file(`${root}/home/${path}`).text()
+		const run = async () =>
+			expect(await start(agent, "x", [])).toMatchObject({
+				code: 0,
+				stderr: "",
+			})
+		try {
+			// One of their own that has the same name as a plugin's.
+			await Bun.write(
+				`${root}/home/.laddu/connections.json`,
+				JSON.stringify({
+					mcp: { mine: { url: "https://mine.example.com" } },
+				}),
+			)
+			await Bun.write(`${plugins}/instructions.md`, "## Linear")
+			await Bun.write(`${plugins}/bin/linear`, "#!/bin/sh\necho hi\n")
+			await Bun.$`chmod +x ${plugins}/bin/linear`
+			await Bun.write(
+				`${plugins}/mcp.json`,
+				JSON.stringify({
+					linear: {
+						url: "https://linear.example.com",
+						bearer: "LINEAR_API_KEY",
+					},
+					mine: { url: "https://plugin.example.com" },
+				}),
+			)
+			await run()
+			expect(await read(instructions)).toContain("persona\n\n## Linear")
+			expect(
+				(await Bun.$`${root}/home/.local/bin/linear`.text()).trim(),
+			).toBe("hi")
+			if (servers) {
+				const found = await read(servers)
+				expect(found).toContain("https://linear.example.com")
+				expect(found).toContain("https://mine.example.com")
+				expect(found).not.toContain("https://plugin.example.com")
+			}
+
+			await Bun.$`rm ${plugins}/bin/linear`
+			await Bun.write(`${plugins}/instructions.md`, "")
+			await Bun.write(`${plugins}/mcp.json`, "{}")
+			await run()
+			expect(await read(instructions)).toBe("persona")
+			expect(
+				(await Bun.$`ls ${root}/home/.local/bin`.text()).split("\n"),
+			).not.toContain("linear")
+			if (servers) {
+				const found = await read(servers)
+				expect(found).not.toContain("https://linear.example.com")
+				expect(found).toContain("https://mine.example.com")
+			}
+		} finally {
+			await Bun.$`rm -rf ${root}`.quiet()
+		}
+	},
+	15_000,
+)
+
+test("`plugins` tells the agent what's on, and who can turn on the rest", async () => {
+	const dir = (await Bun.$`mktemp -d`.text()).trim()
+	const plugin = (name: string, more: object) => ({
+		id: name.toLowerCase(),
+		name,
+		summary: `${name} things`,
+		commands: [],
+		keys: [],
+		on: false,
+		who: "them",
+		...more,
+	})
+	await Bun.write(
+		`${dir}/plugins/index.json`,
+		JSON.stringify([
+			plugin("Azure", {
+				on: true,
+				commands: [{ name: "ado", about: "Boards" }],
+			}),
+			plugin("Linear", { keys: ["LINEAR_API_KEY"] }),
+			plugin("AWS", { who: "admin" }),
+		]),
+	)
+	const command = Bun.fileURLToPath(
+		new URL("../../runtime/plugins", import.meta.url),
+	)
+	const list = () =>
+		Bun.$`sh ${command}`.env({ ...Bun.env, LADDU_SHARED_DIR: dir }).text()
+	expect(await list()).toBe(`On:
+  Azure: Azure things
+    \`ado\`: Boards
+Off, and theirs to turn on on the Plugins page:
+  Linear: Linear things
+    needs LINEAR_API_KEY
+Off until an admin turns them on there:
+  AWS: AWS things
+`)
+	await Bun.$`rm -rf ${dir}`.quiet()
+})

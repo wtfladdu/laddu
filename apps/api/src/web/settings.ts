@@ -1,7 +1,7 @@
 /**
  * The web app's Settings page: the agent and its model, the bot's name and picture for this person,
  * and what they've connected. Connecting ChatGPT, Claude and Antigravity happens on the page; Slack
- * and Microsoft send their link by DM, as from the Home tab.
+ * and plugins' services send their link by DM, as from the Home tab.
  */
 import { codexAccount, signIn, signOut, useCodexKey } from "../agent/account"
 import { AGENTS, isAgent } from "../agent/agents"
@@ -37,7 +37,7 @@ import {
 	savePicture,
 	setAppearance,
 } from "../appearance"
-import * as microsoft from "../integrations/microsoft"
+import { accountsFor, accountStates } from "../plugins/registry"
 import {
 	agentFor,
 	forAgent,
@@ -110,19 +110,23 @@ type Connection = {
 	/** How: a code to enter there, a code or a key to paste here, or a link by DM. */
 	how: "code" | "paste" | "key" | "dm"
 	key: boolean
+	/** Whose icon it has. */
+	plugin?: string
+	/** What else stops working when it's disconnected. */
+	warning?: string
 }
 
 async function connections(
 	{ config }: Deps,
 	person: Person,
 ): Promise<{ connections: Connection[] }> {
-	const [codex, claude, agy, opencode, slack, account] = await Promise.all([
+	const [codex, claude, agy, opencode, slack, plugins] = await Promise.all([
 		codexAccount(config, person).catch(() => null),
 		claudeAccount(config, person).catch(() => null),
 		agyAccount(config, person).catch(() => null),
 		openCodeAccount(config, person).catch(() => null),
 		config.slackSignIn ? slackAccount.connection(person) : null,
-		config.microsoft ? microsoft.account(person) : null,
+		accountStates(person),
 	])
 	const line = (...parts: (string | null | undefined)[]) =>
 		parts.filter(Boolean).join(" · ") || "Connected"
@@ -188,34 +192,18 @@ async function connections(
 			how: "dm",
 			key: false,
 		})
-	if (config.microsoft) {
-		const { ready, missing } = account
-			? await microsoft.reach(config.microsoft, person)
-			: { ready: [], missing: [] }
-		found.push({
-			id: "graph",
-			name: "Microsoft",
-			about: "Microsoft 365 and Azure DevOps",
-			connected: ready.length
-				? line(
-						account?.name || account?.email,
-						ready.map(one => microsoft.NAMES[one]).join(" and "),
-					)
-				: null,
-			how: "dm",
-			key: false,
-		})
-		if (ready.length)
-			for (const { resource } of missing)
-				found.push({
-					id: resource,
-					name: microsoft.NAMES[resource],
-					about: "Not approved yet",
-					connected: null,
-					how: "dm",
-					key: false,
-				})
-	}
+	for (const { account, connected, note } of plugins)
+		if (account.connect)
+			found.push({
+				id: account.id,
+				name: account.name,
+				about: note ?? account.about,
+				connected,
+				how: "dm",
+				key: false,
+				plugin: account.plugin,
+				...(account.warning ? { warning: account.warning } : {}),
+			})
 	return { connections: found }
 }
 
@@ -315,19 +303,17 @@ export const settingsApi = answering("settings", {
 							null,
 						)
 					return
-				case "graph":
-				case "devops":
-					if (config.microsoft)
-						await microsoft.connect(
-							config.microsoft,
-							client,
-							person,
-							input.id,
-							null,
-						)
-					return
 			}
-			throw new Problem("No such connection.", 404)
+			const account = accountsFor(person).find(
+				({ id }) => id === input.id,
+			)
+			if (!account?.connect) throw new Problem("No such connection.", 404)
+			await account.connect({
+				person,
+				settings: account.settings,
+				client,
+				where: null,
+			})
 		},
 		/** The code Claude's or Google's page showed them. It works once, right or wrong. */
 		async paste({ config }, person, input) {
@@ -405,10 +391,17 @@ export const settingsApi = answering("settings", {
 					return signOutOpenCode(config, person)
 				case "slack":
 					return void (await slackAccount.disconnect(client, person))
-				case "graph":
-					return void (await microsoft.disconnect(person))
 			}
-			throw new Problem("No such connection.", 404)
+			const account = accountsFor(person).find(
+				({ id }) => id === input.id,
+			)
+			if (!account?.disconnect)
+				throw new Problem("No such connection.", 404)
+			await account.disconnect({
+				person,
+				settings: account.settings,
+				client,
+			})
 		},
 		async "remove-tool"({ config }, person, input) {
 			await runTool(config, person, [

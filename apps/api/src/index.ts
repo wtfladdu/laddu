@@ -8,6 +8,7 @@ import {
 } from "./agent/containers"
 import { startDesktopGateway, startDesktopReaper } from "./agent/desktop"
 import { loadBotConfig } from "./config"
+import { loadPlugins } from "./plugins/registry"
 import { loadApprovals } from "./slack/approvals"
 import { recognizeOwnMessages, userFirstName } from "./slack/context"
 import { registerForwarding } from "./slack/forwarding"
@@ -29,6 +30,7 @@ import { findBotPicture } from "./web/bot-picture"
 import { keysApi } from "./web/keys"
 import { logosApi } from "./web/logos"
 import { memoryApi } from "./web/memory"
+import { pluginsApi } from "./web/plugins"
 import { settingsApi } from "./web/settings"
 import { skillsApi } from "./web/skills"
 import { SlackAutomations } from "./slack/automations"
@@ -42,6 +44,8 @@ if (config.reasoningEffort === "low")
 		'[config] CODEX_REASONING_EFFORT is "low"; multi-step Codex turns may stop early. Prefer "medium" or higher.',
 	)
 
+// None is needed: a broken one is reported and left out.
+await loadPlugins(config)
 // Per-user containers from one runtime image.
 const runtime = `docker (${await prepareDocker(config)})`
 // Socket Mode: Slack connects over a websocket, so no public URL is needed.
@@ -66,7 +70,7 @@ const slack = {
 	}),
 	forms: new SlackForms(app.client),
 }
-// For laddu's commands that need the bot (`schedule`, `ado`): on the Docker bridge, where
+// For laddu's commands that need the bot (`schedule`, a plugin's): on the Docker bridge, where
 // containers can reach it.
 startBotApi(await bridgeGateway(), { config, client: app.client, slack })
 // Container names carry the person's first name, for whoever looks at `docker ps`.
@@ -125,6 +129,7 @@ if (config.desktop || slackSignIn || picturesWork()) {
 				logosApi,
 				automationsApi,
 				memoryApi,
+				pluginsApi,
 				settingsApi,
 			]) {
 				const answer = await api(request, path, person, deps)

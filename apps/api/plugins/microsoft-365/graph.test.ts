@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test"
 import * as graph from "./graph"
-import * as microsoft from "./microsoft"
+import * as microsoft from "../lib/microsoft"
 
 const settings: microsoft.Settings = {
 	clientId: "test-client",
@@ -360,4 +360,12 @@ test("a read never carries a body, which would be refused before it's sent", asy
 			).status,
 		).toBe(200)
 	expect(bodies).toEqual([undefined, undefined, undefined, undefined])
+})
+
+test("the `ms` command's own tests pass", async () => {
+	const { exitCode, stderr } = await Bun.$`python3 -B ms_test.py`
+		.cwd(import.meta.dir)
+		.quiet()
+		.nothrow()
+	expect(exitCode, stderr.toString()).toBe(0)
 })

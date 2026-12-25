@@ -11,7 +11,7 @@ const { callerCredential, startBotApi } = await import("./bot-api")
 const { withReaction } = await import("./bot-api")
 const { sendDesktopLink } = await import("./desktop")
 const { oauthCallback } = await import("../slack/user-tokens")
-const microsoft = await import("../integrations/microsoft")
+const microsoft = await import("../../plugins/lib/microsoft")
 const {
 	clearApprovals,
 	forgetWords,
@@ -101,6 +101,15 @@ const slackFeatures = {
 	}),
 	forms: new SlackForms(client, `${dataDir}/forms.json`),
 }
+// Set up in the environment, as on bots from before plugins: they're on without anyone doing anything.
+const pluginEnv = {
+	MICROSOFT_CLIENT_ID: "test-ms-client",
+	CODECOMMIT_PROFILES: `${caller.userId}=test-aws`,
+	AWS_CLI_PATH: `${dataDir}/aws`,
+}
+Object.assign(Bun.env, pluginEnv)
+const { loadPlugins } = await import("../plugins/registry")
+await loadPlugins({ localDir: dataDir })
 const api = startBotApi("127.0.0.1", {
 	client,
 	slack: slackFeatures,
@@ -111,15 +120,6 @@ const api = startBotApi("127.0.0.1", {
 			tailnetUsers: new Map<string, string>(),
 		},
 		slackSignIn: settings,
-		microsoft: {
-			clientId: "test-ms-client",
-			tenant: "organizations",
-			graphScopes: [],
-		},
-		codeCommit: {
-			profiles: { [caller.userId]: "test-aws" },
-			cli: `${dataDir}/aws`,
-		},
 	} as unknown as BotConfig,
 })
 const credential = callerCredential(caller)
@@ -132,6 +132,7 @@ beforeEach(() => {
 	slackCalls.length = 0
 })
 afterAll(async () => {
+	for (const name of Object.keys(pluginEnv)) delete Bun.env[name]
 	await Bun.$`rm -rf ${dataDir}`.quiet()
 })
 
@@ -576,7 +577,14 @@ test("coding tasks share cached repos, isolate worktrees and update PRs in both 
 			{ preconnect: nativeFetch.preconnect },
 		),
 	)
-	const ado = Bun.fileURLToPath(new URL("../../runtime/ado", import.meta.url))
+	// As in their container: every command of the plugins they have on, in one folder.
+	const { layoutFor } = await import("../plugins/layout")
+	for (const [path, text] of await layoutFor(caller))
+		if (path.startsWith("bin/")) {
+			await Bun.write(`${dataDir}/${path}`, text)
+			await Bun.$`chmod +x ${dataDir}/${path}`.quiet()
+		}
+	const ado = `${dataDir}/bin/ado`
 	const env = {
 		...Bun.env,
 		LADDU_API: api.url,
@@ -1019,9 +1027,7 @@ else if (action === "create-pull-request") {
 `,
 		)
 		await Bun.$`chmod 755 ${`${dataDir}/aws`}`.quiet()
-		const code = Bun.fileURLToPath(
-			new URL("../../runtime/code", import.meta.url),
-		)
+		const code = `${dataDir}/bin/code`
 		const awsClone = await checked([
 			"python3",
 			code,
@@ -1620,6 +1626,101 @@ test("a scheduled run's request that isn't a known read counts as outside, whate
 	} finally {
 		watching.stop()
 	}
+})
+
+test("a plugin someone turned off answers nothing for them, not even what waited for their OK", async () => {
+	const { turnOn, turnOnForAll } = await import("../plugins/registry")
+	const { watchScheduled } = await import("../inflight")
+	const send = (
+		path: string,
+		body: object,
+		who = caller,
+		scheduled = false,
+	) =>
+		fetch(`${api.url}${path}`, {
+			method: "POST",
+			headers: {
+				"content-type": "application/json",
+				"x-laddu-caller": callerCredential({ ...who, scheduled }),
+			},
+			body: JSON.stringify(body),
+		})
+	const upstream = spyOn(globalThis, "fetch")
+	const remove = { method: "DELETE", path: "me/events/1" }
+	const account = spyOn(microsoft, "accessToken").mockResolvedValue("token")
+	const answer = async (response: Response) =>
+		((await response.json()) as { text: string }).text
+	try {
+		expect((await send("/ms/request", remove)).status).toBe(428)
+		const value = JSON.stringify(posts.at(-1)?.blocks)
+		expect(value).toContain("Delete a calendar event")
+
+		await turnOn(caller, "microsoft-365", false)
+		const watching = watchScheduled(
+			sessionKey(caller.channel, caller.threadTs, caller.userId),
+		)
+		const refused = await send("/ms/request", remove, caller, true)
+		expect(refused.status).toBe(403)
+		expect(await answer(refused)).toContain(
+			"turned the Microsoft 365 plugin off",
+		)
+		// Nothing was done, so nothing stops the run from starting over.
+		expect(watching.actions).toEqual([])
+		watching.stop()
+		// Someone else still has it, and so does this person's other plugin.
+		const other = { ...caller, userId: "U00000003" }
+		expect((await send("/ms/request", remove, other)).status).toBe(428)
+		expect((await send("/ado/nothing", {})).status).toBe(404)
+		await turnOnForAll(caller, "aws-codecommit", false)
+		const gone = await send("/codecommit/check", {})
+		expect(gone.status).toBe(403)
+		expect(await answer(gone)).toContain("An admin can turn it on")
+		expect(
+			upstream.mock.calls.filter(([url]) =>
+				String(url).includes("graph.microsoft.com"),
+			),
+		).toEqual([])
+	} finally {
+		await turnOn(caller, "microsoft-365", true)
+		await turnOnForAll(caller, "aws-codecommit", true)
+		upstream.mockRestore()
+		account.mockRestore()
+	}
+})
+
+test("with no plugins at all the bot answers its own requests, and nothing else", async () => {
+	const send = (path: string, method = "GET") =>
+		fetch(`${api.url}${path}`, {
+			method,
+			headers: { "x-laddu-caller": credential },
+		})
+	await loadPlugins({ localDir: dataDir }, { dir: `${dataDir}/no-plugins` })
+	try {
+		expect((await send("/schedule")).status).toBe(200)
+		expect((await send("/slack/status")).status).toBe(200)
+		for (const path of ["/ms/status", "/ado/status", "/codecommit/pr"])
+			expect((await send(path)).status).toBe(404)
+	} finally {
+		await loadPlugins({ localDir: dataDir })
+	}
+	expect((await send("/ms/nothing")).status).toBe(404)
+	expect((await send("/ms/status")).status).toBe(200)
+})
+
+test("core never imports a plugin, so it can't need one", async () => {
+	const src = Bun.fileURLToPath(new URL("../", import.meta.url))
+	const found: string[] = []
+	for await (const path of new Bun.Glob("**/*.ts").scan({ cwd: src }))
+		if (
+			!path.endsWith(".test.ts") &&
+			new Bun.Transpiler({ loader: "ts" })
+				.scanImports(await Bun.file(`${src}${path}`).text())
+				.some(({ path }) =>
+					/plugins\/(lib|aws-|azure-|kde-|microsoft-)/.test(path),
+				)
+		)
+			found.push(path)
+	expect(found).toEqual([])
 })
 
 test("slack react is scoped to one successful attempt, even in the same thread", async () => {

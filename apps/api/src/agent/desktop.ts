@@ -55,7 +55,7 @@ const COOKIE = "laddu_session"
 /** The web app's pages (apps/api/web/app.tsx). */
 const APP_PAGES = new Set(
 	["computer", "skills", "automations", "keys", "memory", "groups"]
-		.concat("settings")
+		.concat("plugins", "settings")
 		.map(page => `/${page}`),
 )
 /** Where the Computer page frames the viewer; its own files and socket are relative to this. */
@@ -1100,7 +1100,7 @@ export function startDesktopGateway(
 					return Response.redirect(first, 303)
 				if (
 					APP_PAGES.has(url.pathname) ||
-					/^\/skills\/[a-z0-9-]+$/.test(url.pathname)
+					/^\/(skills|plugins)\/[a-z0-9-]+$/.test(url.pathname)
 				)
 					return new Response(await appPage(), {
 						headers: {

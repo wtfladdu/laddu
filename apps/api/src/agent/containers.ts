@@ -6,7 +6,8 @@
 import type { BotConfig } from "../config"
 import { instance, paths } from "../config"
 import { writePrivate } from "../files"
-import { extrasOf, hasTool, renderPersona } from "./persona"
+import { layOut } from "../plugins/layout"
+import { extrasOf, renderPersona } from "./persona"
 import { ensureRuntimeImage } from "./runtime-image"
 import { codexConfig } from "./codex-config"
 import { botApiUrl } from "./bot-api"
@@ -62,12 +63,11 @@ export async function prepareDocker(config: BotConfig): Promise<string> {
 	// Copied, not linked: the mount can't follow a symlink out of runtimeDir. Cleared first so
 	// renamed or removed commands don't linger.
 	await Bun.$`rm -rf ${runtimeDir}/bin`.quiet()
-	const extras = extrasOf(config)
 	await Bun.write(
 		`${runtimeDir}/persona.md`,
 		renderPersona(
 			await Bun.file(`${config.workdir}/AGENTS.md`).text(),
-			extras,
+			extrasOf(config),
 		),
 		{ createPath: true },
 	)
@@ -88,7 +88,6 @@ export async function prepareDocker(config: BotConfig): Promise<string> {
 		cwd: TOOLS_DIR,
 		onlyFiles: true,
 	})) {
-		if (!hasTool(name, extras)) continue
 		await Bun.write(
 			`${runtimeDir}/bin/${name}`,
 			Bun.file(`${TOOLS_DIR}/${name}`),
@@ -240,6 +239,13 @@ export function ensureContainer(
 	const task = (async () => {
 		if (!imageTag)
 			throw new Error("prepareDocker() must run before ensureContainer()")
+		// Their agent runs without them rather than not at all.
+		await layOut({ teamId, userId }).catch(error =>
+			console.warn(
+				`[plugins] couldn't update ${teamId}-${userId}'s folder:`,
+				error,
+			),
+		)
 		const name = containerName(
 			teamId,
 			userId,
