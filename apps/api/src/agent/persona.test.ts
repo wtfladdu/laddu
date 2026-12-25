@@ -12,6 +12,7 @@ test("a bot without the extras isn't told about them, nor given their commands",
 		/\bAzure DevOps\b|Microsoft 365|CodeCommit|`ado|`ms /,
 	)
 	expect(plain).not.toContain("## Your computer")
+	expect(plain).not.toContain("laddu-artifact")
 	expect(plain).not.toContain("<!--")
 	// What everyone has is still there.
 	for (const heading of ["## Memory", "## Skills", "## Scheduled tasks"])
@@ -26,7 +27,7 @@ test("each extra brings its own part back, and with all of them nothing is lost"
 	expect(render("codecommit")).toContain("## Coding tasks")
 	expect(render("codecommit")).not.toContain("## Microsoft 365")
 	expect(hasTool("code", new Set(["codecommit"]))).toBe(true)
-	const all = render("microsoft", "codecommit", "desktop")
+	const all = render("microsoft", "codecommit", "desktop", "artifacts")
 	for (const line of persona.split("\n"))
 		if (!line.startsWith("<!--")) expect(all).toContain(line)
 })

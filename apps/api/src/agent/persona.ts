@@ -5,7 +5,7 @@
  */
 import type { BotConfig } from "../config"
 
-export type Extra = "microsoft" | "codecommit" | "desktop"
+export type Extra = "microsoft" | "codecommit" | "desktop" | "artifacts"
 
 /** What this bot is set up with. */
 export const extrasOf = (config: BotConfig): Set<Extra> =>
@@ -13,6 +13,7 @@ export const extrasOf = (config: BotConfig): Set<Extra> =>
 		...(config.microsoft ? ["microsoft" as const] : []),
 		...(config.codeCommit ? ["codecommit" as const] : []),
 		...(config.desktop ? ["desktop" as const] : []),
+		...(config.artifacts ? ["artifacts" as const] : []),
 	])
 
 /** Commands (runtime/) that only do something with one of these set up. */
@@ -20,6 +21,7 @@ export const TOOL_NEEDS: Record<string, Extra[]> = {
 	ado: ["microsoft"],
 	ms: ["microsoft"],
 	code: ["microsoft", "codecommit"],
+	"laddu-artifact": ["artifacts"],
 }
 
 export const hasTool = (name: string, extras: Set<Extra>) =>

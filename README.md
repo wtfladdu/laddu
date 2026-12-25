@@ -24,6 +24,8 @@ host your team trusts.
 
 - Read the thread or channel it's tagged in, and the Slack links and files people share.
 - Search the web, run code, and send back real files: CSVs, charts, Word, Excel, PDF and slides.
+- Publish reports, dashboards and charts as web pages, with a link anyone can open until you take it
+  down.
 - Remember each person, and search its past conversations with them.
 - Use its own desktop with a browser. You can watch it work and take over.
 - Run reminders and recurring tasks ("every Monday at 9, summarize #sales").
