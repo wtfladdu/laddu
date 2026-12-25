@@ -105,7 +105,8 @@ apps/
                        needs undici's `ping`, which Bun's undici lacks)
     agent-home/        AGENTS.md = bot persona (mounted read-only into containers); an optional,
                        git-ignored AGENTS.local.md holds per-deployment private instructions,
-                       appended to the persona every turn. skills/ = built-in skills;
+                       appended to the persona every turn. guides/ = how to use each tool, printed
+                       by `guide <topic>` when the agent needs it; skills/ = built-in skills;
                        skills.local/ (git-ignored) = the deployment's team skills
     runtime/           commands for Codex (Python, stdlib): `memory` (per-user memory),
                        `skills` (the Home tab's view of personal skills), `recall` (search past conversations), `schedule` (scheduled tasks),
@@ -332,7 +333,8 @@ there's [desktop-kde](https://github.com/wtfladdu/desktop-kde), which used to be
 Laddu's core is Slack, agents, isolation, and generic ways to extend them: skills, keys and MCP
 servers. The integrations below predate that and stay for those who use them, but new services belong
 in a skill or an MCP server. A bot that isn't set up with one has none of its commands, and its agents
-aren't told about it: `agent/persona.ts` leaves out those parts of `agent-home/AGENTS.md`.
+aren't told about it: `agent/persona.ts` leaves out those parts of `agent-home/AGENTS.md` and its
+guides.
 
 Per person, never shared: each person connects their own account, and laddu only sees what that
 account can. Tokens stay on the host; containers reach an integration through the bot API with the
@@ -650,6 +652,25 @@ Times are checked before they're saved: `--at` must be a real date and wall-cloc
 zone, and each cron field must be in range (minute 0-59, hour 0-23, day 1-31, month 1-12,
 weekday 0-7), ranges and lists included, with steps of at least 1.
 
+## What the model reads
+
+Everything laddu says to an agent is paid for on every model call, so it's kept small and in an order
+providers can cache:
+
+1. **The persona** (`agent-home/AGENTS.md`), the same for every turn and person: who laddu works for,
+   how to reply, the safety rules, and one line per tool. Nothing in it changes between turns.
+2. **Guides** (`agent-home/guides/`), read with `guide <topic>` only by conversations that need them.
+   A rule that protects people stays in the persona, since an agent may not open the guide.
+3. **The turn's message** (`turnPrompt` in `agent/turn.ts`, `slack/context.ts`), after all that: where
+   it is and for whom, the new Slack messages, and the request. Follow-ups leave out what the
+   conversation has: unchanged memory and laddu's own last answer. A thread, linked conversation or
+   mentioned channel over 48,000 characters keeps its newest messages (and a thread its first) and
+   says how to read the rest.
+
+`bun scripts/bench/tokens.ts` in `apps/api` counts all of it by section, `harness.ts` beside it shows
+what the real CLIs send and how much a provider can reuse, and `agent/tokens.test.ts` fails when a
+budget is passed or something that changes gets into the persona.
+
 ## Memory, skills and reliability
 
 Adapted from [Hermes Agent](https://github.com/nousresearch/hermes-agent) (MIT, Nous Research).
@@ -658,8 +679,10 @@ Adapted from [Hermes Agent](https://github.com/nousresearch/hermes-agent) (MIT, 
   they are, how they like answers; 1,375 chars) and `~/memory/MEMORY.md` (Codex's notes; 2,200
   chars). Codex edits them with the `memory` command (`runtime/memory`, copied into the runtime
   mount and linked into `~/.local/bin`), which enforces the caps and refuses entries that look
-  like prompt injection. The bot loads them into the first turn of every new Codex thread, in a
-  `<memory-context>` block; resumed threads already have them. When to save is in the persona.
+  like prompt injection. The bot reads them every turn and puts them in the turn's
+  `<memory-context>` block. While they stay the same, a follow-up only says so; they're sent whole
+  again every fifth turn, and after the agent summarizes its conversation. When to save is in the
+  persona.
 - **Searchable past conversations.** After each turn the bot logs the Slack messages and the reply
   to `~/history/history.db` (SQLite FTS5) on the user's volume; Codex searches it with `recall`
   (`search`, `recent`, `show`). Raw messages, no summaries in between. (Not called `history`:

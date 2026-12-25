@@ -34,11 +34,11 @@ import {
 	collectOutbox,
 	containerWorkspace,
 	loadMemory,
-	memoryNote,
+	memoryGiven,
 	newTurnId,
-	outboxNote,
 	saveAttachments,
 	turnEnv,
+	turnPrompt,
 	type ModelOption,
 	type TurnFile,
 	type TurnOptions,
@@ -698,9 +698,13 @@ export async function runClaudeTurn(options: TurnOptions): Promise<TurnResult> {
 	try {
 		await say([
 			text(
-				[memoryNote(memory), options.input, note, outboxNote(outbox)]
-					.filter(Boolean)
-					.join("\n\n"),
+				turnPrompt({
+					threadId: options.threadId,
+					memory,
+					input: options.input,
+					files: note,
+					outbox,
+				}),
 			),
 			...images,
 		])
@@ -730,6 +734,7 @@ export async function runClaudeTurn(options: TurnOptions): Promise<TurnResult> {
 		let waitingForHelpers = false
 		let sessionId = options.threadId ?? ""
 		let failure: string | undefined
+		let summarized = false
 		let result: ClaudeEvent | undefined
 		const known = models
 			.peek(key(user))
@@ -767,6 +772,7 @@ export async function runClaudeTurn(options: TurnOptions): Promise<TurnResult> {
 			}
 			if (event.type === "system") {
 				if (event.model) updateModel(event.model)
+				if (event.subtype === "compact_boundary") summarized = true
 				if (event.subtype === "api_retry") {
 					const notice = claudeRetryNotice(event)
 					console.warn(
@@ -858,6 +864,7 @@ export async function runClaudeTurn(options: TurnOptions): Promise<TurnResult> {
 				throw new LostSessionError(detail)
 			throw new Error(detail || "Claude Code couldn't finish the turn")
 		}
+		memoryGiven(sessionId, summarized ? null : memory)
 		const { files, skipped } = await collectOutbox(await listOutbox())
 		return {
 			threadId: sessionId,

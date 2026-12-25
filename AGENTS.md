@@ -3,6 +3,7 @@
 - Bun-only: use Bun APIs (`Bun.file`, `Bun.write`, `Bun.serve`, `Bun.spawn`, `Bun.env`, `Bun.$`, ...) and web standards; never import `node:*` modules or use Node globals (`process`, `Buffer`) when Bun or the web platform covers it.
 - Env files: always quote values, `ABC="xyz"`.
 - Forward `LADDU_AUDIENCE` through every provider's Docker wrapper. Missing Slack metadata must stay `unknown`. Treating it as public exposes private history across conversations, and matching unknown audiences together exposes unrelated threads.
+- Keep `agent-home/AGENTS.md` to what any turn can need, and free of anything that changes between turns. It's sent on every model call, and a time, name or channel in it stops providers from reusing their cache. How to use one tool goes in `agent-home/guides/`; rules that protect people stay in `AGENTS.md`, because an agent may never open the guide.
 - Treat interrupted-turn checkpoints as context only. Restoring the original request into approval words would let a bare tag authorize a write. Record outside actions before dispatch so a crash cannot replay them.
 - Change an agent's skills folder only through `share link-skills`. One person's turns share the folder and can start together, so clearing and relinking it makes another start fail or run without its skills.
 - Keep consecutive Slack answer chunks together, including the final suffix. A plan or task update between them makes Slack start a new rich-text block and can turn half a URL into a clickable link.

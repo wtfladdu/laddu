@@ -31,11 +31,11 @@ import {
 	collectOutbox,
 	containerWorkspace,
 	loadMemory,
-	memoryNote,
+	memoryGiven,
 	newTurnId,
-	outboxNote,
 	saveAttachments,
 	turnEnv,
+	turnPrompt,
 	type ModelOption,
 	type TurnFile,
 	type TurnOptions,
@@ -398,14 +398,13 @@ export async function runOpenCodeTurn(
 			onThread: options.onThread,
 			prompt: [
 				text(
-					[
-						memoryNote(memory),
-						options.input,
-						note,
-						outboxNote(outbox),
-					]
-						.filter(Boolean)
-						.join("\n\n"),
+					turnPrompt({
+						threadId: options.threadId,
+						memory,
+						input: options.input,
+						files: note,
+						outbox,
+					}),
 				),
 				...images,
 			],
@@ -437,6 +436,7 @@ export async function runOpenCodeTurn(
 			throw error
 		})
 		.finally(() => watch.kill())
+	memoryGiven(result.sessionId, memory)
 	const { files, skipped } = await collectOutbox(await listOutbox())
 	return {
 		threadId: result.sessionId,

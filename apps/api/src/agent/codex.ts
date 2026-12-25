@@ -30,11 +30,11 @@ import {
 	collectOutbox,
 	containerWorkspace,
 	loadMemory,
-	memoryNote,
+	memoryGiven,
 	newTurnId,
-	outboxNote,
 	saveAttachments,
 	turnEnv as makeTurnEnv,
+	turnPrompt,
 	type ModelOption,
 	type TurnFile,
 	type TurnOptions,
@@ -646,14 +646,13 @@ export async function runCodexTurn(options: TurnOptions): Promise<TurnResult> {
 			runTool(config, options.user, ["memory", "show"]),
 		)
 		const { note, images } = await attach(options.files ?? [])
-		const recalled = memoryNote(memory)
-		const notes = [note, outboxNote(outbox)].filter(Boolean)
 
 		let answer = ""
 		const commentaryItems = new Set<string>()
 		let lastError: string | null = null
 		let lastUsageLimit = false
 		let lastAuthError = false
+		let summarized = false
 		// Subscribed before the turn starts, so no event is missed.
 		unlistenStderr = server.listenStderr(line => {
 			if (finished) return
@@ -696,6 +695,7 @@ export async function runCodexTurn(options: TurnOptions): Promise<TurnResult> {
 					case "item/started":
 					case "item/completed": {
 						const raw = params.item as Record<string, unknown>
+						if (raw?.type === "contextCompaction") summarized = true
 						if (raw?.type !== "userMessage") retries.clear()
 						if (
 							method === "item/started" &&
@@ -828,9 +828,13 @@ export async function runCodexTurn(options: TurnOptions): Promise<TurnResult> {
 				threadId,
 				input: [
 					text(
-						[recalled, input, ...notes]
-							.filter(Boolean)
-							.join("\n\n"),
+						turnPrompt({
+							threadId: options.threadId,
+							memory,
+							input,
+							files: note,
+							outbox,
+						}),
 					),
 					...images,
 				],
@@ -894,6 +898,7 @@ export async function runCodexTurn(options: TurnOptions): Promise<TurnResult> {
 			throw new Error(
 				ended.error ?? `Codex ended the turn (${ended.status})`,
 			)
+		memoryGiven(threadId, summarized ? null : memory)
 		const { files, skipped } = await collectOutbox(await listOutbox())
 		return {
 			threadId,

@@ -6,7 +6,7 @@
 import type { BotConfig } from "../config"
 import { instance, paths } from "../config"
 import { writePrivate } from "../files"
-import { extrasOf, hasTool, renderPersona } from "./persona"
+import { extrasOf, hasTool, writePersona } from "./persona"
 import { ensureRuntimeImage } from "./runtime-image"
 import { codexConfig } from "./codex-config"
 import { botApiUrl } from "./bot-api"
@@ -63,14 +63,7 @@ export async function prepareDocker(config: BotConfig): Promise<string> {
 	// renamed or removed commands don't linger.
 	await Bun.$`rm -rf ${runtimeDir}/bin`.quiet()
 	const extras = extrasOf(config)
-	await Bun.write(
-		`${runtimeDir}/persona.md`,
-		renderPersona(
-			await Bun.file(`${config.workdir}/AGENTS.md`).text(),
-			extras,
-		),
-		{ createPath: true },
-	)
+	await writePersona(config.workdir, runtimeDir, extras)
 	// TypeScript helpers are imported by runtime commands from the read-only runtime mount. They
 	// stay outside bin so they cannot be mistaken for user-facing shell commands.
 	for await (const name of new Bun.Glob("*.ts").scan({

@@ -83,6 +83,7 @@ export function commandTitle(command: string): string {
 	)
 		return "Looking through files"
 	if (/^(mkdir|cp|mv|rm|touch|ln)$/.test(program)) return "Organizing files"
+	if (program === "guide") return "Checking how to do this"
 	if (program === "git") return "Working with git"
 	if (program === "slack" && /^\s*slack\s+todo\s/.test(command))
 		return "Updating the to-do list"
