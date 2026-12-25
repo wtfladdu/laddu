@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""
+Publish a web page (a report, dashboard, chart or small tool) at a link people can open in their
+browser, for the person you're working for. Anyone with the link can open it, without signing in.
+
+  laddu-artifact publish PATH [--title "…"] [--expires 30d|never] [--update ID]
+                       PATH: an .html file, or a folder with an index.html and the files it uses.
+                       Prints the link to put in your reply. --update ID replaces one of theirs at
+                       the same link, so change a page this way instead of publishing another
+  laddu-artifact list [--all]
+                       what's published from this conversation; --all: from their others too
+  laddu-artifact remove ID
+                       takes it down: its link stops working at once
+
+A page works on its own: scripts, styles and fonts come from its own folder, from
+cdn.jsdelivr.net, cdnjs.cloudflare.com or unpkg.com (fonts from Google Fonts too); pictures and data
+only from its own folder or inline. It can't call other sites or keep anything in the browser
+(localStorage, cookies). Up to 200 files, 20 MB in all; hidden files are left out.
+"""
+import argparse
+import base64
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+API = os.environ.get("LADDU_API")
+CALLER = os.environ.get("LADDU_CALLER")
+MAX_FILES = 200
+MAX_BYTES = 20 * 1024 * 1024
+
+
+def call(method, path, body=None):
+    if not API or not CALLER:
+        sys.exit("error: publishing isn't available here (no connection to the bot in this turn).")
+    request = urllib.request.Request(
+        f"{API}{path}",
+        method=method,
+        data=json.dumps(body).encode() if body is not None else None,
+        headers={"x-laddu-caller": CALLER, "content-type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=180) as response:
+            print(json.load(response)["text"])
+    except urllib.error.HTTPError as error:
+        try:
+            message = json.load(error)["text"]
+        except Exception:
+            message = f"HTTP {error.code}"
+        sys.exit(f"error: {message}")
+    except urllib.error.URLError as error:
+        sys.exit(f"error: couldn't reach the bot ({error.reason}).")
+
+
+def alone(page):
+    """One file goes up without its neighbours, so a page that uses them would come out broken."""
+    used = re.findall(r"""(?:src|href)\s*=\s*["']([^"'#?:]+)["']""", page.read_text(errors="replace"))
+    missing = sorted({name for name in used if (page.parent / name).is_file()})
+    if missing:
+        sys.exit(
+            f"error: {page.name} uses {', '.join(missing[:5])}. Put them in one folder with the page as index.html "
+            "and publish the folder, or make them part of the page."
+        )
+
+
+def collect(given):
+    """Path in the page → file. A link to something outside the folder could publish a key: refused."""
+    path = Path(given)
+    if path.is_file():
+        if path.suffix.lower() not in (".html", ".htm"):
+            sys.exit(f"error: {given} isn't an HTML page. Make one that shows it, then publish that.")
+        alone(path)
+        return {"index.html": path}
+    if not path.is_dir():
+        sys.exit(f"error: no file or folder {given}.")
+    root = path.resolve()
+    found = {}
+    for folder, names, files in os.walk(path):
+        names[:] = sorted(name for name in names if not name.startswith("."))
+        for name in [*names, *sorted(files)]:
+            file = Path(folder, name)
+            if not name.startswith(".") and not file.resolve().is_relative_to(root):
+                sys.exit(f"error: {file} links to something outside the folder. Copy in what the page needs.")
+        for name in sorted(files):
+            file = Path(folder, name)
+            if not name.startswith(".") and file.is_file():
+                found[file.relative_to(path).as_posix()] = file
+    return found
+
+
+def publish(args):
+    files = collect(args.path)
+    if len(files) > MAX_FILES:
+        sys.exit(f"error: that's {len(files)} files; publish up to {MAX_FILES}. Is this the built page's folder?")
+    if sum(file.stat().st_size for file in files.values()) > MAX_BYTES:
+        sys.exit(f"error: that's over {MAX_BYTES // 1024 // 1024} MB. Make its pictures or data smaller.")
+    body = {
+        "files": [{"path": name, "data": base64.b64encode(file.read_bytes()).decode()} for name, file in files.items()]
+    }
+    if args.title:
+        body["title"] = args.title
+    if args.expires:
+        days = re.fullmatch(r"(\d+)d?", args.expires)
+        if not days and args.expires != "never":
+            sys.exit('error: give --expires in days, like 30d, or "never".')
+        body["days"] = int(days[1]) if days else None
+    call("POST", f"/artifacts/{ident(args.update)}" if args.update else "/artifacts", body)
+
+
+def ident(value):
+    if not re.fullmatch(r"[a-z2-7]{26}", value):
+        sys.exit("error: give the page's ID, from `laddu-artifact list`.")
+    return value
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="laddu-artifact", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+    publishing = commands.add_parser("publish")
+    publishing.add_argument("path", help="an .html file, or a folder with an index.html")
+    publishing.add_argument("--title")
+    publishing.add_argument("--expires", help='days it stays up, like 30d, or "never"')
+    publishing.add_argument("--update", metavar="ID", help="replace this page, at the same link")
+    listing = commands.add_parser("list")
+    listing.add_argument("--all", action="store_true")
+    commands.add_parser("remove").add_argument("id")
+    args = parser.parse_args()
+
+    if args.command == "publish":
+        publish(args)
+    elif args.command == "list":
+        call("GET", "/artifacts?all=1" if args.all else "/artifacts")
+    else:
+        call("DELETE", f"/artifacts/{ident(args.id)}")
+
+
+if __name__ == "__main__":
+    main()

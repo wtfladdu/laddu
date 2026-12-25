@@ -782,6 +782,10 @@ export function outsideAction(request: ApiRequest): string | null {
 				? `asked to share ${what} with ${text(body?.to)}`
 				: null
 		}
+		case "artifacts":
+			if (method === "POST")
+				return action ? "updated a published page" : "published a page"
+			return method === "DELETE" ? "removed a published page" : null
 		case "codecommit":
 			if (action === "pr") return "opened a CodeCommit pull request"
 			return action === "git" && push ? "pushed to CodeCommit" : null

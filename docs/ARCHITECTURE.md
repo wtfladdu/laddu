@@ -49,6 +49,8 @@ apps/
       attribution.ts   harness/model/effort/speed footer labels, active-turn tracking and context blocks
       appearance.ts    the name and picture each person gives laddu (Home tab or `appearance`),
                        on every message it posts for them; pictures served by the gateway
+      artifacts.ts     pages people's agents publish at a link: whose they are, when they end, and
+                       where their files are (this machine or an S3 bucket)
       inflight.ts      turns in progress, so a restart can resume them, and what each already did outside
       agent/agents.ts  the agents a person can pick, and the one entry point for a turn
       agent/turn.ts    what every agent shares: turn inputs/result, env, workspace, outbox, memory
@@ -66,7 +68,8 @@ apps/
       agent/learning.ts turn log + background review (memory, personal skills)
       agent/tools.ts   runs runtime/ commands in a user's container
       agent/bot-api.ts API for container commands that need the bot (`schedule`, `ado`, `ms`,
-                       `slack`, `desktop link`, `appearance`, `share`), signed per turn
+                       `slack`, `desktop link`, `appearance`, `share`, `laddu-artifact`),
+                       signed per turn
       agent/desktop.ts laddu's computer, bot side: signed watch/control links, viewer gateway, idle stop
       scheduler.ts     scheduled tasks: store, cron/time-zone maths, 30-second check
       integrations/microsoft.ts one Microsoft sign-in per person: device code, tokens per API
@@ -111,7 +114,7 @@ apps/
                        `skills` (the Home tab's view of personal skills), `recall` (search past conversations), `schedule` (scheduled tasks),
                        `ado` (Azure DevOps), `code` (Azure Repos / CodeCommit coding tasks), `connections` (the person's keys,
                        their own MCP servers and accounts signed in on the container; the Home tab lists them),
-                       `ms` (Microsoft 365), `share` (sharing skills and keys), `slack` (Slack Free tools and event rules), `desktop` (laddu's computer:
+                       `ms` (Microsoft 365), `share` (sharing skills and keys), `laddu-artifact` (publishing pages), `slack` (Slack Free tools and event rules), `desktop` (laddu's computer:
                        starts it, and serves Codex the tools that drive it, over MCP), `tailnet`
                        (the container on the person's Tailscale network)
     docker/Dockerfile  per-user runtime image (Debian + the SDK's own codex build)
@@ -307,8 +310,42 @@ memory when it's first opened (`src/web/app.ts`), so there's no build step.
   automation means sharing editing: it keeps running as one person, who approves new instructions
   from anyone else, here or on the card in Slack. Claude and Antigravity are connected by pasting a
   code on the page and ChatGPT by entering one on theirs; Slack and Microsoft send a link by DM.
+- **Artifacts** (`src/web/artifacts.ts`, `web/artifacts.tsx`): the pages their agent published for
+  them, to open, copy the link of, or delete. See below.
 - **Other sites** can't act through someone's session: anything but a read, and every websocket,
   must come from this address, and no other site may frame it.
+
+### Published pages (artifacts)
+
+`laddu-artifact publish <file.html or folder>` puts a page at a link for anyone to open, without
+signing in (`src/artifacts.ts`). The `artifacts` skill holds the design advice and a starting page,
+so turns that don't publish anything don't read it.
+
+- **Links.** `<address>/a/<id>/`, where the ID is 130 random bits, so having the link is what lets
+  someone in. `--update` keeps the link. A page stays up for `ARTIFACTS_EXPIRE_DAYS` (90) after it
+  was last published, unless `--expires` says otherwise. A wrong, expired or removed link gets one
+  and the same answer.
+- **Whose.** `.data/artifacts.json` records each page's owner, conversation and end. Only the owner's
+  turns and session can list, change or remove it. `laddu-artifact list` shows only what was
+  published from the conversation it runs in, and counts the rest: a private one's titles and links
+  don't belong in a channel. An hourly sweep deletes files whose page has ended.
+- **Stores.** A store writes, reads and removes files; there are two. This machine
+  (`.data/artifacts/`) needs no setup. With `ARTIFACTS_S3_BUCKET` they go to any S3-compatible
+  bucket, which can stay private, since the gateway reads from it. Each update gets a new folder, so
+  nobody sees half of one.
+- **Kept apart from the web app** (`src/web/artifact-policy.ts`). An agent wrote these pages, perhaps
+  after reading something hostile, and by default they're on the web app's own address. So
+  everything under `/a/` is sent with a CSP `sandbox` that lacks `allow-same-origin`: the page gets
+  an origin of its own, with no access to cookies or storage, no session on its requests, and no way
+  to read `/api`. **Adding `allow-same-origin` would let any published page act as whoever opens
+  it.** Scripts may come from the page or three CDNs. Requests, forms and pictures can't go to other
+  sites. A page can still send its reader elsewhere, as any link can.
+- **An address of their own** (`ARTIFACTS_PUBLIC_URL`), pointed at the same gateway, serves pages and
+  nothing else. It also stops a page from borrowing the web app's name in the address bar.
+- **Straight from the bucket** (`ARTIFACTS_S3_PUBLIC_URL`): links skip the gateway. A bucket can't send
+  laddu's headers, so the pages carry the policy inside them, which can't include the sandbox. The
+  other host is what protects the web app then, so the bot refuses to start if it's the same one.
+  An update overwrites the files in place, and a page only counts as removed once they're deleted.
 
 ### The person's own computers
 

@@ -78,6 +78,81 @@ export function interactionForwarding(value: string, secret: string) {
 	return { routes, secret }
 }
 
+export type ArtifactSettings = {
+	/** The address the gateway serves published pages at. */
+	publicUrl: string
+	/** That address's host when it's only for them, so nothing else is served there. */
+	ownHost: string | null
+	/** How long they stay up unless asked otherwise; 0: until they're removed. */
+	days: number
+	/** Where their files go instead of this machine. */
+	s3: {
+		bucket: string
+		accessKeyId: string
+		secretAccessKey: string
+		endpoint?: string
+		region?: string
+		/** The bucket's own public address: links go straight there, not through the gateway. */
+		publicUrl?: string
+	} | null
+}
+
+/** ARTIFACTS_*: where published pages are kept and what their links look like; null when off. */
+export function artifactSettings(
+	env: Record<string, string | undefined>,
+	dashboardUrl: string,
+): ArtifactSettings | null {
+	const read = (name: string) => env[name]?.trim() || undefined
+	if ((read("ARTIFACTS") ?? "true") !== "true") return null
+	const address = (name: string) => {
+		const value = read(name)
+		if (!value) return undefined
+		if (!/^https?:\/\//.test(value) || !URL.canParse(value))
+			throw new Error(`${name} must be an http(s) address.`)
+		return value.replace(/\/+$/, "")
+	}
+	const own = address("ARTIFACTS_PUBLIC_URL")
+	if (own && new URL(own).pathname !== "/")
+		throw new Error("ARTIFACTS_PUBLIC_URL can't have a path.")
+	const days = Number(read("ARTIFACTS_EXPIRE_DAYS") ?? "90")
+	if (!Number.isInteger(days) || days < 0 || days > 3650)
+		throw new Error(
+			"ARTIFACTS_EXPIRE_DAYS must be a whole number of days, up to 3650; 0 keeps pages until they're removed.",
+		)
+	const bucket = read("ARTIFACTS_S3_BUCKET")
+	const accessKeyId = read("ARTIFACTS_S3_ACCESS_KEY_ID")
+	const secretAccessKey = read("ARTIFACTS_S3_SECRET_ACCESS_KEY")
+	const s3Url = address("ARTIFACTS_S3_PUBLIC_URL")
+	if (bucket && !(accessKeyId && secretAccessKey))
+		throw new Error(
+			"ARTIFACTS_S3_BUCKET needs ARTIFACTS_S3_ACCESS_KEY_ID and ARTIFACTS_S3_SECRET_ACCESS_KEY.",
+		)
+	// A bucket can't send the headers that keep a page away from laddu's cookies; its address has to.
+	if (s3Url && new URL(s3Url).hostname === new URL(dashboardUrl).hostname)
+		throw new Error(
+			"ARTIFACTS_S3_PUBLIC_URL must be on another host than DESKTOP_PUBLIC_URL, or published pages could act as whoever opens them.",
+		)
+	return {
+		publicUrl: own ?? dashboardUrl,
+		ownHost:
+			own && new URL(own).host !== new URL(dashboardUrl).host
+				? new URL(own).host
+				: null,
+		days,
+		s3:
+			bucket && accessKeyId && secretAccessKey
+				? {
+						bucket,
+						accessKeyId,
+						secretAccessKey,
+						endpoint: address("ARTIFACTS_S3_ENDPOINT"),
+						region: read("ARTIFACTS_S3_REGION"),
+						publicUrl: s3Url,
+					}
+				: null,
+	}
+}
+
 const dataDir = fromAppRoot(optional("DATA_DIR", ".data"))
 
 /** Settings needed by every entrypoint. */
@@ -199,6 +274,8 @@ export function loadBotConfig() {
 		 */
 		desktop: optional("DESKTOP", "true") === "true",
 		desktopViewer,
+		/** Pages people's agents publish at a link (artifacts.ts); null when off. */
+		artifacts: artifactSettings(Bun.env, desktopViewer.publicUrl),
 		/** Minutes without actions or viewers before a desktop is stopped (files and logins stay). */
 		desktopIdleMinutes: Number(optional("DESKTOP_IDLE_MINUTES", "10")),
 		workdir,

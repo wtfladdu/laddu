@@ -218,6 +218,50 @@ To try it without a domain, `cloudflared tunnel --url http://localhost:6900` pri
 Keep `DESKTOP_VIEWER_HOST` on `127.0.0.1`: every request needs a signed-in person, but the tunnel or
 proxy is what should face the network. `DESKTOP="false"` turns the computer off.
 
+### Pages people publish (artifacts)
+
+laddu can publish a report, dashboard or chart as a web page and reply with its link. It works with
+nothing to set up: pages are kept in `.data/artifacts/` and served at `DESKTOP_PUBLIC_URL/a/…`. Anyone
+with a link can open the page without signing in, so links only work for others once that address is
+public (above). `ARTIFACTS="false"` turns it off.
+
+Pages can't reach the web app or anyone's session, even on its address. To keep them off that address
+altogether, which is better when others will see it, point a second hostname at the same port
+(6900), passing the `Host` header on as Caddy and Cloudflare tunnels do:
+
+```sh
+ARTIFACTS_PUBLIC_URL="https://pages.example.net"
+```
+
+**In a bucket.** Any S3-compatible storage (AWS S3, Cloudflare R2, MinIO…). The key needs to read,
+write and delete objects under `a/`. The bucket can stay private: laddu still serves the pages.
+
+```sh
+ARTIFACTS_S3_BUCKET="laddu-pages"
+ARTIFACTS_S3_REGION="ap-south-1"
+ARTIFACTS_S3_ENDPOINT="https://<account>.r2.cloudflarestorage.com"  # leave out for AWS
+ARTIFACTS_S3_ACCESS_KEY_ID="..."
+ARTIFACTS_S3_SECRET_ACCESS_KEY="..."
+```
+
+**Straight from the bucket or its CDN.** If objects can be read publicly, links can go there, such as
+`https://s3.laddu.wtf/a/<id>/index.html`:
+
+```sh
+ARTIFACTS_S3_PUBLIC_URL="https://s3.laddu.wtf"
+```
+
+- Allow public reads of objects, but not listing: a list of the bucket is a list of every link.
+- Use a domain that shares no parent with the web app's (not `pages.example.com` beside
+  `laddu.example.com`), or have the CDN add the header
+  `Content-Security-Policy: sandbox allow-scripts allow-forms allow-modals allow-downloads allow-popups allow-popups-to-escape-sandbox`.
+  Without either, a page can set cookies for the parent domain. laddu refuses to start if the host is
+  the web app's own.
+- Don't let the CDN cache `a/*` for long: a deleted page stays up until its cached copy expires.
+
+Pages already published stay in the store they were published to, so keep the bucket's settings until
+those have expired.
+
 ### A small server
 
 For about 4 GB of memory, leave out the computer and let a few people's requests run at a time:
@@ -418,6 +462,13 @@ The service decides who may click: `ALLOWED_SLACK_USERS` doesn't apply.
 | `DESKTOP_TAILNET_PORT`   | viewer port + 1         | The gateway's local port for `tailscale serve`; only it should reach this one                                    |
 | `DESKTOP_TAILNET_USERS`  | nobody                  | `U0123=name@github,…`: Slack member → Tailscale login. Their links point to the tailnet address (much faster than a tunnel), which also opens for them without a link|
 | `DESKTOP_IDLE_MINUTES`   | `10`                    | A desktop with no actions and no viewers this long is stopped (files and logins stay)                            |
+| `ARTIFACTS` | `true` | `false`: people can't publish pages; see "Pages people publish" above |
+| `ARTIFACTS_PUBLIC_URL` | `DESKTOP_PUBLIC_URL` | Another address of this gateway, only for published pages |
+| `ARTIFACTS_EXPIRE_DAYS` | `90` | How long a page stays up after it was last published; `0`: until it's removed |
+| `ARTIFACTS_S3_BUCKET` | none (this machine) | Keeps pages in an S3-compatible bucket; needs the two keys below |
+| `ARTIFACTS_S3_ACCESS_KEY_ID`, `ARTIFACTS_S3_SECRET_ACCESS_KEY` | none | Read, write and delete under `a/` in the bucket |
+| `ARTIFACTS_S3_ENDPOINT`, `ARTIFACTS_S3_REGION` | AWS | For other providers, or a bucket's region |
+| `ARTIFACTS_S3_PUBLIC_URL` | none | The bucket's own public address: links go straight there. Must be on another host than the web app |
 | `DATA_DIR`               | `.data`                 | Credentials, sessions, the bot's `CODEX_HOME`                                                                    |
 | `APP_NAME`               | `slack-codex-bot`       | Name shown on the ChatGPT consent screen at first registration                                                   |
 

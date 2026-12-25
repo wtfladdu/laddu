@@ -1,8 +1,8 @@
 /**
  * A small API for laddu's commands inside a container that need the bot itself: `schedule`, `ado`
  * (Azure DevOps) and `ms` (Microsoft 365), whose tokens stay here, `slack` (find people, DM
- * them as the person or from laddu, ask them questions), `desktop link` and `appearance`
- * (the name and picture they give laddu).
+ * them as the person or from laddu, ask them questions), `desktop link`, `appearance`
+ * (the name and picture they give laddu) and `laddu-artifact` (pages they publish).
  *
  * Each Codex turn gets a caller credential signed by this process: who the turn runs for and the
  * Slack thread it came from. The command sends it back, so a request can only act as that person,
@@ -21,6 +21,14 @@ import {
 	setAppearance,
 	type Appearance,
 } from "../appearance"
+import {
+	ArtifactError,
+	artifactUrl,
+	listArtifacts,
+	publishArtifact,
+	removeArtifact,
+	type Artifact,
+} from "../artifacts"
 import { formatAttribution, getTurnAttribution } from "../attribution"
 import type { BotConfig } from "../config"
 import { attributionEnabled, configFor } from "../preferences"
@@ -1047,6 +1055,96 @@ async function handleAppearance(
 	)
 }
 
+const day = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium" })
+const until = ({ expiresAt }: Artifact) =>
+	expiresAt === null
+		? "until it's removed"
+		: `until ${day.format(new Date(expiresAt))}`
+
+/** `laddu-artifact`: pages published at a link anyone can open (artifacts.ts). */
+async function handleArtifacts(
+	request: Request,
+	caller: Caller,
+	id: string | undefined,
+	deps: Deps,
+): Promise<Response> {
+	const settings = deps.config.artifacts
+	if (!settings)
+		return reply(501, "Publishing pages is turned off on this bot.")
+	const person = { teamId: caller.teamId, userId: caller.userId }
+	try {
+		if (request.method === "GET") {
+			// What they published elsewhere isn't for everyone in this conversation.
+			const all = await listArtifacts(person)
+			const shown = new URL(request.url).searchParams.has("all")
+				? all
+				: all.filter(({ channel }) => channel === caller.channel)
+			const hidden = all.length - shown.length
+			return reply(
+				200,
+				[
+					...shown.map(
+						artifact =>
+							`${artifact.id}  ${artifact.title}  ${artifactUrl(settings, artifact)}  (up ${until(artifact)})`,
+					),
+					...(shown.length ? [] : ["Nothing published from here."]),
+					...(hidden
+						? [
+								`${hidden} more published from other conversations: --all lists them, only if they ask for those here.`,
+							]
+						: []),
+				].join("\n"),
+			)
+		}
+		if (request.method === "DELETE" && id) {
+			const { title } = await removeArtifact(settings, person, id)
+			return reply(200, `Removed "${title}": its link no longer works.`)
+		}
+		if (request.method !== "POST")
+			return reply(405, "Use publish, list or remove.")
+		const input = await request.json().catch(() => null)
+		const files =
+			object(input) && Array.isArray(input.files) ? input.files : []
+		if (
+			!object(input) ||
+			files.some(
+				file =>
+					!object(file) ||
+					typeof file.path !== "string" ||
+					typeof file.data !== "string",
+			)
+		)
+			return reply(400, "Give files, each with a path and data.")
+		const artifact = await publishArtifact(settings, person, {
+			files: (files as { path: string; data: string }[]).map(file => ({
+				path: file.path,
+				bytes: Uint8Array.fromBase64(file.data),
+			})),
+			title: typeof input.title === "string" ? input.title : undefined,
+			days: input.days as number | null | undefined,
+			channel: caller.channel,
+			update: id,
+		})
+		const url = artifactUrl(settings, artifact)
+		return reply(
+			200,
+			[
+				`${id ? "Updated" : "Published"} "${artifact.title}": ${url}`,
+				`ID ${artifact.id}. Anyone with the link can open it, without signing in, ${until(artifact)}.`,
+				/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])[:/]/.test(url)
+					? "This bot has no public address (DESKTOP_PUBLIC_URL), so the link only opens on the machine it runs on: say so, and send the file too."
+					: "Put the link in your reply.",
+			].join("\n"),
+		)
+	} catch (error) {
+		if (error instanceof ArtifactError)
+			return reply(error.status, error.message)
+		if (error instanceof SyntaxError)
+			return reply(400, "A file's data isn't base64.")
+		return failed(error, "Publishing")
+	}
+}
+
 type Deps = {
 	config: BotConfig
 	client: App["client"]
@@ -1152,6 +1250,8 @@ function dispatch(
 		return handleSlack(request, caller, id, deps, attribution)
 	if (resource === "appearance")
 		return handleAppearance(request, caller, id, deps)
+	if (resource === "artifacts")
+		return handleArtifacts(request, caller, id, deps)
 	if (resource === "keys" && id === "request")
 		return handleKeyRequest(request, caller, deps)
 	if (resource === "desktop" && id === "link")

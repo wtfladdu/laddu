@@ -110,6 +110,12 @@ const api = startBotApi("127.0.0.1", {
 			publicUrl: "https://desktop.example.com",
 			tailnetUsers: new Map<string, string>(),
 		},
+		artifacts: {
+			publicUrl: "https://desktop.example.com",
+			ownHost: null,
+			days: 90,
+			s3: null,
+		},
 		slackSignIn: settings,
 		microsoft: {
 			clientId: "test-ms-client",
@@ -1677,4 +1683,92 @@ test("slack react is scoped to one successful attempt, even in the same thread",
 		}),
 	).rejects.toThrow("stopped")
 	expect((await react(stale, "eyes")).status).toBe(403)
+})
+
+test("laddu-artifact publishes a folder, updates it, lists it and takes it down", async () => {
+	const folder = `${dataDir}/page`
+	const run = async (as: typeof caller, ...args: string[]) => {
+		const process = Bun.spawn(
+			[
+				"python3",
+				new URL("../../runtime/laddu-artifact", import.meta.url)
+					.pathname,
+				...args,
+			],
+			{
+				env: {
+					PATH: Bun.env.PATH,
+					LADDU_API: api.url,
+					LADDU_CALLER: callerCredential(as),
+				},
+				stdout: "pipe",
+				stderr: "pipe",
+			},
+		)
+		const said =
+			(await process.stdout.text()) + (await process.stderr.text())
+		return { ok: (await process.exited) === 0, said }
+	}
+	const { openArtifact } = await import("../artifacts")
+	const artifacts = {
+		publicUrl: "https://desktop.example.com",
+		ownHost: null,
+		days: 90,
+		s3: null,
+	}
+	const read = async (id: string, path = "") =>
+		(await openArtifact(artifacts, id, path))?.body.text()
+
+	await Bun.write(
+		`${folder}/index.html`,
+		'<title>Sales</title><img src="chart.png">',
+	)
+	await Bun.write(`${folder}/chart.png`, "png")
+	await Bun.write(`${folder}/.env`, 'KEY="secret"')
+
+	// On its own the page would come out without its picture.
+	const alone = await run(caller, "publish", `${folder}/index.html`)
+	expect(alone.ok).toBe(false)
+	expect(alone.said).toContain("uses chart.png")
+
+	const made = await run(caller, "publish", folder, "--expires", "7d")
+	expect(made.said).toMatch(
+		/^Published "Sales": https:\/\/desktop\.example\.com\/a\/[a-z2-7]{26}\/\n/,
+	)
+	const id = made.said.match(/ID ([a-z2-7]{26})/)![1]!
+	expect(await read(id, "chart.png")).toBe("png")
+	expect(await read(id, ".env")).toBeUndefined()
+
+	await Bun.write(`${folder}/index.html`, "<title>Sales, March</title>")
+	expect(
+		(await run(caller, "publish", folder, "--update", id)).said,
+	).toStartWith(
+		`Updated "Sales, March": https://desktop.example.com/a/${id}/`,
+	)
+
+	// In another conversation, that it exists is all that's said unless they ask.
+	const elsewhere = { ...caller, channel: "C00000009" }
+	const there = (await run(elsewhere, "list")).said
+	expect(there).toContain("1 more published")
+	expect(there).not.toContain("Sales")
+	expect((await run(elsewhere, "list", "--all")).said).toContain(id)
+	expect((await run(caller, "list")).said).toContain("Sales, March")
+
+	// Someone else's turn can't touch it.
+	const other = { ...caller, userId: "U00000002" }
+	expect((await run(other, "remove", id)).ok).toBe(false)
+	expect((await run(other, "publish", folder, "--update", id)).ok).toBe(false)
+	expect(await read(id)).toContain("March")
+
+	expect((await run(caller, "remove", id)).said).toContain(
+		"its link no longer works",
+	)
+	expect(await read(id)).toBeUndefined()
+
+	// A link in the folder could point at a key.
+	await Bun.write(`${dataDir}/key`, "secret")
+	await Bun.$`ln -s ${dataDir}/key ${folder}/notes.txt`
+	const linked = await run(caller, "publish", folder)
+	expect(linked.ok).toBe(false)
+	expect(linked.said).toContain("outside the folder")
 })

@@ -1,5 +1,6 @@
 import { App, LogLevel } from "@slack/bolt"
 import { picturesWork, servePicturesAt } from "./appearance"
+import { startArtifactSweep } from "./artifacts"
 import {
 	bridgeGateway,
 	nameContainersWith,
@@ -24,6 +25,7 @@ import { startBotApi } from "./agent/bot-api"
 import { startScheduler } from "./scheduler"
 import { BunSocketModeReceiver } from "./slack/socket-mode"
 import { oauthCallback } from "./slack/user-tokens"
+import { artifactsApi } from "./web/artifacts"
 import { automationsApi } from "./web/automations"
 import { findBotPicture } from "./web/bot-picture"
 import { keysApi } from "./web/keys"
@@ -77,7 +79,8 @@ findBotPicture(async () => {
 })
 const { slackSignIn } = config
 servePicturesAt(config.desktopViewer.publicUrl)
-if (config.desktop || slackSignIn || picturesWork()) {
+if (config.artifacts) startArtifactSweep(config.artifacts)
+if (config.desktop || config.artifacts || slackSignIn || picturesWork()) {
 	// laddu's Home tab in the Slack app, for the gateway's pages to send people back to.
 	const appId = await app.client.bots
 		.info({ bot: auth.bot_id! })
@@ -126,6 +129,7 @@ if (config.desktop || slackSignIn || picturesWork()) {
 				automationsApi,
 				memoryApi,
 				settingsApi,
+				artifactsApi,
 			]) {
 				const answer = await api(request, path, person, deps)
 				if (answer) return answer

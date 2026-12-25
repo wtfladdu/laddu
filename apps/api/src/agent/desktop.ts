@@ -17,6 +17,7 @@ import { readJson, writeJsonPrivate } from "../files"
 import { refreshHome } from "../slack/home"
 import { noticeMessage, systemName } from "../slack/system"
 import { appFile, appPage } from "../web/app"
+import { artifactPage } from "../web/artifact-pages"
 import { favicon, faviconLinks } from "../web/favicon"
 import { botPicture } from "../web/bot-picture"
 import {
@@ -55,7 +56,7 @@ const COOKIE = "laddu_session"
 /** The web app's pages (apps/api/web/app.tsx). */
 const APP_PAGES = new Set(
 	["computer", "skills", "automations", "keys", "memory", "groups"]
-		.concat("settings")
+		.concat("settings", "artifacts")
 		.map(page => `/${page}`),
 )
 /** Where the Computer page frames the viewer; its own files and socket are relative to this. */
@@ -940,6 +941,13 @@ export function startDesktopGateway(
 			idleTimeout: 0,
 			async fetch(request, server) {
 				const url = new URL(request.url)
+				// First, so an address of their own has nothing of laddu's on it.
+				const published = await artifactPage(
+					config.artifacts,
+					request,
+					url,
+				)
+				if (published) return published
 				if (
 					url.pathname === "/slack/oauth" &&
 					config.slackSignIn &&
@@ -1117,6 +1125,7 @@ export function startDesktopGateway(
 							name: profile.name,
 							picture: profile.picture ?? null,
 							computer: config.desktop,
+							artifacts: !!config.artifacts,
 							// On the tailnet Tailscale says who they are: there's no session to end.
 							canSignOut: !!session,
 						},

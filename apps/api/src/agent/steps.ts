@@ -90,6 +90,10 @@ export function commandTitle(command: string): string {
 		return /^\s*memory\s+show\b/.test(command)
 			? "Checking memory"
 			: "Updating memory"
+	if (program === "laddu-artifact")
+		return /^\s*\S+\s+publish\b/.test(command)
+			? "Publishing a page"
+			: "Checking published pages"
 	if (program === "ms") {
 		const area = command.trim().split(/\s+/)[1] ?? ""
 		if (/^(connect|disconnect)$/.test(area))
