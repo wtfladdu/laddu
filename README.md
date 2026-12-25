@@ -70,6 +70,9 @@ laddu answers in the thread and shows its steps while it works. Each person has 
 conversation with it, even in a shared thread. Press Slack's **Stop** button to stop it. It only
 stops your own request.
 
+**Give a channel a repository.** Type `/laddu code` in it and name a GitHub repository. Each thread
+there becomes a task with its own branch and pull request, and replies carry on with it.
+
 **Home tab.** Overview shows what laddu is working on and your scheduled tasks. Skills and Memory
 show what it has learned about how you work. You can edit or remove any of it. **Open computer**
 lets you watch laddu's desktop.

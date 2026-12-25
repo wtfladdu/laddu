@@ -18,6 +18,7 @@ import {
 } from "./slack/handlers"
 import { startShareReconciliation } from "./slack/shares"
 import { loadCodeChannels, translateCodeChannels } from "./slack/code-channels"
+import { loadRepoChannels } from "./slack/repo-channels"
 import { loadKeys } from "./slack/keys"
 import { loadQuestions } from "./slack/questions"
 import { startBotApi } from "./agent/bot-api"
@@ -147,6 +148,7 @@ await Promise.all([
 	loadQuestions(),
 	loadApprovals(),
 	loadCodeChannels(),
+	loadRepoChannels(),
 ])
 
 // Park the previous process’s turns before a reconnect can deliver new messages.

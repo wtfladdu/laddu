@@ -25,7 +25,8 @@ test("each extra brings its own part back, and with all of them nothing is lost"
 	expect(render("microsoft")).toContain("## Microsoft 365")
 	expect(render("codecommit")).toContain("## Coding tasks")
 	expect(render("codecommit")).not.toContain("## Microsoft 365")
-	expect(hasTool("code", new Set(["codecommit"]))).toBe(true)
+	// Channels with a GitHub repository need nothing set up on the bot.
+	expect(hasTool("code", new Set())).toBe(true)
 	const all = render("microsoft", "codecommit", "desktop")
 	for (const line of persona.split("\n"))
 		if (!line.startsWith("<!--")) expect(all).toContain(line)

@@ -114,7 +114,8 @@ export type Trigger = {
 	/**
 	 * A reply in a thread laddu is part of, without tagging it. "alone": they're the only person
 	 * there and no one else is mentioned, so it's for laddu. "group": others are in the thread or
-	 * mentioned, so laddu decides whether it's for it.
+	 * mentioned, so laddu decides whether it's for it. "group" without a thread: a new message in a
+	 * channel that works on a repository (repo-channels.ts).
 	 */
 	untagged?: "alone" | "group"
 	/** For `answer`: the ID of what was answered, when several answers can come to one thread. */
@@ -1020,7 +1021,7 @@ export async function buildTurnInput(options: {
 		session && !targetsOlderMessage
 			? `New Slack messages in the same thread (${where}) since your last reply to ${requester}, oldest first:`
 			: trigger.untagged
-				? `${requester} wrote in a Slack thread you're part of (${where}), without tagging you. Conversation so far, oldest first:`
+				? `${requester} wrote in ${trigger.threadTs ? `a Slack thread you're part of (${where})` : where}, without tagging you. Conversation so far, oldest first:`
 				: trigger.via
 					? `Slack messages in ${where}${inThread}, oldest first:`
 					: `${requester} mentioned you in Slack (${where}${inThread}). Conversation so far, oldest first:`
@@ -1038,9 +1039,12 @@ export async function buildTurnInput(options: {
 							? `${requester} used "Ask ${systemName()}" on the last message above${request ? ` and asked: "${request}"` : ", asking you to help with it"}. Respond to that.`
 							: trigger.via === "answer"
 								? `${requester} answered the question you asked them in this thread. ${request} Carry on with what you were doing.`
-								: trigger.untagged === "group"
-									? `The last message, from ${requester}, didn't tag you, and others are involved here. Decide whether it's meant for you: said to you, a follow-up to what you said or did here, or asking you to act on or notify someone else (e.g. "inform @Name", "DM @Name", "check what @Name said"). If it is, respond to it. Only if they're talking directly to someone else or among themselves (e.g. "@Name what do you think?"), reply with exactly ${SKIP} and nothing else, without running any commands.`
-									: `Respond to the last message, from ${requester}.`
+								: trigger.untagged === "group" &&
+									  !trigger.threadTs
+									? `The last message, from ${requester}, is a new one in a channel that works on a code repository, and didn't tag you. If it asks for something to be done or answered about that repository (a change, a bug, a question about the code), do it. If they're talking to other people, or it's an update, a greeting or small talk, reply with exactly ${SKIP} and nothing else, without running any commands.`
+									: trigger.untagged === "group"
+										? `The last message, from ${requester}, didn't tag you, and others are involved here. Decide whether it's meant for you: said to you, a follow-up to what you said or did here, or asking you to act on or notify someone else (e.g. "inform @Name", "DM @Name", "check what @Name said"). If it is, respond to it. Only if they're talking directly to someone else or among themselves (e.g. "@Name what do you think?"), reply with exactly ${SKIP} and nothing else, without running any commands.`
+										: `Respond to the last message, from ${requester}.`
 	const scope = [
 		"<slack-request-context>",
 		`Workspace: ${trigger.teamId}`,

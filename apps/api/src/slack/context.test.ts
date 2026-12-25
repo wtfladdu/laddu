@@ -443,6 +443,35 @@ test("untagged group prompt guides the model to act on requests referencing some
 	expect(turn.text).toContain("[SKIP]")
 })
 
+test("a new message in a channel with a repository is judged as work there, not as a thread reply", async () => {
+	const ts = "1796739200.000100"
+	const messages = [{ ts, user: "U0ALICE01", text: "The title is wrong" }]
+	const client = baseClient({
+		info: async () => ({ channel: { id: "C0CODE001", name: "code-web" } }),
+		history: async () => ({ messages }),
+		replies: async () => ({ messages }),
+	})
+	const turn = await buildTurnInput({
+		client: client as unknown as App["client"],
+		trigger: {
+			channel: "C0CODE001",
+			ts,
+			isDm: false,
+			teamId: "T0TEST001",
+			userId: "U0ALICE01",
+			text: "The title is wrong",
+			untagged: "group",
+		},
+		session: undefined,
+		botUserId: "U0BOT0003",
+		contextMessages: 20,
+	})
+	expect(turn.text).toContain("Alice Chen: The title is wrong")
+	expect(turn.text).toContain("works on a code repository")
+	expect(turn.text).toContain("[SKIP]")
+	expect(turn.text).not.toContain("a Slack thread you're part of")
+})
+
 test("steerInput makes untagged group steers conditional so unrelated side-talk leaves the running task unchanged", async () => {
 	const client = baseClient({
 		replies: async () => ({

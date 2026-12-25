@@ -97,6 +97,12 @@ RUN apt-get update \
  && install -m 755 /tmp/tailscale_${TAILSCALE}_${arch}/tailscale /tmp/tailscale_${TAILSCALE}_${arch}/tailscaled /usr/local/bin/ \
  && rm -rf /tmp/tailscale_*
 
+# GitHub's CLI: signs git in as the person and opens their pull requests in channels that work on a
+# repository (runtime/code).
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends gh \
+ && rm -rf /var/lib/apt/lists/*
+
 FROM base AS desktop-base
 
 # laddu's computer (runtime/desktop, started when first used): KasmVNC is the display and the web

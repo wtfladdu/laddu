@@ -57,7 +57,7 @@ jobs:
         if: env.DONE != '1'
         run: |
           docker images "$PART" --format '{{.Size}}'
-          docker run --rm "$PART" sh -c 'codex --version && claude --version && opencode --version && python3 -c "import pandas" && /opt/laddu/audio/bin/python -c "import faster_whisper"'
+          docker run --rm "$PART" sh -c 'codex --version && claude --version && opencode --version && gh --version && python3 -c "import pandas" && /opt/laddu/audio/bin/python -c "import faster_whisper"'
       - name: Push
         if: github.event_name != 'pull_request' && env.DONE != '1'
         # The registry sometimes loses a layer it said it had; pushing again sends it.

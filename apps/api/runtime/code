@@ -1,15 +1,27 @@
 #!/usr/bin/env python3
-"""Coding tasks in Azure Repos or AWS CodeCommit, using cached repos and task worktrees.
+"""Coding tasks, using cached repos and task worktrees.
+
+In a channel that works on a GitHub repository (`/laddu code`), each Slack thread is one task:
+
+  code start                        this thread's checkout: made the first time, brought back after
+  code check                        run the channel's setup (once) and checks in this checkout
+  code status                       the size of the change, its checks and its pull request
+  code pr [--title "..." --body-file /tmp/pr.md]
+                                    push this thread's branch and open its pull request, or update it
+
+In Azure Repos or AWS CodeCommit, each checkout is a new task:
 
   code checkout <HTTPS clone URL> [--base <branch>]
   code pr --title "..." --body-file /tmp/pr.md
 """
 import argparse
+import contextlib
 import fcntl
 import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -23,10 +35,14 @@ CALLER = os.environ.get("LADDU_CALLER")
 RESOURCE = "ado"
 
 
+class Refused(Exception):
+    """GitHub said no; the message says why."""
+
+
 def call(method, path, body=None, quiet=False):
     """The bot's reply text, or exits with its error."""
     if not API or not CALLER:
-        sys.exit("error: Azure DevOps isn't available here (no connection to the bot in this turn).")
+        sys.exit("error: this isn't available here (no connection to the bot in this turn).")
     request = urllib.request.Request(
         f"{API}/{RESOURCE}/{path}",
         method=method,
@@ -82,6 +98,11 @@ def repo_address(value):
 
 def transport(remote):
     """Rewrite only this repo, only for this git process. Never persist a caller or token."""
+    if remote.startswith("https://github.com/"):
+        # Their own GitHub sign-in, asked for by git when it needs it. The empty one drops any other.
+        return {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_COUNT": "2",
+                "GIT_CONFIG_KEY_0": "credential.helper", "GIT_CONFIG_VALUE_0": "",
+                "GIT_CONFIG_KEY_1": "credential.helper", "GIT_CONFIG_VALUE_1": "!gh auth git-credential"}
     if not API or not CALLER:
         sys.exit("error: Azure DevOps isn't available here (no connection to the bot in this turn).")
     aws = codecommit_address(remote)
@@ -123,8 +144,9 @@ def codecommit_address(value):
     return host[1], repo
 
 
-def task_worktree(root, remote, target, branch, path):
-    """Serialize cache initialization/fetch; each task gets its own branch and Git index."""
+@contextlib.contextmanager
+def cached_repo(root, remote, target):
+    """The person's one clone of this repo with its target branch up to date, theirs alone meanwhile."""
     caches = os.path.join(root, ".repos")
     os.makedirs(caches, mode=0o700, exist_ok=True)
     cache_id = hashlib.sha256(f"{caller_owner()}\0{remote}".encode()).hexdigest()
@@ -141,6 +163,12 @@ def task_worktree(root, remote, target, branch, path):
             git(["fetch", "--no-tags", "--", remote,
                  f"+refs/heads/{target}:refs/remotes/origin/{target}"], cwd=cache, env=transport(remote))
         git(["config", "extensions.worktreeConfig", "true"], cwd=cache)
+        yield cache
+
+
+def task_worktree(root, remote, target, branch, path):
+    """Each task gets its own branch and Git index."""
+    with cached_repo(root, remote, target) as cache:
         start = git(["rev-parse", f"refs/remotes/origin/{target}"], cwd=cache)
         git(["worktree", "add", "--no-track", "-b", branch, path, start], cwd=cache)
     return start
@@ -150,6 +178,297 @@ def task_metadata(path):
     # Linked worktrees have a .git file; their private metadata is in the shared repo's admin dir.
     # This also resolves the original .git/laddu-task.json for existing standalone task clones.
     return git(["rev-parse", "--path-format=absolute", "--git-path", "laddu-task.json"], cwd=path)
+
+
+def code_root():
+    root = os.path.abspath(os.environ.get("LADDU_CODE_DIR", os.path.expanduser("~/workspace/code")))
+    os.makedirs(root, exist_ok=True)
+    return root
+
+
+def succeeds(args, cwd):
+    return subprocess.run(["git", *args], cwd=cwd, capture_output=True).returncode == 0
+
+
+def save_task(path, task):
+    with open(task_metadata(path), "w") as file:
+        json.dump(task, file, indent=2)
+
+
+def caller_thread():
+    """The Slack channel and thread this turn runs in, as the bot signed them."""
+    caller_owner()
+    _, _, channel, seconds, micros = CALLER.split(".")[:5]
+    return channel, f"{seconds}.{micros}"
+
+
+def open_task():
+    """The task this checkout belongs to, if it's this person's, in this conversation."""
+    path = git(["rev-parse", "--show-toplevel"])
+    task_file = task_metadata(path)
+    if not os.path.isfile(task_file):
+        sys.exit("error: this isn't a laddu coding task; run code start (or code checkout) and work where it says.")
+    with open(task_file) as file:
+        task = json.load(file)
+    if task["owner"] != caller_owner():
+        sys.exit("error: this checkout belongs to a different person.")
+    # One channel's code never goes out from another conversation.
+    if "thread" in task and task["thread"] != ":".join(caller_thread()):
+        sys.exit("error: this checkout belongs to another Slack thread; run code start for this one's.")
+    if git(["branch", "--show-current"], cwd=path) != task["branch"]:
+        sys.exit(f"error: switch back to this task's branch first: git switch {task['branch']}")
+    return path, task
+
+
+def github(path, method="GET", body=None):
+    """GitHub's REST API as the person, with their own gh sign-in or GH_TOKEN."""
+    command = ["gh", "api", "--hostname", "github.com", "--method", method, path]
+    if body is not None:
+        command += ["--input", "-"]
+    try:
+        result = subprocess.run(command, input=json.dumps(body) if body is not None else None,
+                                text=True, capture_output=True, timeout=90)
+    except FileNotFoundError:
+        sys.exit("error: the GitHub CLI (gh) isn't installed on this computer.")
+    except subprocess.TimeoutExpired:
+        raise Refused("GitHub didn't answer in time.")
+    if result.returncode:
+        problem = result.stderr.strip() or result.stdout.strip()
+        if result.returncode == 4 or "HTTP 401" in problem or "gh auth login" in problem:
+            sys.exit("error: their GitHub account isn't connected here. Ask for a key with "
+                     "`connections key request GH_TOKEN \"Working on repositories and opening pull requests\" "
+                     "--site github.com` and end your turn; carry on when they've added it.")
+        raise Refused(problem)
+    return json.loads(result.stdout) if result.stdout.strip() else None
+
+
+def branch_pr(repo, branch):
+    """The branch's pull request: the open one, else the newest closed one, else None."""
+    query = urllib.parse.urlencode({"head": f"{repo.split('/')[0]}:{branch}", "state": "all", "per_page": 100})
+    found = github(f"repos/{repo}/pulls?{query}") or []
+    return next((pr for pr in found if pr["state"] == "open"), found[0] if found else None)
+
+
+def start(args):
+    """This thread's own worktree. Its branch is named after the thread, so whoever carries on there
+    (each on their own computer, with their own GitHub account) carries on with the same one."""
+    global RESOURCE
+    RESOURCE = "repo"
+    binding = json.loads(call("GET", "binding"))
+    try:
+        found = github(f"repos/{binding['repo']}")
+    except Refused as error:
+        if "HTTP 404" not in str(error):
+            raise
+        sys.exit(f"error: their GitHub account can't see {binding['repo']}. They need access to it on GitHub.")
+    repo, remote = found["full_name"], f"https://github.com/{found['full_name']}.git"
+    target = binding.get("base") or found["default_branch"]
+    channel, thread = caller_thread()
+    name = f"{channel.lower()}-{thread.replace('.', '-')}"
+    earlier, number = None, 1
+    while True:
+        suffix = f"-{number}" if number > 1 else ""
+        branch, folder = f"laddu/{name}{suffix}", f"{repo.replace('/', '-').lower()}-{name}{suffix}"
+        pr = branch_pr(repo, branch)
+        if not pr or pr["state"] == "open":
+            break
+        # Merged or closed: what's asked next is new work, from the latest code.
+        earlier, number = pr, number + 1
+    root = code_root()
+    path = os.path.join(root, folder)
+    notes = []
+    with cached_repo(root, remote, target) as cache:
+        base, theirs = f"refs/remotes/origin/{target}", f"refs/remotes/origin/{branch}"
+        pushed = bool(git(["ls-remote", "--heads", "--", remote, f"refs/heads/{branch}"], cwd=cache, env=transport(remote)))
+        if pushed:
+            git(["fetch", "--no-tags", "--", remote, f"+refs/heads/{branch}:{theirs}"], cwd=cache, env=transport(remote))
+        git(["worktree", "prune"], cwd=cache)
+        if not os.path.isdir(path):
+            if succeeds(["show-ref", "--verify", "--quiet", f"refs/heads/{branch}"], cache):
+                git(["worktree", "add", path, branch], cwd=cache)
+            else:
+                git(["worktree", "add", "--no-track", "-b", branch, path, theirs if pushed else base], cwd=cache)
+    if pushed and not succeeds(["merge-base", "--is-ancestor", theirs, "HEAD"], path):
+        if not succeeds(["merge-base", "--is-ancestor", "HEAD", theirs], path):
+            notes.append(f"Others pushed to this branch and so did you here: merge theirs in with git merge {theirs}.")
+        elif git(["status", "--porcelain"], cwd=path):
+            notes.append(f"Others pushed to this branch: commit what you have, then merge theirs in with git merge {theirs}.")
+        else:
+            git(["merge", "--ff-only", theirs], cwd=path)
+            notes.append("Brought in what others pushed to this branch.")
+    behind = int(git(["rev-list", "--count", f"HEAD..{base}"], cwd=path))
+    if behind:
+        notes.append(f"{target} has {behind} newer commit{'s' if behind > 1 else ''}. If this needs them, git merge {base}; never rebase.")
+    if earlier:
+        notes.append(f"This thread's earlier pull request is {'merged' if earlier.get('merged_at') else 'closed'} "
+                     f"({earlier['html_url']}), so this is a new branch from the latest {target}.")
+    if not found.get("permissions", {}).get("push"):
+        notes.append(f"Their GitHub account can read {repo} but not push to it, so they can't open a pull request from here. Say so.")
+    me = github("user")
+    git(["config", "--worktree", "user.name", me.get("name") or me["login"]], cwd=path)
+    git(["config", "--worktree", "user.email", f"{me['id']}+{me['login']}@users.noreply.github.com"], cwd=path)
+    # A plain `git push` would skip the bot's record of it, and could reach the target branch.
+    git(["config", "--worktree", "remote.origin.pushurl", "publish-with-code-pr"], cwd=path)
+    kept = {}
+    if os.path.isfile(task_metadata(path)):
+        with open(task_metadata(path)) as file:
+            kept = {key: value for key, value in json.load(file).items() if key in ("checked", "ready", "held")}
+    task = {**kept, "provider": "github", "owner": caller_owner(), "thread": f"{channel}:{thread}",
+            "channelRepo": binding["repo"], "repo": repo, "remote": remote, "branch": branch, "target": target,
+            "start": git(["merge-base", base, "HEAD"], cwd=path), "draft": binding["draft"],
+            "setup": binding.get("setup"), "checks": binding.get("checks")}
+    save_task(path, task)
+    print(f"Checkout: {path}")
+    for line in [*summary(path, task, pr), *notes]:
+        print(line)
+
+
+def content(path):
+    """The tree of everything in the checkout now, committed or not, without touching its index."""
+    index = git(["rev-parse", "--path-format=absolute", "--git-path", "index"], cwd=path)
+    with tempfile.TemporaryDirectory() as temporary:
+        copy = os.path.join(temporary, "index")
+        shutil.copy(index, copy)
+        env = {**os.environ, "GIT_INDEX_FILE": copy}
+        git(["add", "--all"], cwd=path, env=env)
+        return git(["write-tree"], cwd=path, env=env)
+
+
+def checks_said(task, tree):
+    """How this exact version did in the channel's checks; None when it has none."""
+    if not task.get("checks"):
+        return None
+    last = task.get("checked") or {}
+    if last.get("tree") != tree or last.get("command") != task["checks"]:
+        return "not run"
+    return "passed" if last["passed"] else "failed"
+
+
+def summary(path, task, pr):
+    tree = content(path)
+    since = git(["merge-base", f"refs/remotes/origin/{task['target']}", "HEAD"], cwd=path)
+    lines = [f"Repository: {task['repo']}", f"Branch: {task['branch']} (from {task['target']})",
+             f"Changes: {git(['diff', '--shortstat', since, tree], cwd=path) or 'none yet'}"]
+    uncommitted = len(git(["status", "--porcelain"], cwd=path).splitlines())
+    if uncommitted:
+        lines.append(f"Not committed: {uncommitted} file{'s' if uncommitted > 1 else ''}")
+    said = checks_said(task, tree)
+    if said:
+        lines.append(f"Checks: `{task['checks']}` {said}{' on this version' if said != 'failed' else ''}")
+    if pr:
+        state = "merged" if pr.get("merged_at") else "draft" if pr["state"] == "open" and pr.get("draft") else pr["state"]
+        lines.append(f"Pull request: {pr['html_url']} ({state})")
+    return lines
+
+
+def ci_said(repo, commit):
+    """GitHub's own checks on a commit, in a few words; None without any (or without access)."""
+    try:
+        runs = github(f"repos/{repo}/commits/{commit}/check-runs?per_page=100")["check_runs"]
+    except Refused:
+        return None
+    running = sum(run["status"] != "completed" for run in runs)
+    failed = [run["name"] for run in runs if run["status"] == "completed"
+              and run["conclusion"] not in ("success", "neutral", "skipped")]
+    counts = [(len(runs) - running - len(failed), "passed"), (running, "running"), (len(failed), "failed")]
+    return ", ".join(f"{count} {word}" for count, word in counts if count) + (f" ({', '.join(failed[:5])})" if failed else "")
+
+
+def status(args):
+    path, task = github_task()
+    pr = branch_pr(task["repo"], task["branch"])
+    print("\n".join(summary(path, task, pr)))
+    ci = pr and ci_said(task["repo"], pr["head"]["sha"])
+    if ci:
+        print(f"GitHub's checks on the pull request: {ci}")
+
+
+def github_task():
+    path, task = open_task()
+    if task.get("provider") != "github":
+        sys.exit("error: only for a channel's repository (code start). Run this repository's own checks instead.")
+    return path, task
+
+
+def run_in(path, command):
+    # The repository's own code: it has no business with this turn's connection to the bot.
+    env = {key: value for key, value in os.environ.items() if not key.startswith("LADDU_")}
+    print(f"$ {command}", flush=True)
+    return subprocess.run(["bash", "-c", command], cwd=path, env=env).returncode
+
+
+def check(args):
+    path, task = github_task()
+    if task.get("setup") and task.get("ready") != task["setup"]:
+        if run_in(path, task["setup"]):
+            sys.exit("error: the channel's setup command failed, so the checks didn't run.")
+        task["ready"] = task["setup"]
+        save_task(path, task)
+    if not task.get("checks"):
+        print("This channel has no checks set. Run the repository's own.")
+        return
+    tree = content(path)
+    passed = run_in(path, task["checks"]) == 0
+    task["checked"] = {"tree": tree, "command": task["checks"], "passed": passed}
+    save_task(path, task)
+    if not passed:
+        sys.exit("error: checks failed.")
+    print("Checks passed.")
+
+
+CHECKS_NOTE = "<!-- laddu checks -->"
+
+
+def publish_github(path, task, title, description):
+    global RESOURCE
+    repo, branch = task["repo"], task["branch"]
+    if branch == task["target"] or not branch.startswith("laddu/"):
+        sys.exit("error: only this thread's own branch can be published.")
+    pr = branch_pr(repo, branch)
+    if pr and pr["state"] != "open":
+        sys.exit(f"error: this thread's pull request is already {'merged' if pr.get('merged_at') else 'closed'} ({pr['html_url']}). "
+                 "Run code start for a new branch and bring your new commits over with git cherry-pick.")
+    if not pr and not (title and description):
+        sys.exit("error: give a title and a description covering the change and its validation.")
+    # The bot checks this channel still works on this repository, and records the push before it happens.
+    RESOURCE = "repo"
+    call("POST", "publish", {"repo": task["channelRepo"]})
+    pushed = subprocess.run(["git", "push", task["remote"], f"HEAD:refs/heads/{branch}"], cwd=path,
+                            env=transport(task["remote"]), text=True, capture_output=True)
+    if pushed.returncode:
+        problem = pushed.stderr.strip()
+        if "non-fast-forward" in problem or "fetch first" in problem:
+            sys.exit("error: someone else pushed to this branch. Run code start, merge theirs in, and try again; never force-push.")
+        sys.exit(f"error: couldn't push: {problem}")
+    said = checks_said(task, git(["rev-parse", "HEAD^{tree}"], cwd=path))
+    text = description or (pr.get("body") or "").split(CHECKS_NOTE)[0].rstrip()
+    if said:
+        commit = git(["rev-parse", "--short", "HEAD"], cwd=path)
+        text += f"\n\n{CHECKS_NOTE}\nChecks: `{task['checks']}` {said} on {commit}."
+    failing = said in ("failed", "not run")
+    if pr:
+        pr = github(f"repos/{repo}/pulls/{pr['number']}", "PATCH", {**({"title": title} if title else {}), "body": text})
+        # A draft only because of its checks: they pass now. One made a draft by choice stays that way.
+        if pr.get("draft") and task.get("held") and not failing and not task["draft"]:
+            ready = subprocess.run(["gh", "pr", "ready", str(pr["number"]), "--repo", repo], text=True, capture_output=True)
+            if ready.returncode == 0:
+                pr["draft"] = task["held"] = False
+        print("Updated the pull request.")
+    else:
+        new = {"title": title, "body": text, "head": branch, "base": task["target"], "draft": task["draft"] or failing}
+        try:
+            pr = github(f"repos/{repo}/pulls", "POST", new)
+        except Refused as error:
+            # Private repositories on GitHub's free plan have no drafts.
+            if not new["draft"] or "raft pull requests are not supported" not in str(error):
+                raise
+            pr = github(f"repos/{repo}/pulls", "POST", {**new, "draft": False})
+        task["held"] = failing and bool(pr.get("draft"))
+        print("Opened the pull request.")
+    save_task(path, task)
+    print("\n".join(summary(path, task, pr)))
+    if failing:
+        print("Say plainly that the checks " + ("failed." if said == "failed" else "haven't run on this version."))
 
 
 def checkout(args):
@@ -178,16 +497,14 @@ def checkout(args):
         sys.exit("error: the connected account has no email for commits.")
     task_id = uuid.uuid4().hex[:12]
     branch = f"laddu/{CALLER.split('.')[1].lower()}/{task_id}"
-    root = os.path.abspath(os.environ.get("LADDU_CODE_DIR", os.path.expanduser("~/workspace/code")))
-    os.makedirs(root, exist_ok=True)
+    root = code_root()
     path = os.path.join(root, task_id)
     start = task_worktree(root, remote, target, branch, path)
     git(["config", "--worktree", "user.name", identity.get("name") or identity["email"]], cwd=path)
     git(["config", "--worktree", "user.email", identity["email"]], cwd=path)
     task = {**provider, "owner": caller_owner(), "remote": remote, "branch": branch,
             "target": target, "start": start}
-    with open(task_metadata(path), "w") as file:
-        json.dump(task, file, indent=2)
+    save_task(path, task)
     print(f"Checkout: {path}\nBranch: {branch}\nTarget: {target}\n"
           "Read this repository's instructions, make the change, run its checks, review the diff, "
           "and commit only the intended files. Then run code pr from this checkout.")
@@ -195,29 +512,23 @@ def checkout(args):
 
 def pull_request(args):
     global RESOURCE
-    path = git(["rev-parse", "--show-toplevel"])
-    task_file = task_metadata(path)
-    if not os.path.isfile(task_file):
-        sys.exit("error: this isn't a laddu coding task; start with code checkout.")
-    with open(task_file) as file:
-        task = json.load(file)
-    if task["owner"] != caller_owner():
-        sys.exit("error: this checkout belongs to a different person.")
-    if git(["branch", "--show-current"], cwd=path) != task["branch"]:
-        sys.exit("error: switch back to this task's branch before publishing.")
+    path, task = open_task()
     if git(["status", "--porcelain"], cwd=path):
         sys.exit("error: review and commit the intended changes first; the checkout must be clean.")
     git(["merge-base", "--is-ancestor", task["start"], "HEAD"], cwd=path)
     if git(["rev-parse", "HEAD"], cwd=path) == task["start"]:
         sys.exit("error: there are no committed changes for a PR.")
-    title = args.title.strip()
-    with open(args.body_file) as file:
-        description = file.read().strip()
-    if not title or not description:
-        sys.exit("error: give a title and a description covering the change and its validation.")
-    title_limit = 150 if task.get("provider") == "codecommit" else 400
+    title, description = (args.title or "").strip(), ""
+    if args.body_file:
+        with open(args.body_file) as file:
+            description = file.read().strip()
+    title_limit = {"codecommit": 150, "github": 250}.get(task.get("provider"), 400)
     if len(title) > title_limit or len(description) > 4000:
         sys.exit(f"error: keep the PR title under {title_limit} characters and description under 4000.")
+    if task.get("provider") == "github":
+        return publish_github(path, task, title, description)
+    if not title or not description:
+        sys.exit("error: give a title and a description covering the change and its validation.")
     if task.get("provider") == "codecommit":
         RESOURCE = "codecommit"
         # Preflight before pushing catches expired sessions and closed PRs.
@@ -228,8 +539,7 @@ def pull_request(args):
         git(["push", task["remote"], f"HEAD:refs/heads/{task['branch']}"], cwd=path, env=transport(task["remote"]))
         result = json.loads(call("POST", "pr", request))
         task["prId"] = result["id"]
-        with open(task_file, "w") as file:
-            json.dump(task, file, indent=2)
+        save_task(path, task)
         print(f"PR: {result['url']}")
         return
     project = urllib.parse.quote(task["project"], safe="")
@@ -267,10 +577,16 @@ def main():
     clone.add_argument("url")
     clone.add_argument("--base")
     pr = commands.add_parser("pr")
-    pr.add_argument("--title", required=True)
-    pr.add_argument("--body-file", required=True)
+    pr.add_argument("--title")
+    pr.add_argument("--body-file")
+    for name in ("start", "check", "status"):
+        commands.add_parser(name)
     args = parser.parse_args()
-    checkout(args) if args.command == "checkout" else pull_request(args)
+    run = {"checkout": checkout, "pr": pull_request, "start": start, "check": check, "status": status}
+    try:
+        run[args.command](args)
+    except Refused as error:
+        sys.exit(f"error: GitHub refused: {error}")
 
 
 if __name__ == "__main__":
