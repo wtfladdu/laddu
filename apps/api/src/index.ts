@@ -8,10 +8,12 @@ import {
 } from "./agent/containers"
 import { startDesktopGateway, startDesktopReaper } from "./agent/desktop"
 import { loadBotConfig } from "./config"
+import { emailWebhook, startEmail } from "./email/intake"
 import { loadApprovals } from "./slack/approvals"
 import { recognizeOwnMessages, userFirstName } from "./slack/context"
 import { registerForwarding } from "./slack/forwarding"
 import {
+	emailRunner,
 	registerHandlers,
 	resumeInterrupted,
 	scheduledRunner,
@@ -77,7 +79,16 @@ findBotPicture(async () => {
 })
 const { slackSignIn } = config
 servePicturesAt(config.desktopViewer.publicUrl)
-if (config.desktop || slackSignIn || picturesWork()) {
+const email = config.email && {
+	settings: config.email,
+	client: app.client,
+	teamId: auth.team_id!,
+	isAllowed: allowed,
+	run: emailRunner(app.client, config, auth.user_id!),
+}
+// Mail waits until what the last process left is settled: the provider delivers it again.
+let ready = false
+if (config.desktop || slackSignIn || picturesWork() || email) {
 	// laddu's Home tab in the Slack app, for the gateway's pages to send people back to.
 	const appId = await app.client.bots
 		.info({ bot: auth.bot_id! })
@@ -132,6 +143,12 @@ if (config.desktop || slackSignIn || picturesWork()) {
 			}
 			return null
 		},
+		email
+			? async request =>
+					ready
+						? emailWebhook(email)(request)
+						: new Response("starting", { status: 503 })
+			: undefined,
 	)
 }
 if (config.desktop) startDesktopReaper(config)
@@ -160,6 +177,8 @@ startScheduler(
 	),
 )
 await slack.automations.start()
+if (email) await startEmail(email)
+ready = true
 const who =
 	config.allowedUsers === "*"
 		? "everyone"

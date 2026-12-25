@@ -9,6 +9,7 @@
  *   (VIEWER_CONTROL, runtime/desktop `control`). Nothing in a container is published.
  * - stops desktops nobody has used or watched for a while (files and browser logins stay).
  */
+import { EMAIL_PATH } from "../email/intake"
 import type { App } from "@slack/bolt"
 import { pictureFile } from "../appearance"
 import type { BotConfig } from "../config"
@@ -860,7 +861,7 @@ function cookie(request: Request, name: string): string | undefined {
  * redirect back after someone connects their Slack account) at /slack/oauth. Started for either.
  * `slackHome` opens laddu's Home tab in Slack. `api` answers the app's /api requests
  * (src/web/skills.ts), from people already signed in and allowed. `about` says whether someone still belongs to the
- * workspace, and their name.
+ * workspace, and their name. `email` takes the inbound mail webhook (src/email/intake.ts).
  */
 export function startDesktopGateway(
 	config: BotConfig,
@@ -880,6 +881,7 @@ export function startDesktopGateway(
 		path: string,
 		person: Owner,
 	) => Promise<Response | null> = async () => null,
+	email?: (request: Request) => Promise<Response>,
 ): { stop: () => void } | undefined {
 	const { host, port, publicUrl, tailnetUrl, tailnetPort } =
 		config.desktopViewer
@@ -976,6 +978,8 @@ export function startDesktopGateway(
 				}
 				if (url.pathname === "/slack/oauth" && slackOAuth)
 					return slackOAuth(request)
+				// Signed by the mail provider, not a browser: no session, and no Origin to check.
+				if (url.pathname === EMAIL_PATH && email) return email(request)
 				// The pictures people give laddu, for Slack to fetch (see appearance.ts).
 				const picture = url.pathname.match(
 					/^\/_laddu\/pictures\/([^/]+)$/,

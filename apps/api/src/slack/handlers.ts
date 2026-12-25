@@ -5,6 +5,8 @@ import type { App } from "@slack/bolt"
 import { ruleEvents, type SlackAutomations } from "./automations"
 import { registerShareCard } from "./channel-share-card"
 import { runnerOf } from "./channel-sharing"
+import { emailTurn } from "../email/message"
+import { answerByEmail } from "../email/send"
 import { registerRevisionCard } from "./revision-card"
 import { decideJobRevision, shareJob } from "./shared-schedules"
 import type { SlackForms } from "./forms"
@@ -41,6 +43,7 @@ import {
 } from "../sessions"
 import {
 	buildTurnInput,
+	mentionsAsNames,
 	slackDestination,
 	SKIP,
 	steerInput,
@@ -501,6 +504,28 @@ async function handle(
 			threadTs,
 			scheduled: false,
 		}
+		// An emailed request is answered by email too, or only there.
+		const emailId = trigger.emailId
+		const mail =
+			emailId && config.email && config.email.reply !== "slack"
+				? config.email
+				: undefined
+		let masking: ReturnType<typeof keyMask> | undefined
+		const sendMail = async (text: string, files?: TurnResult["files"]) => {
+			if (!mail) return null
+			try {
+				const mask = await (masking ??= keyMask(config, user))
+				return await answerByEmail(
+					mail,
+					emailId!,
+					await mentionsAsNames(client, mask(text)),
+					files,
+				)
+			} catch (error) {
+				console.warn(`[${key}] couldn't answer by email`, error)
+				return null
+			}
+		}
 		try {
 			agent.signal.throwIfAborted()
 			if (retry && !isCurrentRetryRequest(retryRequest))
@@ -549,8 +574,15 @@ async function handle(
 			)
 				return
 			const recovery = interrupted?.checkpoint
-			const readInput = () =>
-				buildTurnInput({
+			const readInput = async () => {
+				const email = emailId
+					? await emailTurn(
+							emailId,
+							await userName(client, trigger.userId),
+							config.email?.reply ?? "slack",
+						)
+					: undefined
+				const input = await buildTurnInput({
 					client,
 					trigger,
 					session: nudge ? undefined : session,
@@ -558,7 +590,10 @@ async function handle(
 					recovery,
 					botUserId,
 					contextMessages: config.contextMessages,
+					email,
 				})
+				return email ? { ...input, files: email.files } : input
+			}
 			const pending =
 				nudge && !interrupted && pendingApprovalsInThread(turnTarget)
 			const nudgeInput = pending ? await readInput() : undefined
@@ -582,7 +617,7 @@ async function handle(
 				await agent.start(as)
 				started = true
 			}
-			const masking = keyMask(config, user)
+			masking ??= keyMask(config, user)
 			reply = maskReply(
 				await openReply(
 					client,
@@ -728,7 +763,8 @@ async function handle(
 				}
 				// Recovered providers may replay the entire answer in arbitrarily split deltas.
 				// Compare the final masked answer before showing any of it.
-				if (!recovery && !direct.any()) reply!.text?.(delta)
+				if (!recovery && !direct.any() && mail?.reply !== "email")
+					reply!.text?.(delta)
 			}
 			const showAttribution = await attributionEnabled(user)
 			let currentAttribution: Attribution = {
@@ -796,11 +832,16 @@ async function handle(
 						await reply.discard()
 						return
 					}
-					const files = await downloadAttachments(
-						config.slackBotToken,
-						turn.attachments,
-						turn.attachments.length ? await userToken(user) : null,
-					)
+					const files = [
+						...(turn.files ?? []),
+						...(await downloadAttachments(
+							config.slackBotToken,
+							turn.attachments,
+							turn.attachments.length
+								? await userToken(user)
+								: null,
+						)),
+					]
 					const input = [await nameNote(user), turn.text]
 						.filter(Boolean)
 						.join("\n\n")
@@ -1131,6 +1172,27 @@ async function handle(
 				)
 					await react(client, trigger.channel, trigger.ts, "+1")
 			}
+			const waiting =
+				keyRequested ||
+				hasOpenApproval(key, turnStarted) ||
+				hasOpenQuestion(key, turnStarted) ||
+				hasPendingSignIn(key, turnStarted)
+			const mailed = await sendMail(
+				[
+					only && !answer.text
+						? keyRequested || result.files.length
+							? ""
+							: "Got it."
+						: answer.text,
+					waiting
+						? `${systemName()} needs something from you before it can go on. Open your direct message with it in Slack to answer there; a reply by email doesn't count as an OK.`
+						: "",
+				]
+					.filter(Boolean)
+					.join("\n\n") || "The files are attached.",
+				result.files,
+			)
+			const onlyMailed = mail?.reply === "email" && !!mailed
 			if (only || direct.matches(answer.text)) await reply.discard()
 			else {
 				const footer = [
@@ -1143,7 +1205,10 @@ async function handle(
 				]
 					.filter(Boolean)
 					.join(" · ")
-				await reply.finish(answer.text, footer || undefined)
+				await reply.finish(
+					onlyMailed ? "_Answered by email._" : answer.text,
+					footer || undefined,
+				)
 			}
 			void afterTurn(
 				config,
@@ -1164,11 +1229,15 @@ async function handle(
 
 			// After the answer is posted, so a failed upload doesn't replace it with an error.
 			const problems: string[] = []
+			if (mail && !mailed)
+				problems.push(
+					"Couldn't send this by email, so the answer is only here.",
+				)
 			await uploadFiles(
 				client,
 				trigger.channel,
 				threadTs,
-				result.files,
+				onlyMailed && mailed?.attached ? [] : result.files,
 				as,
 			).catch(error => {
 				console.error(`[${key}] upload failed`, error)
@@ -1312,6 +1381,9 @@ async function handle(
 					},
 				)
 				if (sent) {
+					await sendMail(
+						`${systemName()} needs you to connect your AI account first. Open your direct message with it in Slack and press the button there; it then starts on this email by itself.`,
+					)
 					if (usePicker) rememberAnyAgentSignIn(key, trigger)
 					else rememberTriggerSignIn(provider, key, trigger)
 					await reply?.discard().catch(() => {})
@@ -1358,6 +1430,9 @@ async function handle(
 					: !retry && failure.resetThread
 						? `${failure.message} It starts fresh now; send your message again.`
 						: failure.message
+			await sendMail(
+				`${systemName()} couldn't finish this. ${message.replace(/(send your) message again/gi, "$1 email again")}`,
+			)
 			if (reply)
 				await reply
 					.fail(message)
@@ -1532,6 +1607,12 @@ export async function resumeInterrupted(
 		}
 	}
 }
+
+/** Runs an emailed request (email/intake.ts) like a message in the person's DM. */
+export const emailRunner =
+	(client: WebClient, config: BotConfig, botUserId: string) =>
+	(trigger: Trigger) =>
+		handle(client, config, botUserId, trigger)
 
 export function registerHandlers(
 	app: App,

@@ -50,6 +50,13 @@ apps/
       appearance.ts    the name and picture each person gives laddu (Home tab or `appearance`),
                        on every message it posts for them; pictures served by the gateway
       inflight.ts      turns in progress, so a restart can resume them, and what each already did outside
+      email/intake.ts  mail to laddu's address: signed webhook → verified sender → their turn
+      email/webhook.ts signature check, and the raw message from Resend or a relay
+      email/verify.ts  SPF, DKIM and DMARC results, and which senders are taken
+      email/message.ts the sender's own words apart from what they forwarded; attachments
+      email/send.ts    answers by email, in the same email thread
+      email/store.ts   accepted mail on disk, for retries, restarts and follow-ups
+      email/settings.ts the EMAIL_* settings
       agent/agents.ts  the agents a person can pick, and the one entry point for a turn
       agent/turn.ts    what every agent shares: turn inputs/result, env, workspace, outbox, memory
       agent/codex.ts   runs Codex turns on the person's own ChatGPT plan or OpenAI key (in their container)
@@ -611,6 +618,7 @@ STOP withdraws open requests; they are persisted in `.data/pending-approvals.jso
   (in channels it's in, and its DM). Otherwise an ephemeral note says to invite it.
 - **"Ask laddu" message shortcut**: a modal asks what to do with the message (optional), then laddu
   answers in that message's thread.
+- **Email** (off until set up): forwarding or writing to laddu's address. See below.
 - If laddu can't post where it was asked (not in the channel), it DMs the person instead.
 
 ### Code channels
@@ -627,6 +635,41 @@ in "the thread" works there without knowing about it.
 
 It belongs to the person whose laddu opened it, as the checkout is in their container. What they write
 there needs no mention; anyone else who tags laddu gets their own, in a thread.
+
+### Email
+
+laddu never reads an inbox. A mail provider hands over only what was sent to laddu's own address,
+through a signed webhook on the gateway (`/email/inbound`, src/email). For each message:
+
+1. **Signature.** Checked over the exact bytes, and at most five minutes old. Nothing is parsed before.
+2. **Sender.** The From header proves nothing, so SPF, DKIM and DMARC must all pass, as found by the
+   server that received the mail: Resend's API reports them, and with a relay it's the topmost
+   `Authentication-Results` header only, since a sender can write any below it. The results must be
+   for the same address laddu reads.
+3. **Person.** The address must be allowed, and be the confirmed one of an active member of this
+   workspace who may use laddu (`users.lookupByEmail`, asked each time).
+4. **Turn.** It's saved, then the webhook is answered. laddu posts the subject in the person's DM and
+   runs the turn in that thread like any other: their agent, their container, their DM's audience.
+   Attachments go to `slack-files/`.
+5. **Answer.** By email, in the DM thread, or both (`EMAIL_REPLY`). Email goes only to the verified
+   address (never `Reply-To` or Cc), with `In-Reply-To` and `References`. A reply to it carries on in
+   the same Slack thread.
+
+What the sender wrote is the request; what they forwarded or quoted, and every attachment, is given
+as data. When the two can't be told apart, it's all data and laddu asks. An email's words never
+count as approval for a risky action, so the card in Slack is always needed.
+
+Refused mail gets no answer, because a forged sender's address belongs to someone else. A passing problem
+(Slack or Resend down) answers 503, so the provider delivers it again; each message runs once. After
+a restart, mail that hadn't started runs, and mail that was cut off is reported, never repeated. Raw
+messages are deleted after a day; who sent what subject when is kept 30 days for follow-ups. One
+person can send 20 an hour, and automatic mail (out-of-office, lists) is ignored.
+
+One gap remains with Resend, which doesn't report the envelope sender: when a sender's provider leaves
+To out of its DKIM signature (Microsoft 365 does), someone who got a message from them in the last
+three days could deliver that same text to laddu with To changed. They can't alter the text, the
+answer still goes to the real sender, and risky actions still need the card. With a relay, laddu
+also requires the envelope sender to be on the From domain, which stops this.
 
 ## Scheduled tasks
 

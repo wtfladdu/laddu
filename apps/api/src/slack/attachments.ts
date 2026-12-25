@@ -9,7 +9,7 @@ import type { SlackAttachment } from "./context"
 type WebClient = App["client"]
 
 /** Keeps the original name (and so the extension tools rely on) but makes it safe as a path. */
-const safeName = (name: string) =>
+export const safeName = (name: string) =>
 	name
 		.replace(/[^\w.-]+/g, "_")
 		.replace(/^\.+/, "")
