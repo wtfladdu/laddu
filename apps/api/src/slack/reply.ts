@@ -104,9 +104,11 @@ const PLACEHOLDER_INTERVAL_MS = 2_500
  */
 const STREAM_LIFETIME_MS = 9 * 60_000
 const MAX_STREAM_TASKS = 50
+const slackCode = (error: unknown) =>
+	(error as { data?: { error?: string } })?.data?.error ?? ""
 const streamEnded = (error: unknown) =>
 	["message_not_in_streaming_state", "message_not_found"].includes(
-		(error as { data?: { error?: string } })?.data?.error ?? "",
+		slackCode(error),
 	)
 
 /** Split on paragraph, then line, boundaries so each part fits in one Slack message. */
@@ -653,6 +655,8 @@ async function openStream(
 		await target.onStreamed?.(piece)
 	}
 	let opened = Date.now()
+	// Whether this message has taken an update since it opened.
+	let accepting = false
 
 	// Latest state per step, sent in batches. Slack updates a task in place by id but appends its
 	// details on every update, so they're sent once. `steps` holds this message's steps, `sent`
@@ -801,6 +805,7 @@ async function openStream(
 		)
 		streamedChars = 0
 		separatorPending = false
+		accepting = false
 		await onRolled({ ts, streaming: true })
 	}
 	const elapsed = () => {
@@ -854,6 +859,7 @@ async function openStream(
 		if (!chunks.length) return
 		try {
 			await client.chat.appendStream({ channel, ts, chunks })
+			accepting = true
 			for (const id of batch.keys()) sent.add(id)
 			if (sentPiece) {
 				streamedChars += sentPiece.length + (sentSep ? 2 : 0)
@@ -866,7 +872,15 @@ async function openStream(
 				textHeld = true
 		} catch (error) {
 			if (textBatch && from === segment) textHeld = true
-			if (!streamEnded(error)) throw error
+			// Slack also limits a message's text and steps together. Once it's full, every later step
+			// is refused too, so those go on in a new message. Not for text alone, which `finish`
+			// posts, nor when a new message is refused from the start: that would only post more.
+			const full =
+				slackCode(error) === "msg_too_long" &&
+				hasPlan &&
+				accepting &&
+				(batch.size > 0 || !textBatch)
+			if (!full && !streamEnded(error)) throw error
 			if (hasPlan) await rollOver()
 			else streamBroken = true
 		}

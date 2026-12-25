@@ -14,7 +14,7 @@ setup, for development from this repo.
 
 ## Manual setup
 
-Needs Bun ≥ 1.4 and Docker (your user in the `docker` group); each person who uses Codex signs in with their own ChatGPT account. All
+Needs Linux 5.13 or newer with Landlock (Ubuntu 22.04, Debian 12 and later have it), Bun ≥ 1.4 and Docker (your user in the `docker` group); each person who uses Codex signs in with their own ChatGPT account. All
 commands run from `apps/api` unless noted. The first start downloads the `laddu-runtime` image, or builds it if it isn't published for your
 version.
 
@@ -294,7 +294,7 @@ another branch in the request when needed. Follow-ups in the same thread can upd
 It doesn't merge the PR.
 
 The underlying commands are `code checkout <url> [--base <branch>]` and, from its directory,
-`code pr --title "…" --body-file /tmp/pr-description.md`. PR publication needs committed changes
+`code pr --title "…" --body-file "$TMPDIR/pr-description.md"`. PR publication needs committed changes
 and a clean checkout. Task files persist inside the person's container, under `~/workspace/code/`.
 One clone per repo is cached privately under `~/workspace/code/.repos/`; new tasks fetch the latest
 target branch and share the cached history through separate worktrees. Their files and indexes
@@ -327,7 +327,7 @@ host when they expire; no AWS keys or login codes go through Slack.
 
 Ask laddu to make a specific change in
 `https://git-codecommit.<region>.amazonaws.com/v1/repos/<repo>`, naming the target branch when
-needed. `code checkout <url> [--base <branch>]` and `code pr --title "…" --body-file /tmp/pr.md`
+needed. `code checkout <url> [--base <branch>]` and `code pr --title "…" --body-file "$TMPDIR/pr.md"`
 use the same cached-repo and per-task worktree workflow. CodeCommit creates an open review PR,
 since it has no draft state.
 Repeated publication updates that PR; closed PRs need a fresh task. Azure's `ado checkout` and
@@ -398,6 +398,7 @@ The service decides who may click: `ALLOWED_SLACK_USERS` doesn't apply.
 | `CODEX_REASONING_EFFORT` | `medium`                | `minimal` … `xhigh`                                                                                              |
 | `CODEX_FAST`             | `false`                 | `true`: fast mode, quicker answers that use more of each plan's limits                                           |
 | `ISOLATE_NETWORK`           | `true`                  | Docker: every container (yours too) gets internet only, not this machine's services, the LAN or other containers |
+| `ISOLATE_CONVERSATIONS`     | `true`                  | Docker: a command in one channel or DM can't open the same person's files from another; needs Landlock in the kernel |
 | `UNLIMITED_CONTAINER_USERS` | nobody                  | Docker: `"*"` for everyone, or comma-separated member IDs whose containers run without CPU, memory or PID caps   |
 | `CODEX_WORKDIR`          | `agent-home`            | Codex's working directory; its `AGENTS.md` is the persona                                                        |
 | `CONTEXT_MESSAGES`       | `20`                    | Channel messages read before a top-level tag                                                                     |

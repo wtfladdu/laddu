@@ -101,7 +101,7 @@ import {
 	runnerCheck,
 } from "../slack/shared-schedules"
 import { systemName } from "../slack/system"
-import { sendDesktopLink } from "./desktop"
+import { sendDesktopLink, startDesktop } from "./desktop"
 import { refreshHome } from "../slack/home"
 import {
 	addJob,
@@ -560,6 +560,26 @@ async function handleGraph(
 	} catch (error) {
 		return failed(error, "Microsoft Graph")
 	}
+}
+
+/** The desktop's first use in a turn, which can't start it itself (runtime/confine). */
+async function handleDesktopStart(
+	request: Request,
+	caller: Caller,
+	deps: Deps,
+): Promise<Response> {
+	if (request.method !== "POST") return reply(405, "Use POST.")
+	if (!deps.config.desktop)
+		return reply(
+			501,
+			`${systemName()}'s computer is turned off on this bot (DESKTOP).`,
+		)
+	try {
+		await startDesktop(deps.config, caller)
+	} catch (error) {
+		return failed(error, "Desktop")
+	}
+	return reply(200, "started")
 }
 
 /** `desktop link`: sends the person's link to your computer privately (in their DM with laddu). */
@@ -1355,6 +1375,8 @@ function dispatch(
 		return handleAppearance(request, caller, id, deps)
 	if (resource === "keys" && id === "request")
 		return handleKeyRequest(request, caller, deps)
+	if (resource === "desktop" && id === "start")
+		return handleDesktopStart(request, caller, deps)
 	if (resource === "desktop" && id === "link")
 		return handleDesktopLink(request, caller, deps)
 	if (resource === "share") return handleShareApi(request, caller, id, deps)

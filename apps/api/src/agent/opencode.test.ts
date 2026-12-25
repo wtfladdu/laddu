@@ -72,3 +72,9 @@ test("OpenCode's own failures aren't blamed on ChatGPT", () => {
 		classify(new OpenCodeLimitError("Insufficient balance")).message,
 	).toContain("credits ran out")
 })
+
+test("Codex not having a thread any more starts it over, like the other agents", () => {
+	expect(
+		classify(new Error("no rollout found for thread id 01a2ac9d-3b58")),
+	).toMatchObject({ kind: "lost_thread", retry: true, resetThread: true })
+})

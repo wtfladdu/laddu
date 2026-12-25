@@ -31,6 +31,7 @@ import base64
 import json
 import os
 import secrets
+import shutil
 import signal
 import socket
 import subprocess
@@ -207,6 +208,10 @@ def start():
     clear_stale_chromium_locks()
     if x_running() and ENV_FILE.exists():
         return False
+    if os.environ.get("LADDU_CONVERSATION"):
+        # Every conversation uses this desktop, so it can't be part of one (see runtime/confine).
+        ask_bot("start")
+        return True
     STATE.mkdir(mode=0o700, exist_ok=True)
     log = open(LOG, "ab")
 
@@ -651,7 +656,7 @@ def drag(args):
 
 def launch(args):
     cmd = args["command"]
-    spawn(["bash", "-lc", cmd], session_env(), open(LOG, "ab"))
+    spawn(on_desktop(["bash", "-lc", cmd]), session_env(), open(LOG, "ab"))
     time.sleep(float(args.get("wait", 3)))
     return f"started: {cmd}"
 
@@ -735,7 +740,8 @@ TOOLS = {
     ),
     "launch": (
         "Open an app on the desktop with a shell command, e.g. `chromium https://example.com`, "
-        "`thunar ~/workspace`, `mousepad notes.txt`, `xfce4-terminal`.",
+        "`thunar ~/Downloads`, `mousepad ~/Desktop/notes.txt`, `xfce4-terminal`. Apps can't open your "
+        "workspace: copy what they need to ~/Desktop first.",
         {"command": {"type": "string"}, "wait": {"type": "number", "description": "Seconds to wait before the screenshot, default 3"}},
         ["command"], launch,
     ),
@@ -847,7 +853,7 @@ def mcp():
         elif method == "tools/call":
             try:
                 result = {"content": call_tool(params["name"], params.get("arguments") or {})}
-            except (ValueError, KeyError, subprocess.CalledProcessError) as error:
+            except (ValueError, KeyError, RuntimeError, OSError, subprocess.CalledProcessError) as error:
                 detail = error.stderr.decode(errors="replace").strip() if isinstance(error, subprocess.CalledProcessError) and error.stderr else str(error)
                 result = {"content": [{"type": "text", "text": f"error: {detail}"}], "isError": True}
         elif method == "ping":
@@ -858,23 +864,37 @@ def mcp():
         send({"jsonrpc": "2.0", "id": rid, "result": result})
 
 
-def link(reason):
-    """Asks the bot (which signs the links) to send them to the person; see agent/bot-api.ts."""
+def ask_bot(action, **body):
+    """See agent/bot-api.ts."""
     api, caller = os.environ.get("LADDU_API"), os.environ.get("LADDU_CALLER")
     if not api or not caller:
-        sys.exit("error: links aren't available here (no connection to the bot in this turn).")
+        raise RuntimeError("there's no connection to the bot in this turn.")
     request = urllib.request.Request(
-        f"{api}/desktop/link", method="POST", data=json.dumps({"reason": reason}).encode(),
+        f"{api}/desktop/{action}", method="POST", data=json.dumps(body).encode(),
         headers={"x-laddu-caller": caller, "content-type": "application/json"},
     )
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            print(json.load(response)["text"])
+        with urllib.request.urlopen(request, timeout=60) as response:
+            return json.load(response)["text"]
     except urllib.error.HTTPError as error:
         try:
-            sys.exit(f"error: {json.load(error)['text']}")
+            text = json.load(error)["text"]
         except (ValueError, KeyError):
-            sys.exit(f"error: the bot answered {error.code}")
+            text = f"the bot answered {error.code}"
+        raise RuntimeError(text) from None
+
+
+def link(reason):
+    """Asks the bot (which signs the links) to send them to the person."""
+    print(ask_bot("link", reason=reason))
+
+
+def on_desktop(cmd):
+    """
+    An app that stays open is used by the person's other conversations too: a browser that could open
+    this one's files would show them there. So apps see only what every conversation can.
+    """
+    return ["env", "-u", "LADDU_CONVERSATION", str(Path(__file__).resolve().with_name("confine")), *cmd]
 
 
 def exec_command(args):
@@ -887,9 +907,11 @@ def exec_command(args):
     start()
     touch()
     try:
-        result = subprocess.run(args, env=session_env())
-    except FileNotFoundError:
-        sys.exit(f"error: command not installed: {args[0]}")
+        if not shutil.which(args[0]):
+            sys.exit(f"error: command not installed: {args[0]}")
+        result = subprocess.run(on_desktop(args), env=session_env())
+    except OSError as error:
+        sys.exit(f"error: {error}")
     sys.exit(result.returncode if result.returncode >= 0 else 128 - result.returncode)
 
 
@@ -922,4 +944,7 @@ def main(args):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    try:
+        main(sys.argv[1:])
+    except RuntimeError as error:
+        sys.exit(f"error: {error}")

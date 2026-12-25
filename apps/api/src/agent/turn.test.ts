@@ -61,7 +61,10 @@ test("a task answers with the memory of where its answer goes, not where it was 
 
 test("a turn that belongs to no conversation gets no memory and no credential", async () => {
 	expect(await loadMemory({ config, user })).toBeNull()
-	expect(turnEnv("test", user, undefined)).toEqual({ LADDU_TURN: "test" })
+	expect(turnEnv("test", user, undefined)).toEqual({
+		LADDU_TURN: "test",
+		LADDU_CONVERSATION: "other",
+	})
 })
 
 test("memory note marks saved preferences as current and keeps the Slack request authoritative", () => {

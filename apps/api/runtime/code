@@ -2,7 +2,7 @@
 """Coding tasks in Azure Repos or AWS CodeCommit, using cached repos and task worktrees.
 
   code checkout <HTTPS clone URL> [--base <branch>]
-  code pr --title "..." --body-file /tmp/pr.md
+  code pr --title "..." --body-file "$TMPDIR/pr.md"
 """
 import argparse
 import fcntl

@@ -3,6 +3,8 @@
 # Runs the real codex inside the requesting user's container ($LADDU_CONTAINER), forwarding this
 # turn's caller, bot API address and time zone; Codex signs in with the person's own ChatGPT login
 # in $CODEX_HOME/auth.json. JSON-RPC on stdin and stdout.
+# `confine` gives it the conversation's own CODEX_HOME, with their login and skills linked in, and
+# keeps other conversations' files closed to it (runtime/confine).
 # Persona (AGENTS.md, plus the git-ignored AGENTS.local.md if present; from /opt/laddu/persona-local
 # when the deployment keeps it outside the persona folder) is written into CODEX_HOME
 # each run; config comes from a read-only directory mount, plus the person's own MCP servers
@@ -15,7 +17,7 @@
 # ~/.agents/skills, a Codex skill root; personal skills live in $CODEX_HOME/skills; skills others
 # shared with them (read-only, /opt/laddu/shared) are linked into ~/.agents/skills/shared unless they
 # already have one of that name (`share link-skills`). The process is named codex[turn=$LADDU_TURN] so a cancelled turn can end exactly this run.
-exec docker exec -i -e LADDU_CALLER -e LADDU_KEY_CHOICE -e LADDU_API -e LADDU_TIMEZONE -e LADDU_TURN "$LADDU_CONTAINER" bash -c '
+exec docker exec -i -e LADDU_CONVERSATION -e LADDU_CALLER -e LADDU_KEY_CHOICE -e LADDU_API -e LADDU_TIMEZONE -e LADDU_TURN "$LADDU_CONTAINER" /opt/laddu/runtime/bin/confine bash -c '
   rm -f "$CODEX_HOME/AGENTS.md" &&
   { cat /opt/laddu/runtime/persona.md
     notes=/opt/laddu/persona-local; [ -d "$notes" ] || notes=/opt/laddu/persona

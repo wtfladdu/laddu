@@ -9,12 +9,7 @@
  */
 import type { Attribution } from "../attribution"
 import type { BotConfig } from "../config"
-import {
-	CODEX_DOCKER_WRAPPER,
-	CONTAINER_WORKDIR,
-	ensureContainer,
-	stopRun,
-} from "./containers"
+import { CODEX_DOCKER_WRAPPER, ensureContainer, stopRun } from "./containers"
 import { AppServer, asThreadItem } from "./app-server"
 import { ModelCache } from "./model-cache"
 import {
@@ -555,7 +550,7 @@ export async function runCodexTurn(options: TurnOptions): Promise<TurnResult> {
 		throwIfCodexAuthError(error, options.user)
 		throw error
 	}
-	const { saveFile, outbox, listOutbox } = workspace
+	const { cwd, saveFile, outbox, listOutbox } = workspace
 	options.onOutbox?.(outbox)
 
 	// The CLI reads image paths itself, so files must exist where it runs (inside the container).
@@ -602,7 +597,7 @@ export async function runCodexTurn(options: TurnOptions): Promise<TurnResult> {
 		const threadParams = {
 			// Unset: Codex's default model for their plan.
 			...(config.model ? { model: config.model } : {}),
-			cwd: CONTAINER_WORKDIR,
+			cwd,
 			// The container is the boundary (network is set on the container), so no nested sandbox.
 			sandbox: "danger-full-access",
 			approvalPolicy: "never",

@@ -402,7 +402,7 @@ The same Codex turn can implement a requested change and return a PR in the Slac
   64 MB; only the caller's `laddu/<slack-user>/…` branches may be created or updated. Deletions,
   other refs and compressed pushes are refused.
 - Codex reads the repo's instructions, makes the requested change, runs its checks, reviews the
-  diff and commits the intended files. `code pr --title "…" --body-file /tmp/pr.md` requires a clean
+  diff and commits the intended files. `code pr --title "…" --body-file "$TMPDIR/pr.md"` requires a clean
   checkout with commits after the starting commit, pushes only its task branch without force,
   and opens a draft PR through `/ado/write`. A retry finds the existing active PR and updates
   its branch, title and description. A closed PR requires a new task. No merge or auto-complete
@@ -678,10 +678,27 @@ replace|remove global|channel`; a full memory refuses more until something is sh
   message, "my DMs with Ana". Search results from elsewhere are taken out, and it's told how many.
   A private link someone else posted isn't opened with the requester's access. In their DM with
   laddu, where only they read the answer, they can look through whatever they can open in Slack.
-- **What isn't kept apart.** The container is one computer for the person: their workspace, personal
-  skills, and the agent CLIs' own session files are shared by all their conversations. Attachments
-  and outboxes are in a folder per conversation (`slack-files/<conversation>/`), which the agent is
-  told to stay in, but nothing stops a command from reading another one.
+- **Files and sessions.** Each conversation has its own workspace (attachments, outboxes, code
+  checkouts), temporary files, and agent sessions (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, Antigravity's
+  and OpenCode's folders), under `/laddu/.conversations/<channel or dm>/`. Every agent run starts
+  through `runtime/confine`, which uses Landlock, a Linux feature that needs no privileges, so that
+  it and everything it starts can only open its own conversation's. Neither a path, a link, a rename
+  nor `/proc` gets around it. The bot reads outboxes and saves attachments the same way, so a link
+  left in one can't make it post another channel's file.
+  - Landlock can only open more going down a tree, so a folder in an open home can't be closed. The
+    home volume is therefore mounted twice: at `/home/laddu`, with an empty folder covering
+    `.conversations`, and at `/laddu`, where only the turn's own is opened.
+  - Without Landlock (Linux before 5.13, or a kernel that leaves it out) the bot doesn't start.
+    `ISOLATE_CONVERSATIONS="false"` runs without it: separate folders, which a command could open.
+  - Files from before are moved before the first turn (`agent/legacy-files.ts`), by renaming: what
+    was kept by channel goes to that channel, and the rest, sessions included, to the DM. Threads in
+    channels go on with a new session, from what's in Slack.
+- **What isn't kept apart.** Logins, keys, MCP servers, personal skills and the rest of the home folder
+  are the person's, and the same everywhere, so a turn can share a file by putting it there, and one
+  that changed their shell or MCP settings would affect turns elsewhere. The desktop is one screen
+  for all their conversations: its apps can open the home folder but no conversation's files. So can
+  someone who signs in over SSH. Commands that run at the same time can see each other's command
+  lines (`ps`), but not their environment or files, and reach each other's local ports.
 - **Background review.** Every `MEMORY_REVIEW_EVERY` turns per person in one conversation (default 3;
   "0" turns it off), a separate low-effort run reads that conversation's recent turns and updates its
   memory, Global and personal skills, catching what the turns didn't save. Its credential only
@@ -995,8 +1012,8 @@ TestFlight one (laddu's computer covers the occasional look at TestFlight).
 - In channels, laddu answers when tagged, and untagged replies only in threads it's part of
   (see [Ways in](#ways-in)). Other channel messages are left alone.
 - In DMs every message is handled, and each top-level DM starts its own thread.
-- Files attached to messages new this turn (up to 100 MB each, 20 per turn) are saved in the user's
-  workspace under `slack-files/`; PNG, JPEG,
+- Files attached to messages new this turn (up to 100 MB each, 20 per turn) are saved in the
+  conversation's workspace under `slack-files/`; PNG, JPEG,
   WebP and GIF up to 20 MB are also shown to the model. Codex reads other formats with its own tools.
 - Slack links in the new messages (typed, unfurled or forwarded; up to 3) are read through the API
   and added to the transcript with their attachments, up to 100 messages each. Private channels and

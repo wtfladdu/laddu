@@ -1,0 +1,193 @@
+#!/usr/bin/python3 -I
+"""
+Runs a command that can only open one conversation's files. A person's turns share a container and
+a user, so file permissions can't keep a channel from a DM; Linux's Landlock can. It needs no
+privileges, holds for everything the command starts, and can't be taken off again.
+
+  confine <command> [args...]   for the conversation in $LADDU_CONVERSATION, set by the bot. Without
+                                one, for no conversation: what all of them share, like the desktop
+  confine --check               exits 1, saying why, where the kernel can't do this
+
+A conversation has its own workspace, temporary files, and agent sessions (Codex, Claude Code,
+Antigravity, OpenCode). Logins, keys, skills and the rest of the home folder are the person's, and
+the same everywhere. Nothing in a conversation can be read through /proc either: Landlock refuses
+that between commands confined apart.
+"""
+import ctypes
+import os
+import re
+import shutil
+import struct
+import sys
+from pathlib import Path
+
+HOME = Path.home()
+# The home volume again, at a second path (src/agent/containers.ts). Landlock only adds access going
+# down the tree, so folders inside an open home couldn't be closed; at this path they can.
+CONVERSATIONS = Path(os.environ.get("LADDU_CONVERSATIONS") or "/laddu/.conversations")
+# Off the volume, so they go when the container does, as /tmp's do.
+SCRATCH = Path(os.environ.get("LADDU_SCRATCH") or "/var/tmp/laddu")
+
+CREATE_RULESET, ADD_RULE, RESTRICT_SELF = 444, 445, 446  # the same on x64 and arm64
+EXECUTE, WRITE, READ, TRUNCATE = 1 << 0, 1 << 1, 1 << 2, 1 << 14
+EVERYTHING = (1 << 13) - 1  # reading, writing, listing, making and removing, of every kind
+REFER = 1 << 13  # moving files between folders; refused by the first version of Landlock
+
+libc = ctypes.CDLL(None, use_errno=True)
+
+
+def syscall(number, *args):
+    result = libc.syscall(ctypes.c_long(number), *args)
+    if result < 0:
+        raise OSError(ctypes.get_errno(), os.strerror(ctypes.get_errno()))
+    return result
+
+
+def landlock_version():
+    try:
+        return syscall(CREATE_RULESET, None, ctypes.c_size_t(0), ctypes.c_uint32(1))
+    except OSError:
+        sys.exit("error: this machine's kernel can't keep conversations' files apart. It needs Linux "
+                 "5.13 or newer with Landlock turned on.")
+
+
+def outside(closed, folder=Path("/")):
+    """Everything there is except `closed`: the largest folders that hold none of it."""
+    for entry in os.scandir(folder):
+        path = Path(entry.path)
+        if entry.is_symlink() or path in closed:
+            continue
+        if any(path in shut.parents for shut in closed):
+            yield from outside(closed, path)
+        else:
+            yield path
+
+
+def restrict(opened):
+    version = landlock_version()
+    rights = EVERYTHING | (REFER if version >= 2 else 0) | (TRUNCATE if version >= 3 else 0)
+    ruleset = syscall(CREATE_RULESET, struct.pack("Q", rights), ctypes.c_size_t(8), ctypes.c_uint32(0))
+    for path in opened:
+        try:
+            at = os.open(path, os.O_PATH | os.O_CLOEXEC)
+        except OSError:
+            continue  # gone since it was listed
+        allowed = rights if path.is_dir() else rights & (EXECUTE | WRITE | READ | TRUNCATE)
+        syscall(ADD_RULE, ctypes.c_int(ruleset), ctypes.c_int(1),
+                struct.pack("=Qi", allowed, at), ctypes.c_uint32(0))
+        os.close(at)
+    libc.prctl(38, 1, 0, 0, 0)  # no new privileges, which Landlock asks for
+    syscall(RESTRICT_SELF, ctypes.c_int(ruleset), ctypes.c_uint32(0))
+    os.close(ruleset)
+
+
+def share(link, theirs):
+    """
+    Makes `link` in a conversation's folder lead to the person's own `theirs`. An agent that saves by
+    replacing the file swaps the link for a copy; the copy is dropped here, on the next turn. So a login
+    whose renewal ends the old one can only be shared this way if the agent writes through the link.
+    Codex does. Claude Code doesn't, and gets CLAUDE_SECURESTORAGE_CONFIG_DIR. Google's stay valid.
+    """
+    if link.is_symlink() and os.readlink(link) == str(theirs):
+        return
+    link.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fresh = link.with_name(f".{link.name}.{os.getpid()}")
+    fresh.unlink(missing_ok=True)
+    fresh.symlink_to(theirs)
+    if link.is_dir() and not link.is_symlink():
+        shutil.rmtree(link)
+    fresh.replace(link)
+
+
+def conversation_env(folder, scratch):
+    return {
+        "LADDU_WORKSPACE": folder / "workspace",
+        "LADDU_CODE_DIR": folder / "workspace" / "code",
+        "LADDU_GEMINI_DIR": folder / "gemini",
+        "CODEX_HOME": folder / "codex",
+        "CLAUDE_CONFIG_DIR": folder / "claude",
+        "CLAUDE_CODE_TMPDIR": scratch,
+        "CLAUDE_SECURESTORAGE_CONFIG_DIR": HOME / ".claude",  # its login
+        "XDG_DATA_HOME": folder / "data",  # OpenCode's sessions and log
+        "TMPDIR": scratch,
+    }
+
+
+# The person's own, the same in every conversation. Folders end in "/".
+SHARED = {
+    "codex/auth.json": ".codex/auth.json",
+    "codex/skills/": ".codex/skills",
+    "claude/settings.json": ".claude/settings.json",
+    "claude/plugins/": ".claude/plugins",
+    "claude/skills/": ".claude/skills",
+    "gemini/config/skills/": ".gemini/config/skills",
+    "gemini/antigravity-cli/antigravity-oauth-token": ".gemini/antigravity-cli/antigravity-oauth-token",
+    "data/opencode/auth.json": ".local/share/opencode/auth.json",
+}
+
+
+def enter(conversation):
+    """The conversation's folders and settings, made on its first turn. Returns what it may open."""
+    folder, scratch = CONVERSATIONS / conversation, SCRATCH / conversation
+    env = conversation_env(folder, scratch)
+    for path in env.values():
+        path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for link, theirs in SHARED.items():
+        own = HOME / theirs
+        (own if link.endswith("/") else own.parent).mkdir(parents=True, exist_ok=True)
+        share(folder / link, own)
+    os.environ.update({name: str(value) for name, value in env.items()})
+    return folder, scratch
+
+
+def leave():
+    """For a command started from a conversation that every conversation can see, like the desktop."""
+    for name in conversation_env(Path(), Path()):
+        os.environ.pop(name, None)
+    os.environ["CODEX_HOME"] = str(HOME / ".codex")
+    # Always set: SQLite, so Codex too, otherwise tries /var/tmp, which is closed.
+    os.environ["TMPDIR"] = "/tmp"
+    try:
+        os.scandir("/tmp").close()
+    except PermissionError:
+        temp = HOME / ".cache" / "laddu-tmp"
+        temp.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.environ["TMPDIR"] = str(temp)
+
+
+def main(args):
+    if args == ["--check"]:
+        landlock_version()
+        return
+    if not args:
+        sys.exit(__doc__.strip())
+    conversation = os.environ.get("LADDU_CONVERSATION", "")
+    if not re.fullmatch(r"[A-Za-z0-9]*", conversation):
+        sys.exit("error: that isn't a conversation.")
+    # ISOLATE_CONVERSATIONS="false": folders of their own, which any turn can open.
+    apart = os.environ.get("LADDU_CONVERSATIONS_OPEN") != "1"
+    unshadowed = HOME / ".conversations"
+    if apart and unshadowed.exists() and CONVERSATIONS.exists() and unshadowed.samefile(CONVERSATIONS):
+        sys.exit("error: this container shows every conversation in the home folder.")
+    closed = {CONVERSATIONS.parent.resolve(), SCRATCH.parent.resolve()}
+    if conversation:
+        try:
+            own = enter(conversation)
+        except PermissionError:
+            sys.exit("error: that conversation's files can't be opened from here.")
+        everyones = list(outside(closed | {Path("/tmp")}))
+        # For a command that leaves the conversation: it can't list / to work this out again. A turn
+        # that changed it would only show its own files, as it could by copying them.
+        os.environ["LADDU_EVERYONES"] = os.pathsep.join(map(str, everyones))
+        opened = [*everyones, *own]
+    else:
+        leave()
+        known = os.environ.pop("LADDU_EVERYONES", "")
+        opened = [Path(path) for path in known.split(os.pathsep)] if known else outside(closed)
+    if apart:
+        restrict(opened)
+    os.execvp(args[0], args)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

@@ -25,7 +25,7 @@ Changes (made straight away, as them):
 
 Coding tasks (a fresh checkout per task; Microsoft tokens stay on the bot):
   ado checkout <https-repo-url> [--base <branch>]   prints the new checkout path and task branch
-  ado pr --title "..." --body-file /tmp/pr.md      from that checkout, push commits and open a draft PR
+  ado pr --title "..." --body-file "$TMPDIR/pr.md" from that checkout, push commits and open a draft PR
                                                   requires a clean tree with committed changes
 
 --org picks the organization (default: theirs from `ado use`, or their only one). Paths are under
