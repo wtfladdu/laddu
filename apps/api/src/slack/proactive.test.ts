@@ -107,25 +107,20 @@ let answer: (options: TurnOptions) => Promise<string> | string
 const turns: TurnOptions[] = []
 const spies: { mockRestore(): void }[] = []
 let scheduler: ReturnType<typeof startScheduler>
-let going: Promise<unknown>[] = []
 
 /** A fresh process over the same files. */
-function boot() {
+function boot(limit = config.proactiveDailyRuns) {
 	scheduler?.stop()
 	const scheduled = scheduledRunner(client, config, { sleep: async () => {} })
-	const run = proactiveRunner(client, config, {
+	const given = { ...config, proactiveDailyRuns: limit }
+	const run = proactiveRunner(client, given, {
 		turn: scheduled.run,
 		others: scheduled.run,
 		allowed: () => true,
 	})
 	scheduler = startScheduler({
 		// Other tests' jobs are in the same file.
-		run: job => {
-			if (job.teamId !== teamId) return Promise.resolve("held")
-			const done = run(job)
-			going.push(done.catch(() => {}))
-			return done
-		},
+		run: async job => (job.teamId === teamId ? run(job) : "held"),
 		missed: async () => {},
 	})
 }
@@ -134,10 +129,7 @@ function boot() {
 async function pass(minutes: number) {
 	setSystemTime(new Date(Date.now() + minutes * 60_000))
 	await scheduler.tick()
-	await Promise.all(going)
-	going = []
-	await Bun.sleep(2)
-	await listJobs(teamId, person.userId)
+	await scheduler.settled()
 }
 
 beforeEach(() => {
@@ -150,7 +142,6 @@ beforeEach(() => {
 	slackCalls = 0
 	posts.length = 0
 	turns.length = 0
-	going = []
 	answer = () => "[SILENT]"
 	spies.push(
 		spyOn(agents, "runTurn").mockImplementation(async options => {
@@ -312,7 +303,7 @@ test.each(["pause", "remove", "pause all"])(
 		await running
 		if (how === "pause all") await pauseProactive(person, true)
 		else await manageJob(client, person, job.id, { operation: how })
-		await Promise.all(going)
+		await scheduler.settled()
 		expect(turns[0]!.signal!.aborted).toBe(true)
 		expect(posts).toHaveLength(0)
 		expect(!!(await stored(job.id))).toBe(how !== "remove")
@@ -391,23 +382,28 @@ test("quiet hours, Do Not Disturb and the day's limit hold checks without using 
 	await pass(10)
 	expect(turns).toHaveLength(1)
 
-	for (let i = 0; i < 60; i++) await pass(10)
-	expect(turns).toHaveLength(48)
+	boot(3)
+	for (let i = 0; i < 6; i++) await pass(10)
+	expect(turns).toHaveLength(3)
 	expect((await log()).filter(line => line.includes("limit"))).toHaveLength(1)
 	expect(posts).toHaveLength(0)
 	// The next day has checks again.
 	setSystemTime(new Date("2026-12-29T00:07:20Z"))
 	await pass(0)
-	expect(turns).toHaveLength(49)
+	expect(turns).toHaveLength(4)
 })
 
 test("a check that takes the bot down still counts, so it can't loop", async () => {
 	const job = await watch({ checks: 3 })
-	answer = () => new Promise(() => {})
 	for (let crash = 1; crash <= 2; crash++) {
+		const started = Promise.withResolvers<void>()
+		answer = () => {
+			started.resolve()
+			return new Promise(() => {})
+		}
 		setSystemTime(new Date(Date.now() + 10 * 60_000))
 		await scheduler.tick()
-		await Bun.sleep(5)
+		await started.promise
 		expect((await stored(job.id))!.proactive.checks).toBe(crash)
 		boot()
 	}

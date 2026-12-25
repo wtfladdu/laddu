@@ -499,8 +499,10 @@ export function startScheduler(handlers: {
 	ranAs?: (id: string) => string | undefined
 }) {
 	const running = new Set<string>()
+	/** The same runs, each until its result is saved. */
+	const runs = new Set<Promise<void>>()
 
-	const tick = async () => {
+	const check = async () => {
 		const now = new Date()
 		const minute = now.toISOString().slice(0, 16)
 		for (const job of await load()) {
@@ -526,7 +528,7 @@ export function startScheduler(handlers: {
 						(find(all, job.id)!.lastRun = minute)
 					),
 			)
-			void handlers
+			const run = handlers
 				.run(job)
 				.catch((): RunOutcome => "failed")
 				.then(outcome =>
@@ -537,9 +539,19 @@ export function startScheduler(handlers: {
 						timing,
 					),
 				)
-				.finally(() => running.delete(job.id))
+				.catch(error =>
+					console.error("[scheduler] couldn't save a run:", error),
+				)
+				.finally(() => {
+					running.delete(job.id)
+					runs.delete(run)
+				})
+			runs.add(run)
 		}
 	}
+	/** One check at a time: a slow one would still go by its own, older minute after the next began. */
+	let last: Promise<void> = Promise.resolve()
+	const tick = () => (last = last.catch(() => {}).then(check))
 
 	const find = (all: Job[], id: string) => all.find(job => job.id === id)
 	const removeFrom = (id: string) => {
@@ -555,5 +567,10 @@ export function startScheduler(handlers: {
 		TICK_MS,
 	)
 	void tick().catch(error => console.error("[scheduler] tick failed:", error))
-	return { tick, stop: () => clearInterval(timer) }
+	return {
+		tick,
+		/** Once every run going on now has ended and is saved. */
+		settled: async () => void (await Promise.all(runs)),
+		stop: () => clearInterval(timer),
+	}
 }
