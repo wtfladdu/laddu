@@ -24,6 +24,8 @@ const { setPreferences } = await import("../preferences")
 const { clearTurnAttribution, setTurnAttribution } =
 	await import("../attribution")
 const { setSystemName } = await import("../slack/system")
+const { repoChannel, setRepoChannel } = await import("../slack/repo-channels")
+const inflight = await import("../inflight")
 const { clearSignInContinuations, registerSignInResume } =
 	await import("../slack/continuations")
 if (previousDataDir === undefined) delete Bun.env.DATA_DIR
@@ -1106,6 +1108,321 @@ else if (action === "create-pull-request") {
 		upstream.mockRestore()
 		token.mockRestore()
 		account.mockRestore()
+	}
+}, 30_000)
+
+/** A stand-in for GitHub's CLI: people by token, and pull requests kept in a file. */
+const FAKE_GH = `#!/usr/bin/env python3
+import json, os, subprocess, sys, urllib.parse
+STATE = os.environ["FAKE_GITHUB"]
+state = json.load(open(STATE))
+args, token = sys.argv[1:], os.environ.get("GH_TOKEN")
+state["calls"].append([token, args])
+def done(value=None, error=None):
+    json.dump(state, open(STATE, "w"))
+    if error: sys.exit(error)
+    if value is not None: print(json.dumps(value))
+    sys.exit(0)
+me = state["people"].get(token)
+if not me: done(error="To get started with GitHub CLI, please run: gh auth login")
+if args[:2] == ["pr", "ready"]:
+    next(pr for pr in state["prs"] if str(pr["number"]) == args[2])["draft"] = False
+    done()
+method, path = args[args.index("--method") + 1], urllib.parse.urlsplit(args[args.index("--method") + 2])
+query = dict(urllib.parse.parse_qsl(path.query))
+body = json.load(sys.stdin) if "--input" in args else None
+head = lambda branch: subprocess.run(["git", "-C", state["bare"], "rev-parse", branch], capture_output=True, text=True).stdout.strip()
+if path.path == "user": done(me)
+if not path.path.lower().startswith("repos/acme/web"): done(error="gh: Not Found (HTTP 404)")
+rest = path.path[len("repos/acme/web"):]
+if rest == "": done({"full_name": "acme/web", "default_branch": "main", "permissions": {"push": True}})
+if rest.endswith("/check-runs"): done({"check_runs": [{"name": "ci", "status": "completed", "conclusion": "success"}, {"name": "e2e", "status": "in_progress", "conclusion": None}]})
+if rest == "/pulls" and method == "GET":
+    owner, branch = query["head"].split(":")
+    done([{**pr, "head": {"sha": head(branch)}} for pr in reversed(state["prs"]) if owner == "acme" and pr["branch"] == branch])
+if rest == "/pulls" and method == "POST":
+    if not head(body["head"]): done(error="gh: Validation Failed (HTTP 422)")
+    number = len(state["prs"]) + 1
+    state["prs"].append({"number": number, "state": "open", "merged_at": None, "by": me["login"], "branch": body["head"], "base": body["base"],
+        "title": body["title"], "body": body["body"], "draft": body["draft"], "html_url": f"https://github.com/acme/web/pull/{number}"})
+    done(state["prs"][-1])
+if rest.startswith("/pulls/") and method == "PATCH":
+    pr = state["prs"][int(rest.split("/")[-1]) - 1]
+    pr.update(body)
+    done(pr)
+done(error="gh: Unexpected request " + method + " " + path.path)
+`
+
+test("in a channel with a repository, each thread is a branch and pull request of its own", async () => {
+	const root = `${dataDir}/repo-channel`
+	const [bare, seed, github] = [
+		`${root}/web.git`,
+		`${root}/seed`,
+		`${root}/github.json`,
+	]
+	await Bun.write(`${root}/bin/gh`, FAKE_GH)
+	await Bun.$`chmod 755 ${root}/bin/gh`.quiet()
+	await Bun.write(
+		`${root}/gitconfig`,
+		`[url "${bare}"]\n\tinsteadOf = https://github.com/acme/web.git\n[user]\n\tname = Seed\n\temail = seed@example.com\n[init]\n\tdefaultBranch = main\n`,
+	)
+	const state = () => Bun.file(github).json()
+	await Bun.write(
+		github,
+		JSON.stringify({
+			bare,
+			prs: [],
+			calls: [],
+			people: {
+				"token-ana": { id: 1, login: "ana", name: "Ana" },
+				"token-ben": { id: 2, login: "ben", name: "Ben" },
+			},
+		}),
+	)
+	const channel = "C0CODEWEB"
+	const [ana, ben] = [caller.userId, "U00000002"]
+	type Who = { user?: string; thread?: string; channel?: string }
+	const run = async (command: string[], cwd: string, who: Who = {}) => {
+		const user = who.user ?? ana
+		const child = Bun.spawn(command, {
+			cwd,
+			env: {
+				PATH: `${root}/bin:${Bun.env.PATH}`,
+				HOME: `${root}/home-${user}`,
+				GIT_CONFIG_GLOBAL: `${root}/gitconfig`,
+				GIT_CONFIG_NOSYSTEM: "1",
+				FAKE_GITHUB: github,
+				SETUP_LOG: `${root}/setup-${user}.log`,
+				GH_TOKEN: user === ana ? "token-ana" : "token-ben",
+				LADDU_API: api.url,
+				LADDU_CALLER: callerCredential({
+					...caller,
+					userId: user,
+					channel: who.channel ?? channel,
+					threadTs: who.thread ?? "1797000000.000100",
+				}),
+			},
+			stdout: "pipe",
+			stderr: "pipe",
+		})
+		const [out, err, exit] = await Promise.all([
+			new Response(child.stdout).text(),
+			new Response(child.stderr).text(),
+			child.exited,
+		])
+		return { out: out.trim(), err: err.trim(), exit }
+	}
+	const ok = async (command: string[], cwd: string, who?: Who) => {
+		const result = await run(command, cwd, who)
+		expect(result.exit, `${command.join(" ")}: ${result.err}`).toBe(0)
+		return result.out
+	}
+	const code = (...args: string[]) => [
+		"python3",
+		Bun.fileURLToPath(new URL("../../runtime/code", import.meta.url)),
+		...args,
+	]
+	const checkout = (out: string) => /^Checkout: (.+)$/m.exec(out)![1]!
+	const tip = (branch: string) => ok(["git", "rev-parse", branch], bare)
+	const commit = async (
+		path: string,
+		file: string,
+		text: string,
+		who?: Who,
+	) => {
+		await Bun.write(`${path}/${file}`, text)
+		await ok(["git", "add", file], path, who)
+		await ok(["git", "commit", "-m", `Change ${file}`], path, who)
+	}
+	await Bun.$`mkdir -p ${seed} ${root}/home-${ana} ${root}/home-${ben}`
+	await ok(["git", "init", "--bare", bare], root)
+	await ok(["git", "init"], seed)
+	await commit(seed, "README.md", "Original\n")
+	await ok(["git", "push", bare, "main"], seed)
+	const main = await tip("main")
+
+	const members = spyOn(client.conversations, "members").mockResolvedValue({
+		ok: true,
+		members: [ana, ben],
+	})
+	const marked = spyOn(inflight, "markAction").mockResolvedValue(undefined)
+	const setup = {
+		repo: "https://github.com/Acme/web",
+		base: "",
+		setup: 'echo ran >> "$SETUP_LOG"',
+		checks: 'test -f tested.txt && test -z "$LADDU_CALLER"',
+		draft: false,
+		everyMessage: true,
+	}
+	const team = { teamId: caller.teamId }
+	try {
+		// Nothing about another channel's repository is told anywhere else, or to a scheduled run.
+		await setRepoChannel(channel, { ...team, userId: ana }, setup)
+		const elsewhere = await run(code("start"), root, {
+			channel: "C0OTHER11",
+		})
+		expect(elsewhere.err).toContain("has no repository")
+		expect(elsewhere.err).not.toMatch(/acme/i)
+		const scheduled = await fetch(`${api.url}/repo/binding`, {
+			headers: {
+				"x-laddu-caller": callerCredential({
+					...caller,
+					channel,
+					scheduled: true,
+				}),
+			},
+		})
+		expect(scheduled.status).toBe(403)
+
+		// Two threads: two checkouts and branches from one clone, apart from each other.
+		const one = checkout(await ok(code("start"), root))
+		const two = checkout(
+			await ok(code("start"), root, { thread: "1797000000.000200" }),
+		)
+		expect(two).not.toBe(one)
+		const branch = await ok(["git", "branch", "--show-current"], one)
+		expect(branch).toBe("laddu/c0codeweb-1797000000-000100")
+		expect(await ok(["git", "branch", "--show-current"], two)).toBe(
+			"laddu/c0codeweb-1797000000-000200",
+		)
+		await Bun.write(`${one}/README.md`, "Fixed\n")
+		expect(await Bun.file(`${two}/README.md`).text()).toBe("Original\n")
+		expect(await ok(["git", "config", "user.email"], one)).toBe(
+			"1+ana@users.noreply.github.com",
+		)
+
+		// Publishing needs commits, and the thread it belongs to; a plain push goes nowhere.
+		const body = `${root}/pr.md`
+		await Bun.write(body, "The title was wrong. Now it's right.")
+		const publish = code("pr", "--title", "Fix title", "--body-file", body)
+		expect((await run(publish, one)).err).toContain("must be clean")
+		await commit(one, "README.md", "Fixed\n")
+		expect(
+			(await run(publish, one, { thread: "1797000000.000200" })).err,
+		).toContain("another Slack thread")
+		expect(
+			(await run(publish, one, { channel: "C0OTHER11" })).err,
+		).toContain("another Slack thread")
+		expect(
+			(await run(["git", "push", "origin", "HEAD:main"], one)).exit,
+		).not.toBe(0)
+		expect(marked).not.toHaveBeenCalled()
+
+		// Checks that fail leave the pull request a draft that says so.
+		expect((await run(code("check"), one)).err).toContain("checks failed")
+		const opened = await ok(publish, one)
+		expect(opened).toContain("https://github.com/acme/web/pull/1 (draft)")
+		expect(opened).toContain("1 file changed")
+		expect(opened).toContain("Say plainly that the checks failed.")
+		expect((await state()).prs).toMatchObject([
+			{
+				branch,
+				base: "main",
+				draft: true,
+				title: "Fix title",
+				by: "ana",
+			},
+		])
+		// On record with the bot before it happened, so a restart doesn't repeat it.
+		expect(marked).toHaveBeenCalledWith(
+			`${channel}:1797000000.000100:${ana}`,
+			expect.stringContaining("GitHub"),
+		)
+
+		// A follow-up in the thread: same checkout, branch and pull request, and ready once checks pass.
+		expect(checkout(await ok(code("start"), root))).toBe(one)
+		await commit(one, "tested.txt", "yes\n")
+		expect(await ok(code("status"), one)).toContain("not run")
+		await ok(code("check"), one)
+		const updated = await ok(code("pr"), one)
+		expect(updated).toContain("https://github.com/acme/web/pull/1 (open)")
+		expect(updated).toContain("passed on this version")
+		expect(await ok(code("status"), one)).toContain("1 passed, 1 running")
+		const [pr] = (await state()).prs
+		expect(pr).toMatchObject({ draft: false, title: "Fix title" })
+		expect(pr.body).toStartWith("The title was wrong.")
+		expect(pr.body.match(/Checks:/g)).toHaveLength(1)
+		expect(await tip(branch)).toBe(
+			await ok(["git", "rev-parse", "HEAD"], one),
+		)
+		expect(await Bun.file(`${root}/setup-${ana}.log`).text()).toBe("ran\n")
+
+		// Someone else carries on there: only once they've allowed it, on their own computer and
+		// account, with the same branch.
+		const asBen = { user: ben }
+		expect((await run(code("start"), root, asBen)).err).toContain(
+			"haven't allowed",
+		)
+		repoChannel(channel, caller.teamId)!.allowed.push(ben)
+		const theirs = checkout(await ok(code("start"), root, asBen))
+		expect(theirs).toStartWith(`${root}/home-${ben}/`)
+		expect(await Bun.file(`${theirs}/tested.txt`).text()).toBe("yes\n")
+		expect((await run(code("pr"), one, asBen)).err).toContain(
+			"different person",
+		)
+		await commit(theirs, "ben.txt", "Ben\n", asBen)
+		await ok(code("pr"), theirs, asBen)
+		expect((await state()).calls.at(-1)[0]).toBe("token-ben")
+		// Ana can't overwrite that, and gets it by starting again.
+		await commit(one, "ana.txt", "Ana\n")
+		expect((await run(code("pr"), one)).err).toContain(
+			"someone else pushed",
+		)
+		expect(await ok(code("start"), root)).toContain("Others pushed")
+		await ok(
+			["git", "merge", "--no-edit", `refs/remotes/origin/${branch}`],
+			one,
+		)
+		await ok(code("pr"), one)
+		expect(await Bun.file(`${one}/ben.txt`).text()).toBe("Ben\n")
+		expect(await ok(code("start"), root, asBen)).toContain("Brought in")
+		expect(await Bun.file(`${theirs}/ana.txt`).text()).toBe("Ana\n")
+		expect((await state()).prs).toHaveLength(1)
+		expect(await tip("main")).toBe(main)
+
+		// Merged: what's asked next in the thread is a new branch from the latest code.
+		await ok(
+			["git", "update-ref", "refs/heads/main", await tip(branch)],
+			bare,
+		)
+		const merged = await state()
+		merged.prs[0] = { ...pr, state: "closed", merged_at: "2026-12-25" }
+		await Bun.write(github, JSON.stringify(merged))
+		await commit(one, "late.txt", "late\n")
+		expect((await run(code("pr"), one)).err).toContain("already merged")
+		const next = checkout(await ok(code("start"), root))
+		expect(await ok(["git", "branch", "--show-current"], next)).toBe(
+			`${branch}-2`,
+		)
+		expect(await Bun.file(`${next}/ben.txt`).text()).toBe("Ben\n")
+
+		// The channel moved to another repository, or they left it: nothing more goes out.
+		await commit(next, "more.txt", "more\n")
+		await setRepoChannel(
+			channel,
+			{ ...team, userId: ana },
+			{ ...setup, repo: "acme/other" },
+		)
+		expect((await run(publish, next)).err).toContain("another repository")
+		expect((await run(code("start"), root)).err).toContain("can't see")
+		expect((await run(code("start"), root, asBen)).err).toContain(
+			"haven't allowed",
+		)
+		members.mockResolvedValue({ ok: true, members: [ben] })
+		expect((await run(code("start"), root)).err).toContain(
+			"aren't a member",
+		)
+		expect(
+			(await run(["git", "rev-parse", `${branch}-2`], bare)).exit,
+		).not.toBe(0)
+	} finally {
+		members.mockRestore()
+		marked.mockRestore()
+		await setRepoChannel(
+			channel,
+			{ ...team, userId: ana },
+			{ ...setup, repo: "" },
+		)
 	}
 }, 30_000)
 

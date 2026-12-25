@@ -282,6 +282,14 @@ Ask laddu "welcome everyone joining #general" to save a welcome rule; `slack aut
 registering the relevant unfurl domains in the Slack app's settings. Forms use ordinary Slack
 buttons and modals, and event rules run in our service rather than paid Workflow Builder.
 
+### GitHub repositories in channels
+
+Nothing to configure. Someone in a channel types `/laddu code` (or your bot's own command name) and
+fills in the repository. Each person connects their own GitHub account when laddu first needs it: a
+token added on a private form, or `gh auth login`. The token needs read and write access to the
+repository's contents and pull requests. Protect the default branch on GitHub if it must only change
+through reviewed pull requests.
+
 ### Azure Repos coding tasks
 
 Uses the existing per-person Microsoft connection above; no PAT or new env settings. The person

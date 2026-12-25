@@ -71,6 +71,7 @@ import {
 	openCodeChannel,
 	showInCodeChannel,
 } from "../slack/code-channels"
+import { repoForTurn } from "../slack/repo-channels"
 import { transfer } from "../slack/transfers"
 import * as questions from "../slack/questions"
 import * as keys from "../slack/keys"
@@ -1116,6 +1117,41 @@ async function handleCodeCommit(
 	}
 }
 
+/**
+ * `code` in a channel set up for a repository: which one, for this person, in this thread. `publish`
+ * asks again right before a push, and by then it's on record (`guarded`), so a restart never repeats
+ * it.
+ */
+async function handleRepo(
+	request: Request,
+	caller: Caller,
+	action: string | undefined,
+	deps: Deps,
+): Promise<Response> {
+	try {
+		if (action === "binding" && request.method === "GET")
+			return reply(
+				200,
+				JSON.stringify(await repoForTurn(deps.client, caller)),
+			)
+		if (action === "publish" && request.method === "POST") {
+			const { repo } = (await request.json().catch(() => ({}))) as {
+				repo?: string
+			}
+			if ((await repoForTurn(deps.client, caller)).repo !== repo)
+				return reply(
+					409,
+					"This channel works on another repository now, so nothing was pushed. Run `code start` again.",
+				)
+			return reply(200, "Go ahead.")
+		}
+		return reply(404, "Use binding or publish.")
+	} catch (error) {
+		const failure = slackFailure(error)
+		return reply(failure.status, failure.message)
+	}
+}
+
 /** Resolves the model attribution label for this caller's turn, or undefined when opted out. */
 async function resolveAttribution(
 	caller: Caller,
@@ -1148,6 +1184,7 @@ function dispatch(
 	if (resource === "ms") return handleGraph(request, caller, id, deps)
 	if (resource === "codecommit")
 		return handleCodeCommit(request, caller, id, deps)
+	if (resource === "repo") return handleRepo(request, caller, id, deps)
 	if (resource === "slack")
 		return handleSlack(request, caller, id, deps, attribution)
 	if (resource === "appearance")

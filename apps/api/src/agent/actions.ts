@@ -785,6 +785,10 @@ export function outsideAction(request: ApiRequest): string | null {
 		case "codecommit":
 			if (action === "pr") return "opened a CodeCommit pull request"
 			return action === "git" && push ? "pushed to CodeCommit" : null
+		case "repo":
+			return action === "publish"
+				? "pushed this thread's branch and its pull request to GitHub"
+				: null
 		case "ms": {
 			if (action === "upload") return "uploaded a file to Microsoft 365"
 			const verb = (text(body?.method) || "GET").toUpperCase()

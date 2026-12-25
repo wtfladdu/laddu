@@ -547,6 +547,13 @@ describe("outsideAction", () => {
 		).toBeNull()
 	})
 
+	test("publishing a channel's repository is, asking which one it is isn't", () => {
+		const repo = (action: string, method: string) =>
+			changedOutside(request({ resource: "repo", action, method }))
+		expect(repo("publish", "POST")).toContain("GitHub")
+		expect(repo("binding", "GET")).toBeNull()
+	})
+
 	test("reads and harmless calls aren't", () => {
 		expect(outsideAction(request({ action: "todo" }))).toBeNull()
 		expect(outsideAction(request({ action: "ask" }))).toBeNull()

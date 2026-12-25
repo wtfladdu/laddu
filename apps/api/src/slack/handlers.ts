@@ -57,6 +57,15 @@ import {
 	onCodeChannel,
 	WHOLE_CHANNEL,
 } from "./code-channels"
+import {
+	allowedRepo,
+	askToAllow,
+	openRepoForm,
+	registerRepoChannels,
+	repoChannel,
+	repoNote,
+} from "./repo-channels"
+import { slackFailure } from "./api"
 import { keyMask, maskReply } from "./key-mask"
 import {
 	closeInterrupted,
@@ -379,8 +388,11 @@ async function handle(
 ) {
 	if (!options?.skipDedupe && !firstDelivery(trigger)) return
 	const retry = options?.retry
-	joinThread(trigger)
 	const threadTs = trigger.threadTs ?? trigger.ts
+	// A new message in a channel with a repository may be people talking: laddu is part of its thread
+	// only once it answers.
+	const unasked = trigger.untagged === "group" && !trigger.threadTs
+	if (!unasked) joinThread(trigger)
 	// Untagged in a thread with others: laddu may decide it isn't for it, so it shows nothing
 	// (no status, no reply, no errors) until it starts working on it (or they explicitly address it).
 	let quiet = trigger.untagged === "group"
@@ -413,6 +425,14 @@ async function handle(
 					...(await postAs(trigger)),
 				})
 				.catch(() => {})
+		return
+	}
+	// This channel works on a repository they haven't allowed on their computer yet: ask first.
+	const repo = repoChannel(trigger.channel, trigger.teamId)
+	if (repo && !quiet && !allowedRepo(trigger.channel, trigger)) {
+		await askToAllow(client, trigger, repo).catch(error =>
+			console.warn(`[${key}] couldn't ask about the repository`, error),
+		)
 		return
 	}
 	const retryRequest = retry?.request ?? beginEngineRetryRequest(key, trigger)
@@ -801,7 +821,12 @@ async function handle(
 						turn.attachments,
 						turn.attachments.length ? await userToken(user) : null,
 					)
-					const input = [await nameNote(user), turn.text]
+					const repo = allowedRepo(trigger.channel, user)
+					const input = [
+						await nameNote(user),
+						repo && repoNote(repo),
+						turn.text,
+					]
 						.filter(Boolean)
 						.join("\n\n")
 					if (retry && !isCurrentRetryRequest(retryRequest)) {
@@ -1097,6 +1122,7 @@ async function handle(
 				}
 			}
 			closeDeferredQuestions()
+			if (unasked) joinThread(trigger)
 			// Older sessions can still answer with a reaction marker.
 			// Files still upload below.
 			// Asking them for a key: the private request is its message, and it carries on once they've
@@ -1617,6 +1643,11 @@ export function registerHandlers(
 	// Shares (`share skill …`): the publisher's decision goes back to laddu like an answer.
 	registerShares(app, { config, isAllowed }, answer)
 
+	// Channels set up for a repository: their form, and each person's OK to work on it.
+	registerRepoChannels(app, isAllowed, (client, trigger) => {
+		void handle(client, config, botUserId, trigger, { skipDedupe: true })
+	})
+
 	// Sign-ins laddu asked for mid-request: carry on once they finish connecting.
 	registerSignInResume(entry => {
 		const userId =
@@ -1816,8 +1847,24 @@ export function registerHandlers(
 					userId: message.user,
 					text,
 				})
-			// Other top-level messages aren't laddu's business.
-			if (!threadTs || threadTs === message.ts) return
+			// Other top-level messages aren't laddu's business, except where the channel works on a
+			// repository and they've used it there: laddu decides whether it's something to do.
+			if (!threadTs || threadTs === message.ts) {
+				const person = { teamId: context.teamId!, userId: message.user }
+				if (
+					!allowedRepo(message.channel, person)?.everyMessage ||
+					text.trim() === "STOP"
+				)
+					return
+				return void handle(client, config, botUserId, {
+					...person,
+					channel: message.channel,
+					ts: message.ts,
+					isDm: false,
+					text,
+					untagged: "group",
+				})
+			}
 			const thread = await threadFor(
 				client,
 				message.channel,
@@ -1909,6 +1956,20 @@ export function registerHandlers(
 			return
 		}
 		const request = command.text.trim()
+		if (request.toLowerCase() === "code") {
+			await openRepoForm(
+				client,
+				{ teamId: context.teamId!, userId: command.user_id },
+				command.channel_id,
+				command.trigger_id,
+			).catch(error =>
+				respond({
+					response_type: "ephemeral",
+					text: slackFailure(error).message,
+				}),
+			)
+			return
+		}
 		if (!request) {
 			await respond({
 				response_type: "ephemeral",

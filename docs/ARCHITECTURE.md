@@ -80,6 +80,7 @@ apps/
       slack/home.ts    the Home tab: Overview, Skills, Memory and Settings, each person's own page
       slack/system.ts  the bot's own notices (sign-ins, failures), never in a person's look for laddu
       slack/questions.ts `slack ask`: questions in the thread; question-fields.ts the form fields
+      slack/repo-channels.ts channels set up for a GitHub repository (`/laddu code`)
       slack/messaging.ts `slack find` / `slack dm`: laddu DMs people for the person
       slack/api.ts      Slack Free method catalog + bot/user identity and channel access checks
       slack/transfers.ts user-authorized file downloads and external uploads
@@ -109,7 +110,7 @@ apps/
                        skills.local/ (git-ignored) = the deployment's team skills
     runtime/           commands for Codex (Python, stdlib): `memory` (per-user memory),
                        `skills` (the Home tab's view of personal skills), `recall` (search past conversations), `schedule` (scheduled tasks),
-                       `ado` (Azure DevOps), `code` (Azure Repos / CodeCommit coding tasks), `connections` (the person's keys,
+                       `ado` (Azure DevOps), `code` (coding tasks: a channel's GitHub repository, Azure Repos, CodeCommit), `connections` (the person's keys,
                        their own MCP servers and accounts signed in on the container; the Home tab lists them),
                        `ms` (Microsoft 365), `share` (sharing skills and keys), `slack` (Slack Free tools and event rules), `desktop` (laddu's computer:
                        starts it, and serves Codex the tools that drive it, over MCP), `tailnet`
@@ -627,6 +628,39 @@ in "the thread" works there without knowing about it.
 
 It belongs to the person whose laddu opened it, as the checkout is in their container. What they write
 there needs no mention; anyone else who tags laddu gets their own, in a thread.
+
+### Channels with a repository
+
+`/laddu code` in a channel opens a form that sets it up for one GitHub repository
+(`src/slack/repo-channels.ts`): the branch to start from, a setup command, checks, whether pull requests
+open as drafts, and whether new messages start work without a tag. Any member can change it, and the
+change is announced in the channel. Channels shared with another organization are refused.
+
+- **One thread, one branch, one pull request.** Turns in the channel are told to run `code start`
+  (`runtime/code`). It asks the bot which repository the channel works on and makes a worktree on
+  `laddu/<channel>-<thread>`, from the same per-person clone cache as other coding tasks. In a
+  follow-up it returns the same worktree, fast-forwarded to what others pushed. The name comes from
+  the thread, so someone else carrying on there continues the same branch from their own container.
+  Once its pull request is merged or closed, the next request gets a new branch (`-2`, `-3`…).
+- **Checks.** `code check` runs the channel's setup (once per checkout) and checks, and records the
+  result for that exact content. `code pr` opens a pull request that hasn't passed them as a draft,
+  says so in its description, and marks it ready once a later version passes. `code status` prints the
+  size of the change, the checks and the pull request with its CI.
+- **Publishing.** Only `code pr` publishes: this thread's branch, never forced, never the branch it
+  started from. A plain `git push` in the checkout has nowhere to go. That guards against mistakes
+  rather than a determined agent, which has the person's GitHub sign-in; branch protection on GitHub is
+  the real boundary. It tells the bot first, which records it (so a restart never repeats it) and
+  refuses if the channel has changed repository.
+- **Whose access.** GitHub is reached with the person's own `gh` sign-in or `GH_TOKEN`, in their
+  container. The bot holds no GitHub credentials.
+- **Consent.** Whoever sets a channel up picks code and commands that run on other people's computers.
+  So each person allows it once, on a private card, and again when the repository, branch or commands
+  change. Until then nothing of theirs runs.
+- **Between channels.** The bot names a channel's repository only to a turn signed for that channel, for
+  a current member who allowed it, and never to scheduled runs. A checkout can be published only from
+  the thread it belongs to.
+- **Without a tag.** A new message starts a turn only for someone who has allowed the repository. Their
+  agent decides whether it's work and otherwise shows nothing, as in shared threads.
 
 ## Scheduled tasks
 
