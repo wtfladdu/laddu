@@ -128,13 +128,17 @@ def link_skills(dest, own=None, codex=False):
     lock = os.open(dest.parent, os.O_RDONLY | os.O_DIRECTORY)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        disabled = sync_links(dest, own, codex)
+        return sync_links(dest, own, codex)
     finally:
         os.close(lock)
-    # Codex appends this to its config. Disable only the originals in this run, once their
-    # replacement is in place; the shared SKILL.md stays enabled.
-    for path in disabled:
-        print("\n[[skills.config]]\npath = " + json.dumps(path) + "\nenabled = false")
+
+
+def disabled_config(disabled):
+    """
+    For Codex's config, the originals of theirs that a shared skill replaces. Disabled only in this
+    run, once their replacement is in place; the shared SKILL.md stays enabled.
+    """
+    return "".join(f"\n[[skills.config]]\npath = {json.dumps(path)}\nenabled = false\n" for path in disabled)
 
 
 def sync_links(dest, own, codex):
@@ -209,23 +213,23 @@ def exportable(name):
     return bool(KEY_NAME.match(name)) and name not in RESERVED and not name.startswith(RESERVED_PREFIXES)
 
 
-def key_env():
+def chosen_keys():
     """
-    Which shared key is $NAME in this turn, as NAME=PATH lines for the wrappers to export after
-    their own keys. Worked out from this turn's channel (LADDU_CALLER) each time, and written
-    nowhere, so turns in different channels never see each other's choice. The key shared into
-    this channel wins over theirs; elsewhere theirs wins; with no key of theirs, a single shared
-    one is used, and several leave $NAME unset (laddu asks them which).
+    Which shared key is $NAME in this turn, as (name, path) for inside/launch.py to export after
+    their own keys; no path when none may be. Worked out from this turn's channel (LADDU_CALLER)
+    each time, and written nowhere, so turns in different channels never see each other's choice.
+    The key shared into this channel wins over theirs; elsewhere theirs wins; with no key of theirs,
+    a single shared one is used, and several leave $NAME unset (laddu asks them which).
     """
     own = Path.home() / ".laddu" / "keys"
     channel = current_channel()
-    by_name = {}
+    by_name, found = {}, []
     for item in index():
         name, path = item.get("name", ""), item.get("path", "")
         if item.get("kind") == "key" and exportable(name) and "=" not in path and Path(path).is_file():
             by_name.setdefault(name, []).append(item)
     # A later click in another thread may already have changed the saved preference.
-    # Check the exact accepted version and fail the wrapper before it starts an agent.
+    # Check the exact accepted version and fail before an agent starts.
     binding = os.environ.get("LADDU_KEY_CHOICE")
     if binding:
         choice = json.loads(binding)
@@ -236,7 +240,7 @@ def key_env():
                    if item.get("id") == choice["id"] and item.get("version") == choice["version"]]
         if not channel or len(matches) != 1:
             sys.exit("The selected shared key is unavailable. Choose again.")
-        print(f"{name}={matches[0]['path']}")
+        found.append((name, matches[0]["path"]))
     for name, items in sorted(by_name.items()):
         here = [item for item in items if item.get("channel") and item["channel"] == channel]
         selected = [item for item in (here or items) if channel and channel in item.get("preferredIn", [])]
@@ -244,7 +248,7 @@ def key_env():
             chosen = selected[0]
         elif len(here) > 1 and (own / name).is_file():
             # Do not fall back to a personal account when the channel has several keys.
-            print(f"{name}=")
+            found.append((name, ""))
             continue
         elif len(here) == 1:
             chosen = here[0]
@@ -252,7 +256,8 @@ def key_env():
             continue
         else:
             chosen = items[0]
-        print(f"{name}={chosen['path']}")
+        found.append((name, chosen["path"]))
+    return found
 
 
 def show_list():
@@ -312,14 +317,15 @@ def main():
     elif args.command == "choose-key":
         bot("POST", "/share/choose-key", {"name": args.name})
     elif args.command == "key-env":
-        key_env()
+        for name, path in chosen_keys():
+            print(f"{name}={path}")
     elif args.command == "list":
         show_list()
     elif args.command == "revoke":
         bot("POST", "/share/revoke", {"kind": args.kind, "name": args.name, "to": args.to, "except": args.without, "recall": args.recall})
     elif args.command == "link-skills":
         try:
-            link_skills(args.dest, args.own, args.codex)
+            print(disabled_config(link_skills(args.dest, args.own, args.codex)), end="")
         except OSError as error:
             sys.exit(f"error: couldn't set up skills: {error}")
 

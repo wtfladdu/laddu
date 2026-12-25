@@ -62,6 +62,10 @@ apps/
       agent/agy.ts     Antigravity CLI on the person's Google account or Gemini key, over ACP
       agent/containers.ts runtime image + one Docker container per Slack user
       agent/docker.ts  quick questions to the Docker engine over its socket (is it still running?)
+      agent/inside.ts  small commands in a container through one helper kept open there
+      agent/launch.ts  starts agents in a container, from a process waiting there when there is one
+      agent/warm.ts    how long those two are kept, and for how many people
+      agent/account-cache.ts who's signed in to each agent, shown while it's checked again
       agent/codex-config.ts the containers' Codex config.toml
       agent/steps.ts   agent items → plain-language progress steps
       agent/errors.ts  failure classes → message + recovery (retry, fresh thread, per-person quota pause)
@@ -118,7 +122,8 @@ apps/
                        starts it, and serves Codex the tools that drive it, over MCP), `tailnet`
                        (the container on the person's Tailscale network)
     docker/Dockerfile  per-user runtime image (Debian + the SDK's own codex build)
-    scripts/codex-docker.sh stand-in `codex` that runs the real one via `docker exec`
+    runtime/inside/    what the bot runs in there itself: helper.py (inside.ts) and launch.py, which
+                       sets up any of the four agents and becomes it (launch.ts)
     slack-manifest.yaml
 packages/
   typescript-config/   shared tsconfig
@@ -137,12 +142,16 @@ Expected later: `packages/integrations-*` (MCP servers) and a dashboard app for 
    2. set the native agent status to working (no reply placeholder)
    3. build transcript:
         in a thread  → thread replies (conversations.replies)
-        top-level DM → only the triggering message (conversations.history, limit 1)
+        top-level DM → only the triggering message: as it arrived when it's plain text from just now,
+                       else read back (conversations.history, limit 1)
         top-level    → last N channel messages up to the tag (conversations.history)
         follow-up    → only messages newer than the last turn
    4. a turn on the requester's agent, in their container: new conversation, or resume theirs
       for this Slack thread (Codex shown here; Claude Code and OpenCode work the same way, below)
-        • a `codex app-server` per turn, through scripts/codex-docker.sh
+        • it starts while step 3 still reads Slack, for the audience this place had last time, and gets
+          no prompt until that's confirmed; another audience means that run is thrown away and the
+          turn starts over (`asked()` in agent/turn.ts)
+        • a `codex app-server` per turn, through agent/launch.ts
         • on the requester's own ChatGPT plan or OpenAI key (not signed in: they're sent a sign-in)
         • the first action opens a detailed progress accordion; later actions update it
         • once the agent writes a to-do list (`slack todo`, or a plan tool), it goes above the accordion: one message (✔️ 🔄 ⚪),
@@ -201,6 +210,14 @@ labels and renamed in place when the name changes):
   asks Docker's engine whether it's still the container it prepared, running since the same moment
   (about a millisecond), and goes through everything again if not.
   Everyone gets the same rules.
+- **No `docker exec` to wait for.** One takes about 45 ms, more than most of what runs through it. So
+  for the 8 people seen last (fewer with `MAX_TURNS`), for up to 10 minutes, two processes stay open in their container
+  (`agent/warm.ts`): a helper that runs laddu's commands (`agent/inside.ts`; each is still a process of
+  its own) and a launcher waiting for their next turn (`agent/launch.ts`). The launcher knows nothing
+  about a turn until it starts: its caller, audience and keys are handed over then. Both end with the
+  container, so a restarted one never has them before its network rules are back, and with the bot. A
+  helper that dies is replaced at the next command; one that can't run leaves `docker exec` for each.
+  Together they cost 50 to 65 MB per person, most of it the two `docker` commands on this machine.
 - **Each container holds only its owner's ChatGPT login.** The bot holds none; a person's login
   is readable only from their own container, by them and by their laddu.
 - **Small servers.** An idle container costs a few MB; an agent at work costs hundreds. So everyone
@@ -678,7 +695,7 @@ Adapted from [Hermes Agent](https://github.com/nousresearch/hermes-agent) (MIT, 
 - **Skills** (Codex's native skills: a folder with a `SKILL.md`; Codex sees each name and
   description and reads the full file only when a task matches). Three kinds:
   built-in (`agent-home/skills/`, committed), team (`agent-home/skills.local/`, git-ignored), both
-  read-only through the persona mount and linked by `scripts/codex-docker.sh` into
+  read-only through the persona mount and linked by `runtime/inside/launch.py` into
   `~/.agents/skills/{laddu,team}`, a Codex skill root; and personal ones Codex writes for each
   person in `$CODEX_HOME/skills` on their volume, which they can view, add, edit and remove on
   the Home tab's Skills tab (through `runtime/skills`). When to write or fix one is in the persona; the
@@ -717,7 +734,7 @@ Adapted from [Hermes Agent](https://github.com/nousresearch/hermes-agent) (MIT, 
   channel, never land on one path; startup reconciliation rewrites any folder still in an older
   layout. The agent and the Home tab name them `<everyone|channel|@person>/<name>`, adding the
   publisher (`sales/lead-research (@kamal)`) only when two shares a person sees would read the
-  same (`qualifiedNames`). Before every turn the wrappers run `share link-skills`, which links
+  same (`qualifiedNames`). Before every turn `launch.py` runs `link_skills` from `runtime/share`, which links
   shared skills in for each agent (by `index.json`'s paths) under names still free: personal,
   built-in and team skills take priority by default. For Claude Code, Antigravity and OpenCode it
   links the person's own skills too. A person's turns share those folders and can start together,
@@ -770,21 +787,21 @@ Adapted from [Hermes Agent](https://github.com/nousresearch/hermes-agent) (MIT, 
   own variables such as `SHELLOPTS`, `BASHOPTS`, `BASH_*`, `IFS`, `PS0`-`PS4`, `PROMPT_COMMAND`,
   `ENV`, `UID`/`EUID`/`PPID`, …; `reservedKeyName` in `agent/shared.ts`, mirrored in
   `runtime/share`) can't be shared, since they'd change how the agent runs rather than give it a
-  credential. The wrappers' export loops skip any assignment the shell refuses (a read-only name)
-  instead of aborting the launch. Recipients get the file
+  credential. `launch.py` skips a person's own key named like one of Bash's
+  read-only variables, which would change how every script runs. Recipients get the file
   read-only at `/opt/laddu/shared/keys/<share>/<version>/NAME`, one folder per share
   (`everyone-<publisher>`, `channel-<id>-<publisher>`, `person-<publisher>`), so a `#team` key and
   an Everyone key of the same name never share a path. Never inside a skill; their own
-  `~/.laddu/keys/NAME` is never touched. Each wrapper runs `share key-env` for every turn: it
-  prints `NAME=PATH` from that turn's channel (`LADDU_CALLER`) and writes nothing, so concurrent
-  turns in different channels can't swap keys. The key shared into the current channel wins over
+  `~/.laddu/keys/NAME` is never touched. `launch.py` asks `runtime/share` for every turn
+  (`chosen_keys`, also `share key-env`): it works from that turn's channel (`LADDU_CALLER`) and writes
+  nothing, so concurrent turns in different channels can't swap keys. The key shared into the current channel wins over
   theirs, theirs wins elsewhere, a lone shared key is used when they have none, and several
-  leave it unset. When multiple keys match the channel, the wrapper also unsets the personal
+  leave it unset. When multiple keys match the channel, it also unsets the personal
   fallback. `share choose-key NAME` sends a private picker for the active subscriptions. The
   selected share ID is saved for that user, workspace, channel or DM and key name. A choice
   expires with the share or subscription. The picker rechecks membership and versions on click.
   Each resumed request carries only its chosen name, share ID and version through every subturn.
-  The wrapper refuses a missing or changed version even if another thread chooses a different
+  `launch.py` refuses a missing or changed version even if another thread chooses a different
   default before this one runs. A recipient can reset the preference with one remaining key.
   `connections key list` shows each key's source, purpose and active selection. Stopping a share removes it from every container at once, stops every running
   turn that could read it, whatever started it (a message, a scheduled task, an automation:
@@ -889,7 +906,7 @@ cancels it and sends the new message as the next prompt, as T3 Code does. Adding
 is a launch command and its sign-in.
 
 OpenCode runs only in the Docker runtime: the image carries its binary (`ARG OPENCODE`), and
-`scripts/opencode-docker.sh` runs `opencode acp` in the person's container with the same persona,
+`runtime/inside/launch.py` runs `opencode acp` in the person's container with the same persona,
 commands, skills and desktop as Codex, config in `OPENCODE_CONFIG_CONTENT` (everything allowed,
 no sharing or snapshots) and web search through Exa (`OPENCODE_ENABLE_EXA`). Its conversations
 live in the container's home volume; a thread remembers which agent it used, and switching agents
@@ -921,7 +938,7 @@ counts as intermediating is not settled in the terms: this is a proof of concept
 confirms it. **Use an API key** saves `ANTHROPIC_API_KEY` among their keys instead (Claude Code takes
 it over the plan).
 
-`scripts/claude-docker.sh` gives it the same persona (as the user `~/.claude/CLAUDE.md`), commands,
+`runtime/inside/launch.py` gives it the same persona (as the user `~/.claude/CLAUDE.md`), commands,
 skills (built-in, team and personal, linked one by one into `~/.claude/skills`) and desktop as Codex;
 the person's MCP servers come from `~/.laddu/claude-mcp.json` (`connections` writes it, keys as
 `${NAME}`), passed as `--mcp-config`. Managed settings in the image (`/etc/claude-code`) turn off
@@ -932,7 +949,7 @@ Code's own memory is off, since laddu keeps its own.
 
 [Antigravity CLI](https://antigravity.google) (`agy`, `ARG AGY`) is Google's own build, unmodified,
 run in each person's container over ACP (`agy acp --dangerously-skip-permissions --disable-telemetry`,
-via `scripts/agy-docker.sh` and `agent/agy.ts`). Models and thinking levels come from `agy acp`'s
+via `agent/launch.ts` and `agent/agy.ts`). Models and thinking levels come from `agy acp`'s
 own `session/new` response, cached per person for a few hours.
 
 It runs on **each person's own Google account**, or their own Gemini API key (`GEMINI_API_KEY` in
@@ -942,7 +959,7 @@ on the Home tab (or **Connect Antigravity** when a turn isn't signed in) opens a
 or callback URL Antigravity shows, and paste it into the modal. `agy` exchanges it and keeps its
 own OAuth token in `~/.gemini/antigravity-cli/` on their volume; laddu keeps nothing.
 
-`scripts/agy-docker.sh` gives it the same persona (as global `~/.gemini/AGENTS.md`), commands,
+`runtime/inside/launch.py` gives it the same persona (as global `~/.gemini/AGENTS.md`), commands,
 skills (built-in, team and personal, linked one by one into `~/.gemini/config/skills`), and desktop
 (passed as an ACP `mcpServers` entry) as Codex. For a Slack turn with user-configured MCP servers,
 `connections agy-run` gives the CLI a temporary Gemini directory backed by shared memory and

@@ -1,5 +1,5 @@
 /**
- * One Docker container per Slack user. Codex runs inside it (see scripts/codex-docker.sh),
+ * One Docker container per Slack user. Codex runs inside it (see launch.ts),
  * so commands it executes can't see the host: no home directory, keys, tokens or this repo.
  * A named volume keeps each user's workspace, Codex sessions and ChatGPT login across restarts.
  */
@@ -9,6 +9,9 @@ import { writePrivate } from "../files"
 import { extrasOf, hasTool, renderPersona } from "./persona"
 import { ensureRuntimeImage } from "./runtime-image"
 import { inContainer, runningContainer } from "./docker"
+import { helperIn, outputInside, runInside } from "./inside"
+import { readyAgent } from "./launch"
+import { limitWarm } from "./warm"
 import { codexConfig } from "./codex-config"
 import { botApiUrl } from "./bot-api"
 import { ensurePersonDir, personDir, SHARED_MOUNT } from "./shared"
@@ -21,20 +24,11 @@ export const CONTAINER_WORKDIR = `${CONTAINER_HOME}/workspace`
 
 /** Commands for Codex (`memory`, `recall`) in runtime/, copied into the runtime mount. */
 export const TOOLS_DIR = `${appRoot}runtime`
-/** The same commands in the runtime mount; scripts/codex-docker.sh puts them on PATH. */
+/** The same commands in the runtime mount; runtime/inside/launch.py puts them on PATH. */
 export const CONTAINER_TOOLS_DIR = "/opt/laddu/runtime/bin"
 
 /** Port of the desktop's web viewer inside each container (runtime/desktop). */
 export const DESKTOP_VIEWER_PORT = 6901
-
-/** Stand-in `codex` executable that forwards into the container named by $LADDU_CONTAINER. */
-export const CODEX_DOCKER_WRAPPER = `${appRoot}scripts/codex-docker.sh`
-/** The same for OpenCode, as an ACP agent (`opencode acp`). */
-export const OPENCODE_DOCKER_WRAPPER = `${appRoot}scripts/opencode-docker.sh`
-/** The same for Claude Code (`claude`, headless). */
-export const CLAUDE_DOCKER_WRAPPER = `${appRoot}scripts/claude-docker.sh`
-/** The same for Antigravity CLI (`agy`, over ACP). */
-export const AGY_DOCKER_WRAPPER = `${appRoot}scripts/agy-docker.sh`
 
 const runtimeDir = `${paths.dataDir}/runtime`
 const hostConfigToml = `${runtimeDir}/config.toml`
@@ -55,6 +49,7 @@ export const bridgeGateway = () =>
 
 /** Gets the runtime image and writes what every container mounts; returns the image tag. */
 export async function prepareDocker(config: BotConfig): Promise<string> {
+	limitWarm(config.maxTurns)
 	const tag = await ensureRuntimeImage(
 		config.desktop ? "desktop" : "light",
 		runtimeDir,
@@ -84,6 +79,13 @@ export async function prepareDocker(config: BotConfig): Promise<string> {
 			{
 				createPath: true,
 			},
+		)
+	// What the bot itself runs in there (inside.ts, launch.ts).
+	for await (const name of new Bun.Glob("*.py").scan(`${TOOLS_DIR}/inside`))
+		await Bun.write(
+			`${runtimeDir}/inside/${name}`,
+			Bun.file(`${TOOLS_DIR}/inside/${name}`),
+			{ createPath: true },
 		)
 	const commands: string[] = []
 	for await (const name of new Bun.Glob("*").scan({
@@ -217,7 +219,7 @@ export function containerOptions({
 		"--volume",
 		`${["laddu-home", slug(instance), slug(teamId), slug(userId)].filter(Boolean).join("-")}:${CONTAINER_HOME}`,
 		// Directories, not files: a file bind mount keeps the old inode when an editor replaces the
-		// file. scripts/codex-docker.sh links these into CODEX_HOME before every run.
+		// file. runtime/inside/launch.py reads these before every run.
 		"--volume",
 		`${config.workdir}:/opt/laddu/persona:ro`,
 		// The deployment's AGENTS.local.md and skills.local/, when kept outside the persona folder.
@@ -234,6 +236,21 @@ export function containerOptions({
 }
 
 const pending = new Map<string, Promise<string>>()
+
+/**
+ * They're about to ask for something: has the processes ready that answer it (inside.ts, launch.ts).
+ * Only in a container already in use since this process started; it doesn't start one.
+ */
+export async function warmUp(
+	config: BotConfig,
+	teamId: string,
+	userId: string,
+): Promise<void> {
+	if (!prepared.has(`${teamId}/${userId}`)) return
+	const container = await ensureContainer(config, teamId, userId)
+	helperIn(container)
+	readyAgent(container)
+}
 
 /**
  * Containers this process has fully prepared, as they were then. While Docker still reports that very
@@ -450,29 +467,35 @@ export async function writeIntoContainer(
 	path: string,
 	data: Uint8Array,
 ): Promise<void> {
-	await Bun.$`docker exec -i ${container} sh -c ${'mkdir -p "$(dirname "$1")" && cat > "$1"'} sh ${path} < ${data}`.quiet()
+	await outputInside(
+		container,
+		["sh", "-c", 'mkdir -p "$(dirname "$1")" && cat > "$1"', "sh", path],
+		{ stdin: data, again: true },
+	)
 }
 
 export async function makeDirInContainer(
 	container: string,
 	path: string,
 ): Promise<void> {
-	await Bun.$`docker exec ${container} mkdir -p ${path}`.quiet()
+	await outputInside(container, ["mkdir", "-p", path], { again: true })
 }
 
 /** The regular files directly inside a container directory, each read on demand. */
 export async function listContainerDir(container: string, dir: string) {
-	const listing =
-		await Bun.$`docker exec ${container} find ${dir} -maxdepth 1 -type f -printf ${"%s %f\\n"}`
-			.quiet()
-			.nothrow()
-			.text()
-	return listing
+	const { stdout } = await runInside(
+		container,
+		["find", dir, "-maxdepth", "1", "-type", "f", "-printf", "%s %f\\n"],
+		{ again: true },
+	)
+	return new TextDecoder()
+		.decode(stdout)
 		.split("\n")
 		.filter(Boolean)
 		.map(line => {
 			const space = line.indexOf(" ")
 			const name = line.slice(space + 1)
+			// Up to 50 MB: not through the helper, where it would hold up the rest.
 			const read = async () =>
 				new Uint8Array(
 					await Bun.$`docker exec ${container} cat ${`${dir}/${name}`}`
@@ -483,14 +506,25 @@ export async function listContainerDir(container: string, dir: string) {
 		})
 }
 
-/** Ends one agent run inside a container (Stop): the wrappers name it <agent>[turn=<id>]. */
+/**
+ * Ends one agent run inside a container (Stop): launch.py names it <agent>[turn=<id>]. Resolves once
+ * it's gone (or a second later): until then it can hold its conversation's lock.
+ */
 export async function stopRun(
 	container: string,
 	turnId: string,
 ): Promise<void> {
-	await Bun.$`docker exec ${container} pkill -f ${`^[a-z]+\\[turn=${turnId}\\]`}`
-		.quiet()
-		.nothrow()
+	await runInside(
+		container,
+		[
+			"sh",
+			"-c",
+			'pkill -f "$1" || exit 0; for i in $(seq 50); do pgrep -f "$1" >/dev/null || exit 0; sleep 0.02; done',
+			"sh",
+			`^[a-z]+\\[turn=${turnId}\\]`,
+		],
+		{ again: true },
+	)
 }
 
 /** Runs whose answer is in but whose process is still ending, by the agent's own conversation. */

@@ -2,7 +2,9 @@
  * Run with bun apps/api/scripts/verify-sharing.ts. Requires the deployed runtime
  * image locally. Uses no credentials, host home mount, Slack client or network.
  */
+import type { AgentId } from "../src/agent/agents"
 import { runtimeImage } from "../src/agent/containers"
+import { startAgent } from "../src/agent/launch"
 
 const api = Bun.fileURLToPath(new URL("../", import.meta.url))
 const image = await runtimeImage()
@@ -31,21 +33,30 @@ const check = (ok: boolean, step: string) => {
 	console.log("PASS", step)
 }
 const env = {
-	...Bun.env,
-	LADDU_CONTAINER: container,
 	LADDU_CALLER: "T.U.CTEST.1.0.0.sig",
 	LADDU_TURN: "isolated",
 	LADDU_API: "",
 	OPENCODE_CONFIG_CONTENT: "{}",
 }
-const wrapper = (name: string) => api + "scripts/" + name + "-docker.sh"
+/** Runs an agent with nothing on stdin, ending it after a while. */
+async function launch(
+	agent: AgentId,
+	args: string[],
+	more: Record<string, string> = {},
+) {
+	const child = startAgent(container, agent, args, { ...env, ...more })
+	child.stdin.end()
+	const timer = setTimeout(() => child.kill(), 60_000)
+	const [exitCode, , stderr] = await Promise.all([
+		child.exited,
+		new Response(child.stdout).text(),
+		new Response(child.stderr).text(),
+	])
+	clearTimeout(timer)
+	return { exitCode, stderr }
+}
 async function codexSkills() {
-	const child = Bun.spawn([wrapper("codex"), "app-server"], {
-		env,
-		stdin: "pipe",
-		stdout: "pipe",
-		stderr: "ignore",
-	})
+	const child = startAgent(container, "codex", ["app-server"], env)
 	const timer = setTimeout(() => child.kill(), 15000)
 	try {
 		for (const msg of [
@@ -95,11 +106,12 @@ try {
 		{ createPath: true },
 	)
 	await Bun.write(root + "/config.toml", "")
+	await Bun.write(root + "/persona.md", "Isolated skill check.")
 	await Bun.write(root + "/persona/AGENTS.md", "Isolated skill check.", {
 		createPath: true,
 	})
 	await index(false)
-	await Bun.$`docker run --rm -d --network=none --name ${container} -v ${api + "runtime:/opt/laddu/runtime/bin:ro"} -v ${root + "/persona:/opt/laddu/persona:ro"} -v ${root + "/config.toml:/opt/laddu/runtime/config.toml:ro"} -v ${root + "/shared:/opt/laddu/shared:ro"} ${image} sleep 180`.quiet()
+	await Bun.$`docker run --rm -d --network=none --name ${container} -v ${api + "runtime:/opt/laddu/runtime/bin:ro"} -v ${api + "runtime/inside:/opt/laddu/runtime/inside:ro"} -v ${root + "/persona.md:/opt/laddu/runtime/persona.md:ro"} -v ${root + "/persona:/opt/laddu/persona:ro"} -v ${root + "/config.toml:/opt/laddu/runtime/config.toml:ro"} -v ${root + "/shared:/opt/laddu/shared:ro"} ${image} sleep 180`.quiet()
 	const personal = "/home/laddu/.codex/skills/example/SKILL.md"
 	await Bun.$`docker exec -i ${container} bash -c ${'mkdir -p "$CODEX_HOME/skills/example"; cat > "$CODEX_HOME/skills/example/SKILL.md"'} < ${new TextEncoder().encode(skill("Personal"))}`.quiet()
 	check(
@@ -138,31 +150,22 @@ try {
 		["agy", ".gemini/config/skills"],
 		["opencode", ".config/opencode/skills"],
 	] as const) {
-		const args = engine === "opencode" ? [] : ["--version"]
-		await Bun.$`timeout 20 ${wrapper(engine)} ${args} < /dev/null`
-			.env(env)
-			.quiet()
+		const args = engine === "opencode" ? ["acp"] : ["--version"]
+		check((await launch(engine, args)).exitCode === 0, engine + " starts")
 		check(
 			(
 				await Bun.$`docker exec ${container} readlink -f ${"/home/laddu/" + dir + "/example"}`.text()
 			).trim() === source,
-			engine + " wrapper loads the selected share",
+			engine + " loads the selected share",
 		)
 		const starts = await Promise.all(
-			Array.from({ length: 8 }, () =>
-				Bun.$`timeout 60 ${wrapper(engine)} ${args} < /dev/null`
-					.env(env)
-					.nothrow()
-					.quiet(),
-			),
+			Array.from({ length: 8 }, () => launch(engine, args)),
 		)
 		check(
 			starts.every(
 				start =>
 					start.exitCode === 0 &&
-					!/cannot delete|set up skills/.test(
-						start.stderr.toString(),
-					),
+					!/cannot delete|set up skills/.test(start.stderr),
 			),
 			engine + " starts eight turns at once",
 		)
@@ -191,27 +194,20 @@ try {
 	check(
 		(await Bun.$`docker exec ${container} cat ${personal}`.text()) ===
 			skill("Personal"),
-		"all four wrappers left the personal file intact",
+		"all four agents left the personal file intact",
 	)
 	await Bun.$`docker exec ${container} bash -c ${'mkdir -p "$HOME/.laddu/keys" && echo personal > "$HOME/.laddu/keys/QA_KEY"'}`.quiet()
-	for (const engine of ["codex", "claude", "agy", "opencode"]) {
-		const result =
-			await Bun.$`timeout 10 ${wrapper(engine)} --version < /dev/null`
-				.env({
-					...env,
-					LADDU_KEY_CHOICE: JSON.stringify({
-						name: "QA_KEY",
-						id: "revoked",
-						version: 1,
-					}),
-				})
-				.quiet()
-				.nothrow()
+	for (const engine of ["codex", "claude", "agy", "opencode"] as const) {
+		const result = await launch(engine, ["--version"], {
+			LADDU_KEY_CHOICE: JSON.stringify({
+				name: "QA_KEY",
+				id: "revoked",
+				version: 1,
+			}),
+		})
 		check(
 			result.exitCode === 1 &&
-				result.stderr
-					.toString()
-					.includes("selected shared key is unavailable"),
+				result.stderr.includes("selected shared key is unavailable"),
 			engine +
 				" refuses a revoked selection even with a personal fallback",
 		)

@@ -66,14 +66,24 @@ export type TurnResult = {
  */
 export type Steer = (input: string, files?: TurnFile[]) => Promise<boolean>
 
-export type TurnOptions = {
-	config: BotConfig
-	user: TurnUser
-	/** Stable Slack destination audience for recall's default boundary. */
-	audience?: string
-	threadId?: string
+/** What a turn is asked, once it's been read from Slack. */
+export type Asked = {
 	input: string
 	files?: TurnFile[]
+	/** Stable Slack destination audience for recall's default boundary. */
+	audience?: string
+}
+
+export type TurnOptions = Asked & {
+	config: BotConfig
+	user: TurnUser
+	threadId?: string
+	/**
+	 * Still being read from Slack: the agent starts meanwhile, and gets no prompt before it's there.
+	 * `audience` is then the one expected (the same place's last time); if it turns out to be another,
+	 * that run is thrown away and the turn starts over with the right one (asked(), agents.ts).
+	 */
+	reading?: Promise<Asked>
 	/** Cancels the turn (STOP, or the owner's Stop button). */
 	signal?: AbortSignal
 	/** The Slack conversation the turn is for, so commands like `schedule` can act on it. */
@@ -102,6 +112,26 @@ export type TurnOptions = {
 	onSteerable?: (steer: Steer | null) => void
 	/** Called once the agent resolves the model, effort and speed this turn runs on. */
 	onAttribution?: (attribution: Attribution) => void
+}
+
+/** The turn was started for another audience than the one Slack gives now. */
+export class AudienceChangedError extends Error {
+	constructor(readonly asked: Asked) {
+		super("The conversation's audience changed")
+	}
+}
+
+/**
+ * What the turn is asked. Every agent waits for this before anything of the turn is sent to it or
+ * reported about it: the audience is only certain, and the turn only recorded, from here on.
+ */
+export async function asked(options: TurnOptions): Promise<Asked> {
+	if (!options.reading) return options
+	const found = await options.reading
+	options.signal?.throwIfAborted()
+	if (found.audience !== options.audience)
+		throw new AudienceChangedError(found)
+	return found
 }
 
 const MAX_OUT_FILES = 10
@@ -141,17 +171,6 @@ export function turnEnv(
 			: {}),
 		LADDU_AUDIENCE: audience || "unknown",
 	}
-}
-
-/** Env for an agent's process (or its docker wrapper): this process's env minus Slack secrets. */
-export function childEnv(
-	extra: Record<string, string>,
-): Record<string, string> {
-	const env: Record<string, string> = {}
-	for (const [key, value] of Object.entries(Bun.env)) {
-		if (value !== undefined && !key.startsWith("SLACK_")) env[key] = value
-	}
-	return { ...env, ...extra }
 }
 
 /** Attachments are saved under `slack-files/`, the turn's outbox is `slack-outbox/<turn>/`. */

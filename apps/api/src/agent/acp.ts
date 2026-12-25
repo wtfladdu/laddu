@@ -17,8 +17,7 @@ export type AcpMcpServer = acp.McpServer
 
 export type AcpProcess = {
 	/** Starts the agent with ACP on stdin and stdout (wherever it runs). */
-	command: string[]
-	env: Record<string, string>
+	start: () => Bun.Subprocess<"pipe", "pipe", "pipe">
 	/** The session's working directory, as the agent sees it. */
 	cwd: string
 	mcpServers: acp.McpServer[]
@@ -68,7 +67,8 @@ export async function runAcpTurn(
 	options: {
 		sessionId?: string
 		onThread?: (id: string) => void
-		prompt: acp.ContentBlock[]
+		/** Asked for once the session is open, and before anything about it is reported. */
+		prompt: () => Promise<acp.ContentBlock[]>
 		signal?: AbortSignal
 		onItem: (item: AgentItem, done: boolean) => void
 		onText?: (delta: string) => void
@@ -92,12 +92,7 @@ export async function runAcpTurn(
 }> {
 	await runEnded(options.sessionId)
 	options.signal?.throwIfAborted()
-	const proc = Bun.spawn(agent.command, {
-		env: agent.env,
-		stdin: "pipe",
-		stdout: "pipe",
-		stderr: "pipe",
-	})
+	const proc = agent.start()
 	let stderr = ""
 	void (async () => {
 		for await (const chunk of proc.stderr.pipeThrough(
@@ -274,7 +269,6 @@ export async function runAcpTurn(
 			configOptions = created.configOptions
 		}
 		const id = sessionId!
-		options.onThread?.(id)
 		options.signal?.throwIfAborted()
 
 		// The model first: the reasoning option depends on it (OpenCode lists its variants).
@@ -319,6 +313,9 @@ export async function runAcpTurn(
 			(thoughtOption?.type === "select"
 				? thoughtOption.currentValue
 				: undefined) || agent.effort
+		let prompt = await call(options.prompt())
+		options.signal?.throwIfAborted()
+		options.onThread?.(id)
 		options.onModel?.({
 			model: activeModel,
 			modelName: activeModelName,
@@ -340,7 +337,6 @@ export async function runAcpTurn(
 			}
 			return true
 		})
-		let prompt = options.prompt
 		for (;;) {
 			options.signal?.throwIfAborted()
 			const request = call(
@@ -390,19 +386,13 @@ export async function runAcpTurn(
  * without running a prompt. Throws AuthRequiredError if the agent refuses the session for auth.
  */
 export async function probeAcpSession(
-	agent: Pick<
-		AcpProcess,
-		"command" | "env" | "cwd" | "authMethod" | "stop"
-	> & { signal?: AbortSignal },
+	agent: Pick<AcpProcess, "start" | "cwd" | "authMethod" | "stop"> & {
+		signal?: AbortSignal
+	},
 ): Promise<AcpSessionInfo> {
 	const signal = agent.signal ?? AbortSignal.timeout(30_000)
 	signal.throwIfAborted()
-	const proc = Bun.spawn(agent.command, {
-		env: agent.env,
-		stdin: "pipe",
-		stdout: "pipe",
-		stderr: "pipe",
-	})
+	const proc = agent.start()
 	let stderr = ""
 	void (async () => {
 		for await (const chunk of proc.stderr.pipeThrough(
@@ -484,14 +474,9 @@ export async function probeAcpSession(
 
 /** Signs out an ACP agent that supports the `logout` method (e.g. Antigravity). */
 export async function logoutAcp(
-	agent: Pick<AcpProcess, "command" | "env" | "stop">,
+	agent: Pick<AcpProcess, "start" | "stop">,
 ): Promise<void> {
-	const proc = Bun.spawn(agent.command, {
-		env: agent.env,
-		stdin: "pipe",
-		stdout: "pipe",
-		stderr: "pipe",
-	})
+	const proc = agent.start()
 	const connection = acp.client({ name: "laddu" }).connect(
 		acp.ndJsonStream(
 			new WritableStream<Uint8Array>({

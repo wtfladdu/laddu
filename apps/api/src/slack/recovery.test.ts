@@ -2,7 +2,7 @@ import { expect, spyOn, test } from "bun:test"
 import type { App } from "@slack/bolt"
 import * as agents from "../agent/agents"
 import * as learning from "../agent/learning"
-import type { TurnOptions } from "../agent/turn"
+import { asked, type TurnOptions } from "../agent/turn"
 import { paths, type BotConfig } from "../config"
 import * as inflight from "../inflight"
 import { serialize } from "../sessions"
@@ -97,6 +97,8 @@ function setup(id = channel()) {
 	const calls: TurnOptions[] = []
 	const run = spyOn(agents, "runTurn").mockImplementation(async options => {
 		calls.push(options)
+		// As every agent does: nothing is reported before the turn has been read.
+		await asked(options)
 		if (calls.length === 1) {
 			options.onThread?.("first-provider-thread")
 			options.onOutbox?.("/workspace/slack-outbox/prior")

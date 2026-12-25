@@ -17,7 +17,6 @@ type Incoming = {
 export type Notification = { method: string; params: Record<string, unknown> }
 
 export class AppServer {
-	private child: Bun.Subprocess<"pipe", "pipe", "pipe">
 	private nextId = 1
 	private pending = new Map<
 		number,
@@ -29,13 +28,7 @@ export class AppServer {
 	/** Resolves when the process ends; pending requests fail then. */
 	readonly exited: Promise<number>
 
-	constructor(command: string[], env: Record<string, string>) {
-		this.child = Bun.spawn(command, {
-			env,
-			stdin: "pipe",
-			stdout: "pipe",
-			stderr: "pipe",
-		})
+	constructor(private child: Bun.Subprocess<"pipe", "pipe", "pipe">) {
 		void this.readLines()
 		const stderrDone = this.readStderr()
 		this.exited = this.child.exited.then(async code => {

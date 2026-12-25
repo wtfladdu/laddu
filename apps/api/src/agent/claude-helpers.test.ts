@@ -3,6 +3,7 @@ import { afterEach, expect, mock, spyOn, test } from "bun:test"
 import type { BotConfig } from "../config"
 import { runClaudeTurn } from "./claude"
 import * as containers from "./containers"
+import * as launch from "./launch"
 import type { Step } from "./steps"
 import * as tools from "./tools"
 
@@ -90,7 +91,9 @@ async function turn(before: object[], after: object[] = []) {
 		spyOn(containers, "listContainerDir").mockResolvedValue([]),
 		spyOn(containers, "stopRun").mockResolvedValue(undefined),
 		spyOn(tools, "runTool").mockResolvedValue(""),
-		spyOn(Bun, "spawn").mockImplementation(mock(() => process) as never),
+		spyOn(launch, "startAgent").mockImplementation(
+			mock(() => process) as never,
+		),
 	)
 	const steps: Step[] = []
 	const { text } = await runClaudeTurn({

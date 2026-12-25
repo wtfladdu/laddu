@@ -1,8 +1,7 @@
 /**
  * Google Antigravity CLI (`agy`) as laddu's agent, on each person's own Google account (or their
  * own Gemini API key). It's Google's own `agy`, unmodified, run over ACP inside the person's
- * container (scripts/agy-docker.sh, acp.ts) with the same persona, commands, skills and computer
- * as Codex.
+ * container (launch.ts, acp.ts) with the same persona, commands, skills and computer as Codex.
  *
  * Sign-in uses `agy acp --login` (paste-code OAuth): the person signs in in their own browser,
  * copies the code (or callback URL) Antigravity shows, and pastes it in the Connect Antigravity
@@ -13,6 +12,7 @@ import type { App } from "@slack/bolt"
 import type { Attribution } from "../attribution"
 import type { BotConfig } from "../config"
 import { sendNotice, systemName, type Where } from "../slack/system"
+import { AccountCache } from "./account-cache"
 import {
 	AuthRequiredError,
 	logoutAcp,
@@ -23,18 +23,19 @@ import {
 	type AcpSessionInfo,
 } from "./acp"
 import {
-	AGY_DOCKER_WRAPPER,
 	CONTAINER_TOOLS_DIR,
 	CONTAINER_WORKDIR,
 	ensureContainer,
 	stopRun,
 } from "./containers"
 import { AgyLimitError, NotSignedInError } from "./errors"
+import { runInside } from "./inside"
+import { startAgent } from "./launch"
 import { ModelCache } from "./model-cache"
 import { stepTracker } from "./steps"
 import { runTool } from "./tools"
 import {
-	childEnv,
+	asked,
 	collectOutbox,
 	memoryNote,
 	newTurnId,
@@ -70,11 +71,7 @@ export type AgyAccount = {
 	email: string | null
 }
 
-const ACCOUNT_MS = 10 * 60_000
-const accounts = new Map<
-	string,
-	{ account: Promise<AgyAccount | null>; at: number }
->()
+const accounts = new AccountCache<AgyAccount>()
 
 const models = new ModelCache<ModelOption[]>()
 
@@ -102,33 +99,26 @@ async function storedCredentials(
 	key: boolean
 	email: string | null
 }> {
-	const proc = Bun.spawn(
-		["docker", "exec", container, "sh", "-c", AGY_CREDENTIAL_CHECK],
-		{
-			stdout: "pipe",
-			stderr: "ignore",
-			signal: signal ?? AbortSignal.timeout(20_000),
-		},
+	const { stdout } = await runInside(
+		container,
+		["sh", "-c", AGY_CREDENTIAL_CHECK],
+		{ again: true },
 	)
-	const [out] = await Promise.all([
-		new Response(proc.stdout).text(),
-		proc.exited,
-	])
+	signal?.throwIfAborted()
+	const out = new TextDecoder().decode(stdout)
 	const [oauth, hasKey, ...rest] = out.trim().split(" ")
 	const email = rest.join(" ").trim() || null
 	return { oauth: oauth === "1", key: hasKey === "1", email }
 }
 
-/** How they're connected to Antigravity, or null; cached for a few minutes. */
+/** How they're connected to Antigravity, or null; cached (AccountCache). */
 export function agyAccount(
 	config: BotConfig,
 	user: TurnUser,
 	signal?: AbortSignal,
+	lastKnown?: boolean,
 ): Promise<AgyAccount | null> {
-	const cached = accounts.get(key(user))
-	if (!signal && cached && Date.now() - cached.at < ACCOUNT_MS)
-		return cached.account
-	const account = (async (): Promise<AgyAccount | null> => {
+	const check = async (): Promise<AgyAccount | null> => {
 		const container = await ensureContainer(
 			config,
 			user.teamId,
@@ -143,11 +133,10 @@ export function agyAccount(
 			try {
 				const session = await probeAcpSession({
 					signal,
-					command: [AGY_DOCKER_WRAPPER, ...ACP_ARGS],
-					env: childEnv({
-						LADDU_CONTAINER: container,
-						LADDU_TURN: turnId,
-					}),
+					start: () =>
+						startAgent(container, "agy", ACP_ARGS, {
+							LADDU_TURN: turnId,
+						}),
 					cwd: CONTAINER_WORKDIR,
 					stop: () => stopRun(container, turnId),
 				})
@@ -160,12 +149,9 @@ export function agyAccount(
 			}
 		}
 		return stored.key ? { method: "key", email: null } : null
-	})()
+	}
 	// A retry probe is cancellable and must not affect another caller's cached account.
-	if (signal) return account
-	accounts.set(key(user), { account, at: Date.now() })
-	account.catch(() => accounts.delete(key(user)))
-	return account
+	return signal ? check() : accounts.get(user, check, lastKnown)
 }
 
 /** Forgets their cached model list (e.g. on manual refresh). */
@@ -175,7 +161,7 @@ export function forgetAgyModels(user: TurnUser) {
 
 /** Forgets what's cached about their Antigravity connection (after it changes). */
 export function forgetAgy(user: TurnUser) {
-	accounts.delete(key(user))
+	accounts.forget(user)
 	forgetAgyModels(user)
 }
 
@@ -238,11 +224,8 @@ export function agySignIn(config: BotConfig, user: TurnUser): Promise<SignIn> {
 		)
 		if ((signInEpoch.get(id) ?? 0) !== epoch)
 			throw new Error("Antigravity sign-in was cancelled")
-		const proc = Bun.spawn([AGY_DOCKER_WRAPPER, "acp", "--login"], {
-			env: childEnv({ LADDU_CONTAINER: container, LADDU_TURN: turnId }),
-			stdin: "pipe",
-			stdout: "pipe",
-			stderr: "pipe",
+		const proc = startAgent(container, "agy", ["acp", "--login"], {
+			LADDU_TURN: turnId,
 		})
 		let stderr = ""
 		void (async () => {
@@ -419,13 +402,19 @@ export async function signOutAgy(
 	const container = await ensureContainer(config, user.teamId, user.userId)
 	const turnId = `ask-${crypto.randomUUID().slice(0, 8)}`
 	await logoutAcp({
-		command: [AGY_DOCKER_WRAPPER, ...ACP_ARGS],
-		env: childEnv({ LADDU_CONTAINER: container, LADDU_TURN: turnId }),
+		start: () =>
+			startAgent(container, "agy", ACP_ARGS, { LADDU_TURN: turnId }),
 		stop: () => stopRun(container, turnId),
 	}).catch(() => {})
-	await Bun.$`docker exec ${container} rm -f ${"/home/laddu/.gemini/antigravity-cli/antigravity-oauth-token"}`
-		.quiet()
-		.nothrow()
+	await runInside(
+		container,
+		[
+			"rm",
+			"-f",
+			"/home/laddu/.gemini/antigravity-cli/antigravity-oauth-token",
+		],
+		{ again: true },
+	)
 	await runTool(config, user, [
 		"connections",
 		"key",
@@ -550,11 +539,10 @@ export function listAgyModels(
 			)
 			const turnId = `ask-${crypto.randomUUID().slice(0, 8)}`
 			const session = await probeAcpSession({
-				command: [AGY_DOCKER_WRAPPER, ...ACP_ARGS],
-				env: childEnv({
-					LADDU_CONTAINER: container,
-					LADDU_TURN: turnId,
-				}),
+				start: () =>
+					startAgent(container, "agy", ACP_ARGS, {
+						LADDU_TURN: turnId,
+					}),
 				cwd: CONTAINER_WORKDIR,
 				authMethod:
 					account.method === "key" ? "gemini-api-key" : undefined,
@@ -590,17 +578,14 @@ export async function runAgyTurn(options: TurnOptions): Promise<TurnResult> {
 	)
 	const turnId = newTurnId()
 	const container = await ensureContainer(config, user.teamId, user.userId)
-	const { outbox, saveFile, listOutbox, memory } = await prepareTurn(
-		container,
-		turnId,
-		options.audience,
-		() => runTool(config, user, ["memory", "show"]),
-	)
-	options.onOutbox?.(outbox)
 	options.signal?.throwIfAborted()
+	const preparing = prepareTurn(container, turnId, options.audience, () =>
+		runTool(config, user, ["memory", "show"]),
+	)
 
 	// Images go in as data; every file is also saved in the workspace.
 	const attach = async (files: TurnFile[]) => {
+		const { saveFile } = await preparing
 		const { note, images } = await saveAttachments(files, saveFile, true)
 		return {
 			note,
@@ -625,8 +610,23 @@ export async function runAgyTurn(options: TurnOptions): Promise<TurnResult> {
 		type: "text",
 		text: value,
 	})
+	const prompt = async () => {
+		const [{ outbox, memory }, { input, files = [] }] = await Promise.all([
+			preparing,
+			asked(options),
+		])
+		options.onOutbox?.(outbox)
+		const { note, images } = await attach(files)
+		return [
+			text(
+				[memoryNote(memory), input, note, outboxNote(outbox)]
+					.filter(Boolean)
+					.join("\n\n"),
+			),
+			...images,
+		]
+	}
 
-	const { note, images } = await attach(options.files ?? [])
 	const mcpServers: AcpMcpServer[] = config.desktop
 		? [
 				{
@@ -657,11 +657,13 @@ export async function runAgyTurn(options: TurnOptions): Promise<TurnResult> {
 
 	const result = await runAcpTurn(
 		{
-			command: [AGY_DOCKER_WRAPPER, ...ACP_ARGS],
-			env: childEnv({
-				LADDU_CONTAINER: container,
-				...turnEnv(turnId, user, options.slack, options.audience),
-			}),
+			start: () =>
+				startAgent(
+					container,
+					"agy",
+					ACP_ARGS,
+					turnEnv(turnId, user, options.slack, options.audience),
+				),
 			cwd: CONTAINER_WORKDIR,
 			mcpServers,
 			authMethod: account.method === "key" ? "gemini-api-key" : undefined,
@@ -672,19 +674,7 @@ export async function runAgyTurn(options: TurnOptions): Promise<TurnResult> {
 		{
 			sessionId: options.threadId,
 			onThread: options.onThread,
-			prompt: [
-				text(
-					[
-						memoryNote(memory),
-						options.input,
-						note,
-						outboxNote(outbox),
-					]
-						.filter(Boolean)
-						.join("\n\n"),
-				),
-				...images,
-			],
+			prompt,
 			signal: options.signal,
 			onItem: track,
 			onText: options.onText,
@@ -720,6 +710,7 @@ export async function runAgyTurn(options: TurnOptions): Promise<TurnResult> {
 		if (limit) throw limit
 		throw error
 	})
+	const { listOutbox } = await preparing
 	const { files, skipped } = await collectOutbox(await listOutbox())
 	assertNotAgyQuotaReply(result.text, files.length)
 	return {
