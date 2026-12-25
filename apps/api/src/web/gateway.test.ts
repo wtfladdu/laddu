@@ -265,3 +265,14 @@ test("the app can't be framed by other sites, and its files load", async () => {
 	expect(files).toHaveLength(2)
 	for (const file of files) expect((await slack.visit(file)).status).toBe(200)
 })
+
+test("a disconnected frame offers a fresh Computer page without starting the desktop", async () => {
+	const response = await slack.visit("/screen/disconnected.html", {
+		headers: { cookie: await signedIn(), "sec-fetch-dest": "iframe" },
+	})
+	expect(response.status).toBe(200)
+	const html = await response.text()
+	expect(html).toContain("Disconnected")
+	expect(html).toContain('href="/computer" target="_top">Reconnect</a>')
+	expect(html).not.toContain("laddu_cursor")
+})
