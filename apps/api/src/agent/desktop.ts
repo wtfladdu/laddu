@@ -1183,6 +1183,16 @@ export function startDesktopGateway(
 				if (request.headers.get("sec-fetch-dest") === "document")
 					return Response.redirect("/computer", 303)
 
+				// KasmVNC navigates here after a graceful disconnect. Its static page has no
+				// viewer to attach controls to. Only restart the desktop when asked.
+				if (url.pathname === `${SCREEN}/disconnected.html`)
+					return page(
+						200,
+						"Disconnected",
+						"The connection to laddu’s computer closed. Reconnect to keep watching.",
+						{ href: "/computer", label: "Reconnect" },
+					)
+
 				const forward = async (target: Upstream) => {
 					// One login, which can use the mouse and keyboard: people only ever reach their own, and
 					// the page keeps the viewer view-only until they take control.
