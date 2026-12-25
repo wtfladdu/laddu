@@ -24,7 +24,6 @@ import {
 	NotSignedInError,
 } from "./errors"
 import { stepTracker, type Step } from "./steps"
-import { runTool } from "./tools"
 import {
 	childEnv,
 	collectOutbox,
@@ -531,7 +530,7 @@ export async function runCodexTurn(options: TurnOptions): Promise<TurnResult> {
 	const { server, container } = await openCodex(
 		config,
 		options.user,
-		makeTurnEnv(turnId, options.user, slack, options.audience),
+		makeTurnEnv(turnId, options.user, slack, options.review),
 		{
 			...(config.fast ? { service_tier: "fast" } : {}),
 			model_reasoning_effort: config.reasoningEffort,
@@ -548,7 +547,7 @@ export async function runCodexTurn(options: TurnOptions): Promise<TurnResult> {
 			{},
 		)
 		if (!account.account) throw new NotSignedInError()
-		workspace = await containerWorkspace(container, turnId)
+		workspace = await containerWorkspace(container, turnId, options)
 		options.signal?.throwIfAborted()
 	} catch (error) {
 		server.close()
@@ -642,9 +641,7 @@ export async function runCodexTurn(options: TurnOptions): Promise<TurnResult> {
 		options.onAttribution?.(attribution)
 		options.signal?.throwIfAborted()
 
-		const memory = await loadMemory(options.audience, () =>
-			runTool(config, options.user, ["memory", "show"]),
-		)
+		const memory = await loadMemory(options)
 		const { note, images } = await attach(options.files ?? [])
 		const recalled = memoryNote(memory)
 		const notes = [note, outboxNote(outbox)].filter(Boolean)

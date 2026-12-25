@@ -52,6 +52,10 @@ apps/
       inflight.ts      turns in progress, so a restart can resume them, and what each already did outside
       agent/agents.ts  the agents a person can pick, and the one entry point for a turn
       agent/turn.ts    what every agent shares: turn inputs/result, env, workspace, outbox, memory
+      memory.ts        Global and channel memory, past conversations: one SQLite file per person
+      memory-text.ts   how entries, skills and requests are compared and scored, without a model
+      agent/brief.ts   what a turn is given from memory and skills, and why
+      slack/compaction.ts what of a long thread is shown
       agent/codex.ts   runs Codex turns on the person's own ChatGPT plan or OpenAI key (in their container)
       agent/app-server.ts one Codex app-server per turn: JSON-RPC over stdio (steer, interrupt)
       agent/account.ts each person's ChatGPT sign-in (device code via Codex's app-server), or their key
@@ -107,8 +111,8 @@ apps/
                        git-ignored AGENTS.local.md holds per-deployment private instructions,
                        appended to the persona every turn. skills/ = built-in skills;
                        skills.local/ (git-ignored) = the deployment's team skills
-    runtime/           commands for Codex (Python, stdlib): `memory` (per-user memory),
-                       `skills` (the Home tab's view of personal skills), `recall` (search past conversations), `schedule` (scheduled tasks),
+    runtime/           commands for Codex (Python, stdlib): `memory` (Global and channel memory, why a turn got what it did),
+                       `skills` (the Home tab's view of personal skills), `recall` (search this conversation's past turns), `schedule` (scheduled tasks),
                        `ado` (Azure DevOps), `code` (Azure Repos / CodeCommit coding tasks), `connections` (the person's keys,
                        their own MCP servers and accounts signed in on the container; the Home tab lists them),
                        `ms` (Microsoft 365), `share` (sharing skills and keys), `slack` (Slack Free tools and event rules), `desktop` (laddu's computer:
@@ -654,19 +658,68 @@ weekday 0-7), ranges and lists included, with steps of at least 1.
 
 Adapted from [Hermes Agent](https://github.com/nousresearch/hermes-agent) (MIT, Nous Research).
 
-- **Per-user long-term memory.** Two capped files on the user's volume, `~/memory/USER.md` (who
-  they are, how they like answers; 1,375 chars) and `~/memory/MEMORY.md` (Codex's notes; 2,200
-  chars). Codex edits them with the `memory` command (`runtime/memory`, copied into the runtime
-  mount and linked into `~/.local/bin`), which enforces the caps and refuses entries that look
-  like prompt injection. The bot loads them into the first turn of every new Codex thread, in a
-  `<memory-context>` block; resumed threads already have them. When to save is in the persona.
-- **Searchable past conversations.** After each turn the bot logs the Slack messages and the reply
-  to `~/history/history.db` (SQLite FTS5) on the user's volume; Codex searches it with `recall`
-  (`search`, `recent`, `show`). Raw messages, no summaries in between. (Not called `history`:
-  that's a bash builtin.)
-- **Background review.** Every `MEMORY_REVIEW_EVERY` turns per person (default 3; "0" turns it
-  off), a separate low-effort Codex run in their container reads the recent turns with `recall`
-  and updates memory and personal skills, catching what the turns didn't save. It uses plan quota.
+- **Global and channel memory.** Two capped memories per person (`src/memory.ts`): **Global** (who
+  they are, how they like answers; 1,375 characters, 25 entries), read in every conversation, and
+  one for **each channel or DM** (2,200 characters, 40 entries), read only there. Channel memory is
+  the person's own in that channel, not shared with the others in it. A turn starts with Global and
+  its own channel's, never more, in a `<memory-context>` block. Agents change them with `memory add|
+replace|remove|batch`; a full memory drops its oldest notes, then refuses more until something is
+  shortened. Rules and facts never go by themselves. Entries that look like prompt injection are refused, and so is an agent's Global entry that names a
+  channel, a Slack ID or "this channel". Only the person can make a channel's memory Global, on the
+  Memory page (web app or Home tab).
+- **Rules, facts and notes.** Each entry is a **rule** (they asked for it: "always reply in
+  English"), a **fact**, or a **note** that goes after 30 days. Unmarked ones are sorted by their
+  words. Saving compares the new entry with the others in that memory (`src/memory-text.ts`, plain
+  rules, no model): one on the same one-value topic (reply language, reply length, timezone, or
+  what `--about` names), the opposite, or the same thing reworded is replaced; the same words again
+  count as "said twice"; anything less certain is only pointed out to the agent. A note never
+  replaces a rule or a fact. What was replaced, by whom and why is in `memory history`; forgetting an
+  entry clears that too.
+- **What a turn is given** (`src/agent/brief.ts`). At most 4,000 characters of memory: every rule
+  (a channel's own replaces the Global one it disagrees with), then facts, then the notes that share
+  words with the request or are a day old. Up to three skills whose name or description matches the
+  request are named in `<matching-skills>`. When their message looks like a lasting instruction
+  ("from now on…", "I told you…"), `<save-check>` asks the agent to save it before it answers.
+- **Long threads** (`src/slack/compaction.ts`). A thread that's new to the agent is shown whole up
+  to 60,000 characters; past that, its opening and newest messages, with a note saying how to read
+  the rest. On follow-ups, the agent's own compaction may have dropped early messages, so what the
+  person asked for earlier in the thread ("don't touch prod") is quoted again in `<thread-rules>`: up
+  to 12 lines and 2,000 characters, lasting ones first. They're read from Slack each time, so an
+  edited or deleted message counts as it is now.
+- **Why did it do that?** Every turn logs one `[brain]` line: which entries it was given or not and
+  why, and which skills matched with what score. IDs and scores only, no texts. `memory why` shows
+  the same for a conversation's last turns, with the texts and matching words, to the person's own
+  agent there.
+- **Past conversations.** After each turn the bot logs the Slack messages and the reply. `recall`
+  (`search`, `recent`, `show`) finds the turns of the conversation it's run in, and there's no option
+  to look elsewhere. Raw messages, no summaries in between.
+- **How they're kept apart.** Both live on the host, in `.data/memory/<team>-<user>.sqlite` (SQLite
+  with FTS5), never in the container: agents have a shell there and could read any file. `memory`
+  and `recall` ask the bot API, which takes the conversation from the turn's signed credential
+  (`LADDU_CALLER`), so changing an option or a variable changes nothing. A scheduled task has the
+  memory of where its answer goes (`answersIn`), not of where it was set up.
+- **Reading other Slack conversations** (`src/slack/boundary.ts`). In a channel or group DM, the
+  agent's Slack reads (history, threads, search, files, pins…) are limited to that conversation and
+  the ones the person pointed to in their own words in the thread: a #channel, a link, a forwarded
+  message, "my DMs with Ana". Search results from elsewhere are taken out, and it's told how many.
+  A private link someone else posted isn't opened with the requester's access. In their DM with
+  laddu, where only they read the answer, they can look through whatever they can open in Slack.
+- **What isn't kept apart.** The container is one computer for the person: their workspace, personal
+  skills, and the agent CLIs' own session files are shared by all their conversations. Attachments
+  and outboxes are in a folder per conversation (`slack-files/<conversation>/`), which the agent is
+  told to stay in, but nothing stops a command from reading another one.
+- **Background review.** Every `MEMORY_REVIEW_EVERY` turns per person in one conversation (default 3;
+  "0" turns it off), a separate low-effort run reads that conversation's recent turns and updates its
+  memory, Global and personal skills, catching what the turns didn't save. It also runs right after
+  a turn in which they said something meant to last and nothing was saved. First the bot settles
+  entries that contradict each other and drops old notes; over 80% full, the review is asked to make
+  room. It can merge and reword rules, but not drop one. Its credential only reaches `memory` and
+  `recall`, for that conversation. It uses plan quota.
+- **From before.** Memory and history used to be files in the container (`~/memory`, `~/history`).
+  They're moved the first time they're needed (`agent/legacy-memory.ts`): the profile becomes Global,
+  the notes go to the person's DM (nothing says where they were learned), and each turn goes to the
+  conversation it answered in. Turns whose conversation isn't certain are kept but never found. A
+  full copy stays in `.data/memory/<team>-<user>.legacy.json`; the container's files are removed.
 - **Skills** (Codex's native skills: a folder with a `SKILL.md`; Codex sees each name and
   description and reads the full file only when a task matches). Three kinds:
   built-in (`agent-home/skills/`, committed), team (`agent-home/skills.local/`, git-ignored), both

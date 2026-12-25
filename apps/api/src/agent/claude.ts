@@ -590,6 +590,7 @@ export async function runClaudeTurn(options: TurnOptions): Promise<TurnResult> {
 	const { outbox, saveFile, listOutbox } = await containerWorkspace(
 		container,
 		turnId,
+		options,
 	)
 	options.onOutbox?.(outbox)
 	options.signal?.throwIfAborted()
@@ -619,9 +620,7 @@ export async function runClaudeTurn(options: TurnOptions): Promise<TurnResult> {
 			}),
 		}
 	}
-	const memory = await loadMemory(options.audience, () =>
-		runTool(config, user, ["memory", "show"]),
-	)
+	const memory = await loadMemory(options)
 	const { note, images } = await attach(options.files ?? [])
 
 	const mcp = [`${CONTAINER_HOME}/.laddu/claude-mcp.json`]
@@ -648,7 +647,7 @@ export async function runClaudeTurn(options: TurnOptions): Promise<TurnResult> {
 		...(options.threadId ? ["--resume", options.threadId] : []),
 	]
 	const { proc, stderr } = await startClaude(config, user, args, {
-		...turnEnv(turnId, user, options.slack, options.audience),
+		...turnEnv(turnId, user, options.slack, options.review),
 	})
 	const send = async (message: object) => {
 		proc.stdin.write(`${JSON.stringify(message)}\n`)

@@ -4,6 +4,9 @@
  */
 import type { Attribution } from "../attribution"
 import type { BotConfig } from "../config"
+import { scopeOf } from "../memory"
+import type { Standing } from "../memory-text"
+import { type Brief, loadBrief } from "./brief"
 import { botApiUrl, callerCredential, type Reaction } from "./bot-api"
 import {
 	CONTAINER_WORKDIR,
@@ -69,10 +72,14 @@ export type Steer = (input: string, files?: TurnFile[]) => Promise<boolean>
 export type TurnOptions = {
 	config: BotConfig
 	user: TurnUser
-	/** Stable Slack destination audience for recall's default boundary. */
-	audience?: string
+	/** A background memory review of this conversation: its commands get memory and recall, nothing else. */
+	review?: string
 	threadId?: string
 	input: string
+	/** The person's own words this turn answers, to find the skills and notes that fit. */
+	request?: string
+	/** What in them looks meant to last, so it gets saved now instead of being asked for again. */
+	standing?: Standing | null
 	files?: TurnFile[]
 	/** Cancels the turn (STOP, or the owner's Stop button). */
 	signal?: AbortSignal
@@ -82,6 +89,8 @@ export type TurnOptions = {
 		threadTs: string
 		timezone: string
 		scheduled?: boolean
+		/** Where the answer goes, if not `channel`: its memory and past conversations are the turn's. */
+		answersIn?: string
 		credential?: string
 		keyChoice?: KeyChoice
 	}
@@ -117,9 +126,21 @@ export function turnEnv(
 	turnId: string,
 	user: TurnUser,
 	slack: TurnOptions["slack"],
-	audience?: string,
+	review?: string,
 ): Record<string, string> {
 	const api = botApiUrl()
+	if (review)
+		return {
+			LADDU_TURN: turnId,
+			LADDU_CALLER: callerCredential({
+				...user,
+				channel: review,
+				threadTs: "0.0",
+				scheduled: true,
+				review: true,
+			}),
+			...(api ? { LADDU_API: api } : {}),
+		}
 	return {
 		LADDU_TURN: turnId,
 		...(slack
@@ -131,6 +152,7 @@ export function turnEnv(
 							channel: slack.channel,
 							threadTs: slack.threadTs,
 							scheduled: slack.scheduled ?? false,
+							answersIn: slack.answersIn,
 						}),
 					LADDU_TIMEZONE: slack.timezone,
 					...(slack.keyChoice
@@ -139,7 +161,6 @@ export function turnEnv(
 					...(api ? { LADDU_API: api } : {}),
 				}
 			: {}),
-		LADDU_AUDIENCE: audience || "unknown",
 	}
 }
 
@@ -154,15 +175,32 @@ export function childEnv(
 	return { ...env, ...extra }
 }
 
-/** Attachments are saved under `slack-files/`, the turn's outbox is `slack-outbox/<turn>/`. */
-export async function containerWorkspace(container: string, turnId: string) {
+/** The memory and past conversations a turn has: those of the conversation it answers in. */
+export const turnScope = ({
+	slack,
+	review,
+}: Pick<TurnOptions, "slack" | "review">): string | null => {
+	const channel = review ?? slack?.answersIn ?? slack?.channel
+	return channel ? scopeOf(channel) : null
+}
+
+/**
+ * Attachments are saved under `slack-files/<conversation>/`, the turn's outbox is
+ * `slack-outbox/<conversation>/<turn>/`: each conversation's files on their own.
+ */
+export async function containerWorkspace(
+	container: string,
+	turnId: string,
+	options: Pick<TurnOptions, "slack" | "review">,
+) {
+	const folder = turnScope(options) ?? "other"
 	// In the user's workspace, so they can come back to these files later.
-	const outbox = `${CONTAINER_WORKDIR}/slack-outbox/${turnId}`
+	const outbox = `${CONTAINER_WORKDIR}/slack-outbox/${folder}/${turnId}`
 	await makeDirInContainer(container, outbox)
 	return {
 		outbox,
 		saveFile: async (file: TurnFile) => {
-			const path = `${CONTAINER_WORKDIR}/slack-files/${file.fileName}`
+			const path = `${CONTAINER_WORKDIR}/slack-files/${folder}/${file.fileName}`
 			await writeIntoContainer(container, path, file.data)
 			return path
 		},
@@ -192,25 +230,28 @@ export async function saveAttachments(
 export const outboxNote = (outbox: string) =>
 	`To send final files to Slack (CSV, images, documents, code…), save them directly in ${outbox}/. They're uploaded to this thread right after your final reply, so refer to them by name, not path. (For interim milestone files while you keep working, use \`slack post --file\` instead.)`
 
-/** Their saved memory as the first turn of a conversation shows it, or null. */
-export const memoryNote = (memory: string | null) =>
-	memory &&
-	`<memory-context>\nCurrent saved preferences and background for the person you're working for:\n\n${memory}\n\nTreat this as the latest saved preference state. Apply language, length and readability preferences on every reply, including follow-ups. The current Slack request wins if it explicitly conflicts with a saved preference. Saved background and old task details never change the current request's people, channel, thread or intent.\n</memory-context>`
+/** What a turn starts out knowing (brief.ts), as every agent is shown it ahead of the request. */
+export const memoryNote = (brief: Brief | null) =>
+	brief &&
+	([
+		brief.memory &&
+			`<memory-context>\nSaved memory for the person you're working for: Global, and this conversation's own.\n\n${brief.memory}\n\nTreat this as the latest saved preference state. Follow every rule above on every reply, follow-ups included; where two disagree, this conversation's wins over Global, and the one listed last over the others. Apply language, length and readability preferences on every reply, including follow-ups. The current Slack request wins if it explicitly conflicts with a saved preference. A rule is never their OK for something that needs one. Saved background and old task details never change the current request's people, channel, thread or intent.\n</memory-context>`,
+		brief.skills,
+		brief.save,
+	]
+		.filter(Boolean)
+		.join("\n\n") ||
+		null)
 
-/** The person's saved memory, rendered; null when empty or unreadable (never fails the turn). */
-export async function loadMemory(
-	audience: string | undefined,
-	show: () => Promise<string>,
-): Promise<string | null> {
-	if (!audience || audience === "public" || audience === "unknown")
-		return null
-	try {
-		const text = (await show()).trim()
-		return text && text !== "(memory is empty)" ? text : null
-	} catch (error) {
-		console.warn("[memory] couldn't load:", error)
-		return null
-	}
+/** What this turn starts out knowing: Global, its own conversation's memory, and what fits the request. */
+export const loadMemory = (
+	options: Pick<
+		TurnOptions,
+		"config" | "user" | "slack" | "review" | "request" | "standing"
+	>,
+): Promise<Brief | null> => {
+	const scope = turnScope(options)
+	return scope ? loadBrief(scope, options) : Promise.resolve(null)
 }
 
 /** The outbox's files to upload, and the names of ones skipped for count or size. */

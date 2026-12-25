@@ -16,6 +16,11 @@ export type Job = {
 	name: string
 	/** What to do, written to stand on its own: the run starts a fresh conversation. */
 	task: string
+	/**
+	 * Only what the person wrote, when `task` also has other people's text (an automation's event).
+	 * The channels it names are the ones the run may read (slack/boundary.ts).
+	 */
+	said?: string
 	/** Five-field cron in `timezone` (recurring), or `at` (once). */
 	cron?: string
 	at?: string

@@ -26,6 +26,8 @@ export async function transfer(
 	person: Person,
 	request: Request,
 	action: "upload" | "download",
+	/** Throws when this turn may not read the file. */
+	check: (file: unknown) => Promise<void>,
 ) {
 	const saved = await connection(person)
 	if (!saved)
@@ -36,6 +38,7 @@ export async function transfer(
 		const id = query.get("file")
 		if (!id) throw new SlackToolError("Give the file ID.")
 		const { file } = await client.files.info({ token, file: id })
+		await check(file)
 		if (!file?.url_private_download)
 			throw new SlackToolError("File isn't downloadable.", 404)
 		if ((file.size ?? 0) > MAX_BYTES)

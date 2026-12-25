@@ -31,6 +31,8 @@ import {
 	type Failure,
 } from "../agent/errors"
 import { afterTurn } from "../agent/learning"
+import { standingIn } from "../memory-text"
+import { doneHere, heardHere } from "./boundary"
 import {
 	deleteSession,
 	getSession,
@@ -41,7 +43,6 @@ import {
 } from "../sessions"
 import {
 	buildTurnInput,
-	slackDestination,
 	SKIP,
 	steerInput,
 	threadMembers,
@@ -269,7 +270,12 @@ function firstDelivery(trigger: Trigger): boolean {
 }
 
 /** Messages added to a running turn: the newest one's ts, and each as Codex got it. */
-type Steered = { seen: string; lines: string[] }
+type Steered = {
+	seen: string
+	lines: string[]
+	/** Just what they wrote to laddu in them. */
+	said: string[]
+}
 /**
  * Turns running now that can take more input, by session (channel:thread:user): what the person
  * says in the thread meanwhile goes into the turn instead of waiting for it to end.
@@ -747,6 +753,7 @@ async function handle(
 			const steered: Steered = {
 				seen: newerTs(session?.lastSeenTs, trigger.ts),
 				lines: [],
+				said: [],
 			}
 			const onSteerable =
 				retry || trigger.keyChoice
@@ -774,6 +781,7 @@ async function handle(
 						retryInput ??
 						(attempt === 1 ? nudgeInput : undefined) ??
 						(await readInput())
+					heardHere(turnTarget, turn.said ?? [])
 					if (interrupted) {
 						const blocked = blockedReason(interrupted)
 						if (
@@ -828,11 +836,12 @@ async function handle(
 						signal: agent.signal,
 						config: personal,
 						user,
-						audience: turn.audience,
 						threadId,
 						onThread,
 						onOutbox,
 						input,
+						request: turn.request,
+						standing: turn.standing,
 						files,
 						slack: {
 							channel: trigger.channel,
@@ -950,7 +959,6 @@ async function handle(
 							signal: agent.signal,
 							config: personal,
 							user,
-							audience: turn.audience,
 							threadId: resumeId,
 							onThread,
 							onOutbox,
@@ -1150,9 +1158,12 @@ async function handle(
 				{ teamId: trigger.teamId, userId: trigger.userId },
 				{
 					place: turn.place,
-					audience: turn.audience,
+					channel: trigger.channel,
 					thread: `${trigger.channel}:${threadTs}`,
 					messages: [turn.transcript, ...steered.lines].join("\n"),
+					startedAt: turnStarted,
+					standing:
+						turn.standing ?? standingIn(steered.said.join("\n")),
 					reply: only
 						? `(reacted :${reaction}:)`
 						: answer.text ||
@@ -1398,6 +1409,7 @@ async function handle(
 		} finally {
 			clearTurnAttribution(turnTarget)
 			forgetWords(key)
+			doneHere(turnTarget)
 			if (agent.signal.aborted) {
 				withdrawQuestions(client, key)
 				withdrawApprovals(client, key)
@@ -1455,6 +1467,7 @@ async function steerInto(
 		hearWords(key, trigger.text)
 		running.steered.lines.push(input.line)
 		if (explicit) {
+			running.steered.said.push(input.said)
 			await running.promote()
 			await react(client, trigger.channel, trigger.ts, "eyes")
 		}
@@ -2074,7 +2087,6 @@ export function scheduledRunner(
 		const label = `_:alarm_clock: ${job.name}_`
 		const target = await jobTarget(client, job)
 		const direct = directReplies(target)
-		const { audience } = await slackDestination(client, target.channel)
 		const where =
 			job.post === "dm"
 				? "to them in a direct message"
@@ -2104,6 +2116,8 @@ export function scheduledRunner(
 			threadTs: job.threadTs,
 			scheduled: true,
 		}
+		// The task is what they asked for, so the channels it names are ones they pointed to.
+		heardHere(turnTarget, [job.said ?? job.task])
 		const notifyPauseOnce = async (
 			pauseAgent: BotConfig["agent"],
 			message: string,
@@ -2162,15 +2176,16 @@ export function scheduledRunner(
 						return await runTurn({
 							config: personal,
 							user,
-							audience,
 							threadId: resumeId,
 							input: turnInput,
+							request: job.said ?? job.task,
 							onSlackPost: direct.record,
 							slack: {
 								channel: job.channel,
 								threadTs: job.threadTs,
 								timezone: job.timezone,
 								scheduled: true,
+								answersIn: target.channel,
 							},
 							onAttribution,
 							onStep: step => {
@@ -2262,7 +2277,7 @@ export function scheduledRunner(
 			)
 			void afterTurn(config, user, {
 				place: `scheduled task "${job.name}"`,
-				audience,
+				channel: target.channel,
 				thread: `${job.channel}:${job.threadTs}`,
 				messages: `[scheduled] ${job.task}`,
 				reply: result.text,
@@ -2307,6 +2322,7 @@ export function scheduledRunner(
 		} finally {
 			watched.stop()
 			clearTurnAttribution(turnTarget)
+			doneHere(turnTarget)
 		}
 	}
 

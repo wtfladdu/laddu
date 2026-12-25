@@ -39,7 +39,9 @@ import {
 } from "../appearance"
 import type { ModelOption } from "../agent/turn"
 import { computerUrl, sendDesktopLink } from "../agent/desktop"
+import { adoptLegacy } from "../agent/legacy-memory"
 import { runTool } from "../agent/tools"
+import * as memory from "../memory"
 import * as microsoft from "../integrations/microsoft"
 import {
 	agentFor,
@@ -1125,67 +1127,92 @@ export async function sharedSection(
 	]
 }
 
-type Memory = { user: string[]; notes: string[] }
-
-async function readMemory(config: BotConfig, person: Person): Promise<Memory> {
-	return JSON.parse(
-		await runTool(config, person, ["memory", "json"]),
-	) as Memory
+async function readMemory(
+	config: BotConfig,
+	person: Person,
+): Promise<memory.Overview> {
+	await adoptLegacy(config, person)
+	return memory.overview(person)
 }
 
-async function memorySection(
+const placeName = (id: string, name: string) =>
+	id === memory.DM ? `Your DM with ${systemName()}` : name
+
+/** An entry as a button's value: they change while the page is open, so not by number. */
+const entryId = (entry: string) => Bun.hash(entry).toString(36)
+
+/** Most channel memories drawn, next to Global's (Slack allows 100 blocks). */
+const MAX_MEMORIES = 50
+
+export async function memorySection(
 	config: BotConfig,
 	person: Person,
 ): Promise<Block[]> {
-	const memory = await readMemory(config, person)
-	const store = (
-		key: keyof Memory,
-		title: string,
-		about: string,
-		empty: string,
-	): Block[] => [
-		header(title),
-		hint(about),
-		...(memory[key].length
-			? memory[key].map((entry, index) =>
-					row(escape(entry), {
-						type: "overflow",
-						action_id: "home_memory_entry",
-						options: [
-							{
-								text: plain("Edit"),
-								value: `edit|${key}|${index + 1}`,
-							},
-							{
-								text: plain("Forget"),
-								value: `forget|${key}|${index + 1}`,
-							},
-						],
-					}),
-				)
-			: [hint(empty)]),
+	const { global, channels } = await readMemory(config, person)
+	const entries = (scope: string, shown: string[]) =>
+		shown.map(entry =>
+			row(escape(entry), {
+				type: "overflow",
+				action_id: "home_memory_entry",
+				options: [
+					{
+						text: plain("Edit"),
+						value: `edit|${scope}|${entryId(entry)}`,
+					},
+					{
+						text: plain("Forget"),
+						value: `forget|${scope}|${entryId(entry)}`,
+					},
+				],
+			}),
+		)
+	let left = MAX_MEMORIES
+	let hidden = 0
+	const places = channels.flatMap((channel): Block[] => {
+		if (!channel.entries.length) return []
+		// Each place also takes a title.
+		const shown = channel.entries.slice(0, Math.max(0, left - 1))
+		left -= shown.length + 1
+		hidden += channel.entries.length - shown.length
+		return shown.length
+			? [
+					row(`*${escape(placeName(channel.id, channel.name))}*`),
+					...entries(channel.id, shown),
+				]
+			: []
+	})
+	return [
+		header(":globe_with_meridians:  Global"),
+		hint(
+			"Used in every conversation: who you are and how you like answers.",
+		),
+		...(global.length
+			? entries(memory.GLOBAL, global)
+			: [
+					hint(
+						`Nothing yet. ${systemName()} saves things as you work together.`,
+					),
+				]),
 		{
 			type: "actions",
 			elements: [
-				button(":heavy_plus_sign:  Add", "home_memory_add", key),
+				button(
+					":heavy_plus_sign:  Add",
+					"home_memory_add",
+					memory.GLOBAL,
+				),
 			],
 		},
-	]
-	return [
-		...store(
-			"user",
-			":bust_in_silhouette:  About you",
-			"Who you are and how you like answers.",
-			`Nothing yet. ${systemName()} saves things as you work together.`,
-		),
 		divider,
-		...store(
-			"notes",
-			`:notebook:  ${systemName()}'s notes`,
-			"Your setup, standing conventions and lessons learned.",
-			"No notes yet.",
+		header(":speech_balloon:  Channels"),
+		hint(
+			"Each stays in its own channel or DM. No other conversation sees it.",
 		),
-		...(memory.user.length || memory.notes.length
+		...(places.length ? places : [hint("Nothing yet.")]),
+		...(hidden
+			? [hint(`…and ${hidden} more on the Memory page of the web app.`)]
+			: []),
+		...(global.length || places.length
 			? [
 					divider,
 					row(
@@ -1206,7 +1233,6 @@ async function memorySection(
 					),
 				]
 			: []),
-		hint("Changes apply to new conversations."),
 	]
 }
 
@@ -1507,6 +1533,7 @@ const problemView = (title: string, problem: string): types.ModalView => ({
 
 /** What a laddu command printed to say why it refused, else a generic line. */
 function toolProblem(error: unknown): string {
+	if (error instanceof memory.MemoryProblem) return error.message
 	const stderr = String((error as { stderr?: unknown }).stderr ?? "")
 	const said = stderr.trim().replace(/^error:\s*/, "")
 	return said
@@ -1514,37 +1541,31 @@ function toolProblem(error: unknown): string {
 		: "That didn't work. Please try again."
 }
 
-const memoryStore = (store: keyof Memory) =>
-	store === "user" ? "About you" : `${systemName()}'s notes`
-
-function memoryEntryView(
-	store: keyof Memory,
-	number: number | null,
-	entry: string,
-): types.ModalView {
+function memoryEntryView(scope: string, entry: string): types.ModalView {
+	const everywhere = scope === memory.GLOBAL
 	return {
 		type: "modal",
 		callback_id: "home_memory_save",
-		private_metadata: `${store}|${number ?? ""}`,
-		title: plain(number ? "Edit memory" : "Add to memory"),
+		private_metadata: JSON.stringify({ scope, was: entry }),
+		title: plain(entry ? "Edit memory" : "Add to memory"),
 		submit: plain("Save"),
 		close: plain("Cancel"),
 		blocks: [
 			{
 				type: "input",
 				block_id: "entry",
-				label: plain(memoryStore(store)),
+				label: plain(everywhere ? "Global" : "Only this conversation"),
 				hint: plain(
-					store === "user"
-						? "One fact about you, e.g. your role or how you like answers."
-						: `One note for ${systemName()}, e.g. a convention or where something lives.`,
+					everywhere
+						? "One fact for every conversation, e.g. your role or how you like answers."
+						: "One fact, e.g. a convention or where something lives.",
 				),
 				element: {
 					type: "plain_text_input",
 					action_id: "value",
 					multiline: true,
-					max_length: 1000,
-					...(entry ? { initial_value: entry } : {}),
+					max_length: 500,
+					...(entry ? { initial_value: entry.slice(0, 500) } : {}),
 				},
 			},
 		],
@@ -2416,53 +2437,42 @@ export function registerHome(app: App, given: Deps) {
 	})
 
 	control("home_memory_add", async ({ client, value, body }) => {
-		if (value !== "user" && value !== "notes") return
+		if (value !== memory.GLOBAL) return
 		await client.views.open({
 			trigger_id: body.trigger_id,
-			view: memoryEntryView(value, null, ""),
+			view: memoryEntryView(value, ""),
 		})
 	})
 	control("home_memory_entry", async ({ person, client, value, body }) => {
-		const [operation, store, number] = value.split("|") as [
-			string,
-			keyof Memory,
-			string,
-		]
-		if (operation === "forget")
-			return void (await runTool(config, person, [
-				"memory",
-				"forget",
-				store,
-				number,
-			]))
-		await popup(client, body.trigger_id, "Edit memory", async () => {
-			const entry = (await readMemory(config, person))[store][
-				Number(number) - 1
-			]
+		const [operation, scope = "", id] = value.split("|")
+		const find = async () => {
+			const entry = (await memory.list(person, scope)).find(
+				one => entryId(one) === id,
+			)
 			if (entry === undefined) throw new Error("That entry is gone.")
-			return memoryEntryView(store, Number(number), entry)
-		})
+			return entry
+		}
+		if (operation === "forget")
+			return void (await memory.remove(person, scope, await find()))
+		await popup(client, body.trigger_id, "Edit memory", async () =>
+			memoryEntryView(scope, await find()),
+		)
 	})
 	control("home_memory_clear", async ({ person }) => {
-		await runTool(config, person, ["memory", "clear"])
+		await memory.clear(person)
 	})
 	app.view("home_memory_save", async ({ ack, body, view, client }) => {
 		const person = viewPerson(body)
 		if (!isAllowed(person.userId)) return ack()
 		await ack()
-		const [store, number] = view.private_metadata.split("|") as [
-			string,
-			string,
-		]
+		const { scope, was } = JSON.parse(view.private_metadata) as {
+			scope: string
+			was: string
+		}
 		const entry = view.state.values.entry?.value?.value ?? ""
 		await saved(client, person, async () => {
-			await runTool(
-				config,
-				person,
-				number
-					? ["memory", "set", store, number, entry]
-					: ["memory", "add", store, entry],
-			)
+			if (was) await memory.replace(person, scope, was, entry)
+			else await memory.add(person, scope, entry)
 		})
 	})
 

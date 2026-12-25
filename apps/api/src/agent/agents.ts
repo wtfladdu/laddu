@@ -108,6 +108,7 @@ export function runTurn(options: TurnOptions): Promise<TurnResult> {
 						channel: slack.channel,
 						threadTs: slack.threadTs,
 						scheduled: !!slack.scheduled,
+						answersIn: slack.answersIn,
 					},
 					credential =>
 						run({

@@ -18,7 +18,7 @@ const appRoot = Bun.fileURLToPath(new URL("../../", import.meta.url))
 export const CONTAINER_HOME = "/home/laddu"
 export const CONTAINER_WORKDIR = `${CONTAINER_HOME}/workspace`
 
-/** Commands for Codex (`memory`, `recall`) in runtime/, copied into the runtime mount. */
+/** Commands for agents (`memory`, `recall`…) in runtime/, copied into the runtime mount. */
 export const TOOLS_DIR = `${appRoot}runtime`
 /** The same commands in the runtime mount; scripts/codex-docker.sh puts them on PATH. */
 export const CONTAINER_TOOLS_DIR = "/opt/laddu/runtime/bin"

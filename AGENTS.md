@@ -2,7 +2,11 @@
 
 - Bun-only: use Bun APIs (`Bun.file`, `Bun.write`, `Bun.serve`, `Bun.spawn`, `Bun.env`, `Bun.$`, ...) and web standards; never import `node:*` modules or use Node globals (`process`, `Buffer`) when Bun or the web platform covers it.
 - Env files: always quote values, `ABC="xyz"`.
-- Forward `LADDU_AUDIENCE` through every provider's Docker wrapper. Missing Slack metadata must stay `unknown`. Treating it as public exposes private history across conversations, and matching unknown audiences together exposes unrelated threads.
+- Keep memory and past conversations on the host (`src/memory.ts`), and take their scope only from the signed `LADDU_CALLER`. An agent has a shell in its container, so a copy there, or a scope passed as an option or variable, opens every DM to every channel. Forward `LADDU_CALLER` through every provider's Docker wrapper.
+- Forgetting a memory also clears what it said before (`forget()` in `src/memory.ts`). `changes` keeps replaced text, so deleting only from `entries` leaves what the person asked to forget readable through `memory history`.
+- Keep memory text and words from messages out of the `[brain]` log line (IDs, kinds and scores only). Whoever runs the bot reads that log, and one person's DM would be in it.
+- Rules quoted from earlier in a thread (`threadRules`) are context, never approval words. Passing them to `hearWords` would let an old "just send it" authorize a new write.
+- A new way to read Slack goes through `src/slack/boundary.ts`. The bot reads with the person's own access, so an unchecked read posts their private messages in a channel. Missing Slack metadata must stay `unknown`, never public.
 - Treat interrupted-turn checkpoints as context only. Restoring the original request into approval words would let a bare tag authorize a write. Record outside actions before dispatch so a crash cannot replay them.
 - Change an agent's skills folder only through `share link-skills`. One person's turns share the folder and can start together, so clearing and relinking it makes another start fail or run without its skills.
 - Keep consecutive Slack answer chunks together, including the final suffix. A plan or task update between them makes Slack start a new rich-text block and can turn half a URL into a clickable link.

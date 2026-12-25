@@ -4,7 +4,10 @@
 import type { App } from "@slack/bolt"
 import type { KeyChoice } from "../agent/shared"
 import type { Checkpoint } from "../inflight"
+import { scopeOf } from "../memory"
+import { type Standing, standingIn, threadRules } from "../memory-text"
 import { pendingApprovalsInThread } from "./approvals"
+import { condense } from "./compaction"
 import { recoveryRequest } from "./recovery"
 import type { Session } from "../sessions"
 import { commandName, systemName } from "./system"
@@ -209,6 +212,15 @@ export async function slackDestination(
 
 const MENTION = /<@([A-Z0-9]+)(?:\|[^>]*)?>/g
 
+const slackTime = (ts: string) =>
+	new Date(Number(ts) * 1000).toISOString().slice(0, 16).replace("T", " ")
+
+/** Mentions people, and not laddu: whatever it asks for, it asks them. */
+function toSomeoneElse(text: string, botUserId: string): boolean {
+	const ids = Array.from(text.matchAll(MENTION), match => match[1]!)
+	return ids.length > 0 && !ids.includes(botUserId)
+}
+
 /** Replaces `<@ID>` mentions with `@Name` and records mentioned users in `people`. */
 async function resolveMentions(
 	client: WebClient,
@@ -323,10 +335,7 @@ async function formatMessage(
 		)
 	).filter((item): item is string => item !== null)
 	const files = formatFiles(message.files)
-	const time = new Date(Number(message.ts) * 1000)
-		.toISOString()
-		.slice(0, 16)
-		.replace("T", " ")
+	const time = slackTime(message.ts!)
 	const replies = message.reply_count
 		? `[${message.reply_count} replies in its thread]`
 		: ""
@@ -513,6 +522,9 @@ async function forgetIfDead(person: Person, error: unknown): Promise<void> {
 	if (code && DEAD_TOKEN.has(code)) await forget(person)
 }
 
+const BY_OTHERS =
+	"It isn't public, and someone else pointed to it, so I left it out. The person asking can link it or forward the message here themselves."
+
 async function channelLabel(
 	client: WebClient,
 	channel: {
@@ -531,7 +543,7 @@ async function channelLabel(
 }
 
 /** Slack links in the messages (typed, unfurled or forwarded), one per conversation, most recent last. */
-function findLinks(messages: SlackMessage[]): SlackLink[] {
+function findLinks(messages: SlackMessage[], most = MAX_LINKS): SlackLink[] {
 	const found = new Map<string, SlackLink>()
 	const record = (link: SlackLink) => {
 		const id = `${link.channel}:${link.threadTs ?? link.ts}`
@@ -563,7 +575,7 @@ function findLinks(messages: SlackMessage[]): SlackLink[] {
 					ts: attachment.ts,
 				})
 	}
-	return [...found.values()].slice(-MAX_LINKS)
+	return [...found.values()].slice(-most)
 }
 
 /**
@@ -577,12 +589,15 @@ async function readableBy(
 	channelId: string,
 	person: Person,
 	getToken: () => Promise<string | null>,
+	/** Someone else pointed to it: the requester's own access mustn't bring private messages here. */
+	byOthers = false,
 ): Promise<{ label: string; token?: string } | { note: string }> {
 	const info = await client.conversations
 		.info({ channel: channelId })
 		.catch(() => null)
 	const channel = info?.channel
 	if (!channel) {
+		if (byOthers) return { note: BY_OTHERS }
 		const token = await getToken()
 		if (token) {
 			try {
@@ -610,6 +625,7 @@ async function readableBy(
 	const label = await channelLabel(client, channel)
 	if (!channel.is_private && !channel.is_im && !channel.is_mpim)
 		return { label }
+	if (byOthers) return { note: BY_OTHERS }
 
 	let member = false
 	let cursor: string | undefined
@@ -635,14 +651,14 @@ const CHANNEL_MESSAGES = 100
 const CHANNEL_THREADS = 10
 const THREAD_REPLIES = 15
 
-function findChannels(messages: SlackMessage[]): string[] {
+function findChannels(messages: SlackMessage[], most = MAX_CHANNELS): string[] {
 	const found = new Set<string>()
 	for (const message of messages)
 		for (const match of (message.text ?? "").matchAll(CHANNEL_MENTION)) {
 			found.delete(match[1]!)
 			found.add(match[1]!)
 		}
-	return [...found].slice(-MAX_CHANNELS)
+	return [...found].slice(-most)
 }
 
 /** The recent top-level messages of a mentioned channel, if the person asking may read it. */
@@ -651,6 +667,7 @@ async function readChannel(
 	channelId: string,
 	person: Person,
 	getToken: () => Promise<string | null>,
+	byOthers: boolean,
 ): Promise<
 	| {
 			label: string
@@ -659,7 +676,13 @@ async function readChannel(
 	  }
 	| { note: string }
 > {
-	const access = await readableBy(client, channelId, person, getToken)
+	const access = await readableBy(
+		client,
+		channelId,
+		person,
+		getToken,
+		byOthers,
+	)
 	if ("note" in access) return access
 	const fetchHistory = async (token?: string) => {
 		const history = await client.conversations.history({
@@ -735,8 +758,15 @@ async function resolveLink(
 	link: SlackLink,
 	person: Person,
 	getToken: () => Promise<string | null>,
+	byOthers: boolean,
 ): Promise<LinkedConversation> {
-	const access = await readableBy(client, link.channel, person, getToken)
+	const access = await readableBy(
+		client,
+		link.channel,
+		person,
+		getToken,
+		byOthers,
+	)
 	if ("note" in access) return { link, note: access.note }
 	const { label } = access
 	const fetchThread = async (token?: string) => {
@@ -806,6 +836,8 @@ export async function steerInput(options: {
 	text: string
 	attachments: SlackAttachment[]
 	line: string
+	/** Just what they wrote. */
+	said: string
 } | null> {
 	const { client, trigger, botUserId } = options
 	if (!trigger.threadTs) return null
@@ -834,6 +866,7 @@ export async function steerInput(options: {
 		text: `${intro}\n${line}`,
 		attachments,
 		line,
+		said: message.text ?? "",
 	}
 }
 
@@ -856,8 +889,14 @@ export type TurnInput = {
 	/** Just the formatted messages, and where they were ("#general"), for the person's history. */
 	transcript: string
 	place: string
-	/** Destination audience used to scope recall and explain the per-person boundary. */
+	/** Who can see the destination: a saved checkpoint is only resumed for the same audience. */
 	audience?: string
+	/** What the requester wrote in this thread: the other conversations it names may be read. */
+	said?: string[]
+	/** The requester's own words this turn answers, for finding the skills and notes that fit. */
+	request?: string
+	/** What in them looks meant to last (not in a group message that may be for someone else). */
+	standing?: Standing | null
 	/** Linked conversations given to Codex this turn ("channel:ts"), to remember in the session. */
 	linked: string[]
 	/** True for a plain message trigger with no unseen messages left (already seen or deleted). */
@@ -924,6 +963,14 @@ export async function buildTurnInput(options: {
 			formatMessage(client, message, botUserId, people),
 		),
 	)
+	const threadTs = trigger.threadTs ?? trigger.ts
+	const shown = condense(
+		messages.map((message, index) => ({
+			ts: message.ts!,
+			text: lines[index]!,
+		})),
+		`slack thread ${trigger.channel} ${threadTs}`,
+	)
 	const linkKey = (link: SlackLink) =>
 		`${link.channel}:${link.threadTs ?? link.ts}`
 	const given = new Set([
@@ -931,8 +978,19 @@ export async function buildTurnInput(options: {
 		...(session?.linked ?? []),
 	])
 	const links = findLinks(seen).filter(link => !given.has(linkKey(link)))
+	const own = seen.filter(message => message.user === trigger.userId)
+	const ownLinks = new Set(findLinks(own, Infinity).map(link => link.channel))
 	const linked = await Promise.all(
-		links.map(link => resolveLink(client, link, person, getToken)),
+		links.map(link =>
+			resolveLink(
+				client,
+				link,
+				person,
+				getToken,
+				// One into this conversation reveals nothing.
+				link.channel !== trigger.channel && !ownLinks.has(link.channel),
+			),
+		),
 	)
 	const linkedSections = await Promise.all(
 		linked.map(async conversation => {
@@ -956,6 +1014,7 @@ export async function buildTurnInput(options: {
 
 	// Channels mentioned in the new messages ("summarize #sales"): their recent messages, read
 	// fresh each time they're mentioned. Left out of the person's history log (too bulky).
+	const ownChannels = new Set(findChannels(own, Infinity))
 	const channelSections = await Promise.all(
 		findChannels(messages).map(async channelId => {
 			const channel = await readChannel(
@@ -963,6 +1022,7 @@ export async function buildTurnInput(options: {
 				channelId,
 				person,
 				getToken,
+				channelId !== trigger.channel && !ownChannels.has(channelId),
 			)
 			if ("note" in channel)
 				return `Mentioned channel <#${channelId}> (not included): ${channel.note}`
@@ -1052,6 +1112,31 @@ export async function buildTurnInput(options: {
 		"If saved context conflicts with the current request, follow the current request and surface the conflict briefly instead of silently choosing stale context.",
 		"</slack-request-context>",
 	].join("\n")
+	// What they asked for earlier in the thread and isn't shown above. The agent compacts its own
+	// conversation when it grows long, and these are the first things to go missing.
+	const visible = new Set(
+		messages.flatMap(({ ts }) => (ts && !shown.left.has(ts) ? [ts] : [])),
+	)
+	const earlier = trigger.threadTs
+		? threadRules(
+				own
+					.filter(
+						({ ts, text }) =>
+							ts &&
+							ts !== trigger.ts &&
+							!visible.has(ts) &&
+							!toSomeoneElse(text ?? "", botUserId),
+					)
+					.map(({ ts, text }) => ({ at: ts!, text: text ?? "" })),
+			)
+		: { rules: [], left: 0 }
+	const earlierRules = await Promise.all(
+		earlier.rules.map(
+			async rule =>
+				`- [${slackTime(rule.at)} UTC] ${await resolveMentions(client, rule.text, botUserId, new Set())}`,
+		),
+	)
+	const words = [source?.text ?? "", request ?? ""].filter(Boolean).join("\n")
 	const pending =
 		trigger.threadTs &&
 		pendingApprovalsInThread(
@@ -1065,8 +1150,15 @@ export async function buildTurnInput(options: {
 					`Open approval cards in this thread: ${pending} These actions are pending. Do not submit them again or infer completion from an earlier reply.`,
 				]
 			: []),
-		`Audience boundary: ${audience}. You are working for ${requester}. Use only context everyone in ${where} can already see unless the requester explicitly asks to bring in another source. Never disclose another person's private memory or files.`,
-		...(lines.length ? [`${header}\n\n${lines.join("\n")}`] : []),
+		`Audience boundary: ${audience}. You are working for ${requester}. This conversation has its own memory, past conversations and files (slack-files/${scopeOf(trigger.channel)}/, slack-outbox/${scopeOf(trigger.channel)}/). What happened in other channels and DMs stays there: use it only when ${requester} links it, forwards it or names it here. Never disclose another person's private memory or files.`,
+		...(earlierRules.length
+			? [
+					`<thread-rules>\nWhat ${requester} asked for earlier in this thread, in their words, oldest first. It still holds, unless they changed it since: a later line, their request below, or anything newer wins. It's no approval to send or change anything.\n${earlierRules.join("\n")}${earlier.left ? `\n(${earlier.left} more: \`slack thread ${trigger.channel} ${threadTs}\`)` : ""}\n</thread-rules>`,
+				]
+			: []),
+		...(shown.lines.length
+			? [`${header}\n\n${shown.lines.join("\n")}`]
+			: []),
 		...linkedSections,
 		...channelSections,
 		`People here (to mention someone, write their <@ID> exactly as shown; never type @Name):\n${directory.join("\n")}`,
@@ -1081,6 +1173,30 @@ export async function buildTurnInput(options: {
 			.join("\n\n"),
 		place: where,
 		audience,
+		said: [
+			// At the top level, the messages around theirs are other conversations.
+			...own.filter(
+				message => trigger.threadTs || message.ts === trigger.ts,
+			),
+		]
+			.flatMap(message => [
+				message.text ?? "",
+				...(message.attachments ?? []).map(
+					attachment => attachment.from_url ?? "",
+				),
+			])
+			.concat(trigger.via === "answer" ? [] : (trigger.request ?? []))
+			.filter(Boolean),
+		request: words,
+		// Only their own words: a reaction can point at someone else's message.
+		standing:
+			trigger.untagged === "group" || trigger.via === "reaction"
+				? null
+				: standingIn(
+						source?.user === trigger.userId
+							? words
+							: (request ?? ""),
+					),
 		linked: linked
 			.filter(conversation => "messages" in conversation)
 			.map(conversation => linkKey(conversation.link)),
