@@ -2,7 +2,14 @@
 import { postAs } from "../appearance"
 import { paths } from "../config"
 import { readJson, writeJsonPrivate } from "../files"
-import type { Job } from "../scheduler"
+import { backgroundOff } from "../proactive"
+import {
+	SNOOZE_HELP,
+	snoozed,
+	snoozeEnd,
+	validTimezone,
+	type Job,
+} from "../scheduler"
 import {
 	type SlackClient,
 	type Person,
@@ -79,6 +86,8 @@ type Rule = Person & {
 	action: "message" | "task" | "reaction"
 	text: string
 	enabled: boolean
+	/** Off until then; what happens meanwhile is skipped. */
+	snoozedUntil?: string
 	createdAt: string
 } & Sharing
 export type AutomationRule = Rule
@@ -200,6 +209,8 @@ function duplicateOf(rule: Rule, twin: Rule) {
 		409,
 	)
 }
+
+const isOn = (rule: Rule) => rule.enabled && !snoozed(rule)
 
 export class SlackAutomations {
 	private readonly file: string
@@ -386,6 +397,30 @@ export class SlackAutomations {
 				.filter(delivery => visible.has(delivery.ruleId))
 				.slice(-50)
 		}
+		if (operation === "snooze") {
+			const rule = await this.reachable(person, input.id)
+			const until = snoozeEnd(
+				String(input.for ?? ""),
+				typeof input.timezone === "string" &&
+					validTimezone(input.timezone)
+					? input.timezone
+					: "UTC",
+			)
+			if (!until) throw new SlackToolError(SNOOZE_HELP)
+			return this.edit(
+				rule.id,
+				found => stillShared(found, person.userId),
+				found => {
+					found.enabled = true
+					found.snoozedUntil = until.toISOString()
+					return {
+						id: found.id,
+						operation,
+						until: found.snoozedUntil,
+					}
+				},
+			)
+		}
 		if (operation === "enable" || operation === "disable") {
 			const rule = await this.reachable(person, input.id)
 			return this.edit(
@@ -393,6 +428,7 @@ export class SlackAutomations {
 				found => stillShared(found, person.userId),
 				found => {
 					found.enabled = operation === "enable"
+					delete found.snoozedUntil
 					return { id: found.id, operation }
 				},
 			)
@@ -871,7 +907,7 @@ export class SlackAutomations {
 		if (
 			!(await this.read()).rules.some(
 				rule =>
-					rule.enabled &&
+					isOn(rule) &&
 					rule.teamId === teamId &&
 					rule.event === raw.type &&
 					(["team_join", "channel_created"].includes(
@@ -932,7 +968,7 @@ export class SlackAutomations {
 			)
 			for (const rule of state.rules) {
 				if (
-					!rule.enabled ||
+					!isOn(rule) ||
 					rule.teamId !== teamId ||
 					(this.options.allowed &&
 						!rule.shared &&
@@ -980,6 +1016,8 @@ export class SlackAutomations {
 					).length >= 20
 				)
 					continue
+				// Off, like a paused rule: what happens meanwhile is skipped. Shared ones go by runner.
+				if (!rule.shared && (await backgroundOff(rule))) continue
 				// Do not retain new private event data for an owner who has left the channel. A shared
 				// rule keeps it while anyone who could run it (owner or backup) is still there.
 				let reachable = false
@@ -1146,7 +1184,7 @@ export class SlackAutomations {
 				)
 			)
 				return
-			const work = await this.change(state => {
+			const work = await this.change(async state => {
 				const delivery = state.deliveries.find(
 					candidate =>
 						candidate.state === "pending" && candidate.due <= now,
@@ -1156,14 +1194,16 @@ export class SlackAutomations {
 					rule => rule.id === delivery.ruleId,
 				)
 				if (
-					!rule?.enabled ||
+					!rule ||
+					!isOn(rule) ||
+					(!rule.shared && (await backgroundOff(rule))) ||
 					(this.options.allowed &&
 						!rule.shared &&
 						!this.options.allowed(rule.userId))
 				) {
 					delivery.state = "failed"
 					delivery.error =
-						"Rule disabled, removed, or owner no longer allowed."
+						"Rule paused, removed, or owner no longer allowed."
 					return null
 				}
 				delivery.state = "running"

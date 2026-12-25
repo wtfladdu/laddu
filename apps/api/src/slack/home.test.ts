@@ -241,8 +241,8 @@ test("short skills keep one field and oversized skills cannot save a partial cop
 })
 
 test("the Home tab shows proactive work with a way to pause, change and stop each part", async () => {
-	const { proactiveSection } = await import("./home")
-	const { pauseProactive, startWatch, turnOnInbox } =
+	const { backgroundSection, proactiveSection } = await import("./home")
+	const { switchBackground, startWatch, turnOnInbox } =
 		await import("./proactive")
 	const { listJobs } = await import("../scheduler")
 	const person = {
@@ -255,7 +255,10 @@ test("the Home tab shows proactive work with a way to pause, change and stop eac
 	} as never
 	const place = { channel: "D_ANA", threadTs: "1.2" }
 	const page = async () =>
-		JSON.stringify(await proactiveSection(config, client, person))
+		JSON.stringify([
+			...(await backgroundSection(config, client, person)),
+			...(await proactiveSection(config, person)),
+		])
 	expect(await page()).toContain("home_inbox_on")
 	expect(await page()).toContain("No watches")
 
@@ -272,15 +275,15 @@ test("the Home tab shows proactive work with a way to pause, change and stop eac
 	expect(shown).toContain("Deploy &lt;41&gt;")
 	expect(shown).toContain("Stop watching")
 	expect(shown).toContain("Edit what matters")
-	expect(shown).toContain("Pause all")
+	expect(shown).toContain("Pause everything")
 	expect(shown).toContain("home_quiet")
-	await pauseProactive(person, true)
-	expect(await page()).toContain("Resume all")
+	await switchBackground(person, "paused")
+	expect(await page()).toContain("Turn everything back on")
+	await switchBackground(person, new Date(Date.now() + 3600_000))
+	expect(await page()).toContain("Everything is snoozed until")
+	await switchBackground(person, null)
+	expect(await page()).toContain("Pause everything")
 	expect(
-		await proactiveSection(
-			{ proactiveDailyRuns: 0 } as BotConfig,
-			client,
-			person,
-		),
+		await proactiveSection({ proactiveDailyRuns: 0 } as BotConfig, person),
 	).toEqual([])
 })

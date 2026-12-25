@@ -69,7 +69,7 @@ apps/
                        `slack`, `desktop link`, `appearance`, `share`), signed per turn
       agent/desktop.ts laddu's computer, bot side: signed watch/control links, viewer gateway, idle stop
       scheduler.ts     scheduled tasks: store, cron/time-zone maths, 30-second check
-      proactive.ts     watches and inbox checks: limits, each person's switch, quiet hours, count and log
+      proactive.ts     each person's switch for background work, quiet hours, watch and inbox limits, log
       inbox.ts         each person's event inbox: Slack messages waiting for the next check
       integrations/microsoft.ts one Microsoft sign-in per person: device code, tokens per API
       integrations/azure-devops.ts Azure DevOps requests as the person
@@ -87,7 +87,9 @@ apps/
       slack/transfers.ts user-authorized file downloads and external uploads
       slack/automations.ts persisted event rules, delivery queue, retries and history
       slack/onboarding.ts a new person's one welcome and the first job they pick from it
-      slack/proactive.ts fills the inboxes; runs watches and inbox checks
+      slack/proactive.ts fills the inboxes; runs watches and inbox checks; checks follow-ups' conditions
+      slack/ready-made.ts the four ready-made jobs and setting one up from its form
+      slack/no-reply.ts whether anyone replied to a message, read from Slack without an agent
       slack/forms.ts    persistent button/modal forms; submissions run as their submitter
       slack/approvals.ts the person's Allow / Don't allow before risky actions as them
       agent/actions.ts which bot API requests need that OK, and which changed something outside
@@ -672,19 +674,54 @@ be shared.
   (the job's task) and has no bot access, then a full turn for the ones it picked, which reads the
   threads and DMs them. With nothing waiting there's no turn and no Slack call. Channel membership is
   checked again before anything is read.
-- **The gate** before each check: their switch (**Pause all**), quiet hours, Slack's Do Not Disturb, a
+- **The gate** before each check: their switch (below), quiet hours, Slack's Do Not Disturb, a
   usage or sign-in pause, and `PROACTIVE_DAILY_RUNS` (48 a day per person, on their own plan). A held
   check isn't used up; the next one that may run picks up from there.
 - **No loops.** A run is counted before it starts, so one that takes the bot down still uses up its
   check, and messages leave the inbox before the follow-up on them starts. After a failure the next
   try waits 30 minutes, then an hour; the third failure in a row pauses it and says so once.
   Scheduled runs can't start watches or change any of this. Bots' messages never reach an inbox.
-- **Stopping.** Pausing or removing the job, or **Pause all**, aborts a check that's running (`live`
-  in `scheduler.ts`) and nothing it found is posted.
+- **Stopping.** Pausing, snoozing or removing the job, or switching everything off, aborts a check
+  that's running (`live` in `scheduler.ts`) and nothing it found is posted.
 - **What laddu did** lists the last 50 things, on the Home tab, in the web app and in
   `schedule background status`.
 
 Azure DevOps and Microsoft 365 events aren't collected yet; a watch or scheduled task can look there.
+
+## One control for background work
+
+**Background work** on the Home tab's Overview, the same panel on the web app's Automations page and
+`schedule background` change one record per person (`.data/proactive.json`), so they always agree.
+
+- **Everything.** Pause (until they turn it back on) or snooze (an hour, until 6:00 tomorrow, or up to
+  14 days with the command) covers scheduled tasks, watches, the inbox check and automations. The
+  scheduler asks `jobOff` before it claims a job. A one-off that comes due meanwhile gets a
+  `waitUntil`, so it runs once when they're back and is never reported as missed. Automations skip
+  what happens meanwhile, like a paused one. A watch or inbox check that's running stops; a scheduled
+  task that's running finishes, because half of its work may be done.
+- **Shared items** belong to the channel. Someone who paused everything isn't an eligible runner
+  (`runnerCheck`), so they move to a backup or go on hold as for a usage limit. A snooze is short and
+  leaves them running.
+- **One item.** Run now, snooze, pause, edit and remove are in its menu. `snoozedUntil` is on the job or
+  rule. **Run now** sets `runAsked`, which the scheduler clears as it claims the job, so pressing twice
+  or a crash doesn't run it twice. It ignores pauses, quiet hours and a reply condition, since they
+  asked, but not usage limits or the day's checks. A repeating task keeps its times. A one-off is done
+  with, or keeps its own time if the run failed.
+- **Quiet hours** hold watches and the inbox check, whose times laddu picks. A task runs at the time it
+  was given.
+- **Ready-made jobs** (`READY_MADE` in `slack/ready-made.ts`): morning priorities, weekly project
+  update, meeting prep (with Microsoft set up) and unanswered requests. The form is filled in already
+  and makes an ordinary task with `post: "dm"` and `ready` naming its kind: one of each, or one per
+  project. Without the account it needs, they get the sign-in instead of a first run.
+
+**Follow-ups that wait for a reply** (`schedule add --if-no-reply [link] [--from U…]`, the job's
+`unless`). When one is due, `whoReplied` reads the thread (and, in a direct conversation, what came
+after the message) before any agent starts. Someone answered: the job ends there, logged, with no
+turn. Nobody did: the task runs. Their own messages and apps' messages aren't answers. It reads as
+laddu after checking they're in the conversation, else with their own Slack account. If Slack doesn't
+answer, a one-off tries again on the usual retries. If it can't be read at all they're reminded
+anyway and told why. It's tried once when it's set up, so a condition that can't work is refused
+then.
 
 ## Scheduled tasks
 

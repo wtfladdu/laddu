@@ -26,7 +26,8 @@ host your team trusts.
 - Search the web, run code, and send back real files: CSVs, charts, Word, Excel, PDF and slides.
 - Remember each person, and search its past conversations with them.
 - Use its own desktop with a browser. You can watch it work and take over.
-- Run reminders and recurring tasks ("every Monday at 9, summarize #sales").
+- Run reminders and recurring tasks ("every Monday at 9, summarize #sales"), or remind you only if
+  nobody replied. Pause or snooze everything it does by itself in one press.
 - DM people for you, as you or from laddu.
 - Work with Microsoft 365 (mail, calendar, OneDrive, SharePoint, Teams, Planner) and Azure DevOps.
 - Make code changes in Azure Repos or AWS CodeCommit and open a pull request.

@@ -16,6 +16,7 @@ import type { Trigger } from "./context"
 import { userFirstName, userTimezone } from "./context"
 import { rememberToolSignIn, type ToolSignInProvider } from "./continuations"
 import { turnOnInbox } from "./proactive"
+import { connected, MEETINGS } from "./ready-made"
 import { noticeMessage, systemName } from "./system"
 import * as slackSignIn from "./user-tokens"
 
@@ -38,7 +39,13 @@ type FirstJob = {
 	/** What carries on after it: a scheduled task, or their inbox check. */
 	then:
 		| "inbox"
-		| { cron: string; when: string; task: (topic: string) => string }
+		| {
+				cron: string
+				when: string
+				task: (topic: string) => string
+				/** The ready-made job it's the same as, so it isn't offered to them twice. */
+				ready?: string
+		  }
 }
 
 const slackAccount = (config: BotConfig) =>
@@ -46,8 +53,6 @@ const slackAccount = (config: BotConfig) =>
 
 const CATCH_UP =
 	"Look through Slack since the last working day for what needs them: questions and requests to them without an answer, decisions, and deadlines. Give at most five, most urgent first, each with its link and a next step. Leave out what's already settled."
-const MEETINGS =
-	"Go through their calendar for today, or the next working day if today has no meetings left. For each meeting give the time, who it's with, what it's about, and one thing to prepare or decide, using related emails and files where they help. Keep it short."
 const WEEKLY =
 	"Draft their update for the week from what they wrote and finished in Slack: done, in progress, blocked, next. Keep it short and ready to paste, with links for the main points."
 const brief = (topic: string) =>
@@ -74,6 +79,7 @@ export const FIRST_JOBS: Record<string, FirstJob> = {
 			cron: "0 9 * * 1-5",
 			when: "every weekday at 9:00",
 			task: () => CATCH_UP,
+			ready: "morning",
 		},
 	},
 	meetings: {
@@ -87,6 +93,7 @@ export const FIRST_JOBS: Record<string, FirstJob> = {
 			cron: "30 8 * * 1-5",
 			when: "every weekday at 8:30",
 			task: () => MEETINGS,
+			ready: "meetings",
 		},
 	},
 	topic: {
@@ -363,12 +370,6 @@ const update = (
 			console.warn("[onboarding] couldn't update the welcome", error),
 		)
 
-async function connected(person: Person, provider: ToolSignInProvider) {
-	return provider === "slack"
-		? !!(await slackSignIn.connection(person))
-		: !!(await microsoft.account(person))
-}
-
 const ACCOUNTS: Record<ToolSignInProvider, string> = {
 	slack: "Slack account",
 	microsoft: "Microsoft account",
@@ -475,6 +476,7 @@ async function carryOn(
 		...place,
 		name: now.topic ? `${job.title}: ${now.topic}` : job.title,
 		task: job.then.task(now.topic ?? ""),
+		ready: job.then.ready,
 		cron: job.then.cron,
 		timezone,
 		post: "dm",

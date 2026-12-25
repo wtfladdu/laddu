@@ -25,6 +25,7 @@ import {
 } from "../inbox"
 import { agentFor, configFor, preferences } from "../preferences"
 import {
+	backgroundOff,
 	controls,
 	countRun,
 	everyAsCron,
@@ -34,12 +35,13 @@ import {
 	MAX_FAILURES,
 	MAX_UPDATES,
 	minutesOf,
+	offNow,
 	quietOf,
 	readCheck,
 	record,
 	retryDelay,
 	runsToday,
-	setPaused,
+	setOff,
 	setQuiet,
 	type Watch,
 	watchBounds,
@@ -52,11 +54,14 @@ import {
 	liveRun,
 	nextRun,
 	removeJob,
+	SNOOZE_HELP,
+	snoozeEnd,
 	stopRun,
 	teamJobs,
 	type Job,
 	type RunHooks,
 	type RunOutcome,
+	willRetry,
 } from "../scheduler"
 import {
 	requireMember,
@@ -66,6 +71,7 @@ import {
 	type SlackClient,
 } from "./api"
 import { userName } from "./context"
+import { refused, whoReplied } from "./no-reply"
 import { sendNotice, systemName } from "./system"
 
 /** How often an inbox is looked at unless they choose otherwise. */
@@ -89,13 +95,6 @@ const isInbox = (job: Job): job is Job & { proactive: InboxCheck } =>
 	job.proactive?.kind === "inbox"
 
 // ── Collecting ────────────────────────────────────────────────────────────────────────────────
-
-/** Slack answered that they can't see this conversation, rather than failing to answer. */
-const refused = (error: unknown) =>
-	error instanceof SlackToolError ||
-	/channel_not_found|not_in_channel|missing_scope/.test(
-		(error as { data?: { error?: string } }).data?.error ?? "",
-	)
 
 /**
  * Looks at a Slack message for the inboxes it belongs in: people it mentions, and people following
@@ -149,6 +148,7 @@ export async function collectMessage(
 			: job.proactive.channels.includes(channel)
 				? "channel"
 				: null
+		// Snoozed, they wait until it's over; paused, they aren't kept.
 		if (!why || (await controls(person)).paused) continue
 		// Unknown (Slack didn't answer) is kept: the check asks again before anything is read.
 		const outside = await requireMember(client, person, channel).then(
@@ -220,7 +220,7 @@ export function pickedBy(reply: string, count: number): number[] | null {
 		: null
 }
 
-const followUp = (job: Job, items: Item[], links: (string | undefined)[]) =>
+const lookInto = (job: Job, items: Item[], links: (string | undefined)[]) =>
 	[
 		`These Slack messages looked like they need <@${job.userId}>. For each, read the conversation around it (\`slack thread\`), leave out any that turn out to be settled or already answered by them, and tell them briefly who needs what, with its link, most urgent first. Where a reply would settle it, add a short draft they can send. Only look and draft: don't send, post, react or change anything for them. If none still needs them, reply [SILENT].`,
 		`What they want to hear about:\n<checklist>\n${job.task}\n</checklist>`,
@@ -283,18 +283,53 @@ export function proactiveRunner(
 			error => console.warn(`[proactive] ${job.id} notice failed`, error),
 		)
 
-	/** Why it can't run now, or null. */
-	const held = async (job: Job, now: Date): Promise<string | null> => {
-		if (!limit || !runs.allowed(job.userId)) return "not allowed"
+	/** Why it can't run now, or null. Run now is them asking, so only real limits stop that. */
+	const held = async (
+		job: Job,
+		now: Date,
+		asked: boolean,
+	): Promise<string | null> => {
+		if (!limit || !runs.allowed(job.userId)) return "It's off on this bot."
+		const paused = usagePause(job, agentFor(config, await preferences(job)))
+		if (paused || asked) return paused
 		const { retryAt } = job.proactive!
 		if (retryAt && now < new Date(retryAt)) return "waiting after a failure"
 		const mine = await controls(job)
-		if (mine.paused) return "paused by them"
+		if (offNow(mine, now)) return "off for now"
 		if (isQuiet(mine.quiet, job.timezone, now)) return "quiet hours"
-		const agent = agentFor(config, await preferences(job))
-		if (usagePause(job, agent)) return "a usage or sign-in limit"
 		if (await doNotDisturb(client, job.userId, now)) return "do not disturb"
 		return null
+	}
+
+	/**
+	 * A follow-up's condition, checked in Slack alone. The job to run, or how it ended without an
+	 * agent run: someone answered, or Slack didn't say and it's asked again shortly. If it can't be
+	 * checked at all they're reminded anyway: a needless reminder is better than none.
+	 */
+	const followUp = async (job: Job): Promise<Job | RunOutcome> => {
+		const told = (text: string) => ({
+			...job,
+			task: `${job.task}\n\n${text}`,
+		})
+		try {
+			const who = await whoReplied(client, job, job.unless!)
+			if (!who)
+				return told(
+					"(They wanted this only if nobody had replied. That's been checked just now: nobody has.)",
+				)
+			await record(
+				job,
+				job.name,
+				`Not needed: ${await userName(client, who)} replied`,
+			)
+			return "finished"
+		} catch (error) {
+			console.warn(`[scheduler] ${job.id} couldn't check replies`, error)
+			if (!refused(error) && willRetry(job)) return "failed"
+			return told(
+				"(They wanted this only if nobody had replied. That couldn't be checked, so do it, and say so in a few words.)",
+			)
+		}
 	}
 
 	/** Uses up one of today's runs; false when there are none left. */
@@ -336,7 +371,7 @@ export function proactiveRunner(
 			await tell(
 				job,
 				`Paused “${job.name}”`,
-				`${failures} checks in a row failed. ${reason}\nResume it under Proactive on ${systemName()}'s Home tab once that's sorted.`,
+				`${failures} checks in a row failed. ${reason}\nResume it on ${systemName()}'s Home tab once that's sorted.`,
 			)
 		return outcome
 	}
@@ -520,7 +555,7 @@ export function proactiveRunner(
 		)
 		let problem: string | undefined
 		const outcome = await runs.turn(
-			{ ...job, task: followUp(job, found, links) },
+			{ ...job, task: lookInto(job, found, links) },
 			{
 				signal,
 				label: `_:inbox_tray: ${job.name}_`,
@@ -545,8 +580,32 @@ export function proactiveRunner(
 		return settle(job, { outcome, problem })
 	}
 
-	return async (stored: Job): Promise<RunOutcome> => {
-		if (!stored.proactive) return runs.others(stored)
+	return async (stored: Job, asked = false): Promise<RunOutcome> => {
+		if (!stored.proactive) {
+			if (asked) {
+				const paused =
+					!stored.shared &&
+					usagePause(
+						stored,
+						agentFor(config, await preferences(stored)),
+					)
+				if (paused) {
+					await tell(
+						stored,
+						`Couldn't run “${stored.name}” now`,
+						paused,
+					)
+					return "held"
+				}
+				// Wanted whether or not someone replied. It says so if it fails: there's no next try.
+				return runs.others(
+					stored.at ? { ...stored, failures: Infinity } : stored,
+				)
+			}
+			if (!stored.unless) return runs.others(stored)
+			const next = await followUp(structuredClone(stored))
+			return typeof next === "string" ? next : runs.others(next)
+		}
 		// As it is now: the scheduler's own copy changes while this runs.
 		const job = structuredClone(stored)
 		// Nothing came in: no Slack calls, no agent, nothing to log.
@@ -555,7 +614,10 @@ export function proactiveRunner(
 		// From here on pausing stops it, during the checks before it starts too.
 		const run = liveRun(job.id)
 		try {
-			if ((await held(job, now)) || run.signal.aborted) return "held"
+			const reason = await held(job, now, asked)
+			if (reason && asked)
+				await tell(job, `Couldn't run “${job.name}” now`, reason)
+			if (reason || run.signal.aborted) return "held"
 			return isWatch(job)
 				? await watch(job, run.signal, now)
 				: await inbox(job, run.signal)
@@ -703,15 +765,25 @@ export async function turnOffInbox(person: Person): Promise<boolean> {
 	return !!job && removeJob(person.teamId, person.userId, job.id)
 }
 
-/** Their one switch for everything proactive; turning it off also stops what's running. */
-export async function pauseProactive(person: Person, paused: boolean) {
-	await setPaused(person, paused)
-	if (!paused) return
+/**
+ * Their one switch for all background work: scheduled tasks, watches, the inbox check and
+ * automations. Off for good, off until a time, or on (null). A watch or inbox check that's running
+ * stops; a scheduled task finishes, since stopping it part way could leave its work half done.
+ */
+export async function switchBackground(
+	person: Person,
+	off: "paused" | Date | null,
+) {
+	await setOff(person, off)
+	if (!off) return
 	for (const job of await listJobs(person.teamId, person.userId))
 		if (job.proactive) stopRun(job.id)
-	const inbox = await inboxJob(person)
-	if (inbox) await emptyInbox(person)
+	if (off === "paused" && (await inboxJob(person))) await emptyInbox(person)
 }
+
+/** Whether a job waits because its owner switched background work off; shared ones go by runner. */
+export const jobOff = async (job: Job) =>
+	!job.shared && !!(await backgroundOff(job))
 
 const minutesText = (minutes: number) =>
 	minutes < 60
@@ -759,8 +831,9 @@ export async function proactiveStatus(
 	const jobs = (await listJobs(person.teamId, person.userId)).filter(
 		job => job.proactive,
 	)
+	const off = offNow(mine)
 	return [
-		`Proactive work: ${mine.paused ? "paused" : "on"}. Quiet hours: ${mine.quiet ? `${mine.quiet.from}-${mine.quiet.to}` : "none set"} (Slack's Do Not Disturb counts too). Checks used today: ${runsToday(mine, timezone, config.proactiveDailyRuns)} of ${config.proactiveDailyRuns}.`,
+		`Background work (scheduled tasks, watches, inbox check, automations): ${off === "paused" ? "paused" : off ? `snoozed until ${off.toISOString().slice(0, 16).replace("T", " ")} UTC` : "on"}. Quiet hours: ${mine.quiet ? `${mine.quiet.from}-${mine.quiet.to}` : "none set"} (Slack's Do Not Disturb counts too). Checks used today: ${runsToday(mine, timezone, config.proactiveDailyRuns)} of ${config.proactiveDailyRuns}.`,
 		...(jobs.length
 			? jobs.map(
 					job =>
@@ -804,8 +877,8 @@ export async function manageProactive(
 				? { channels: channels.map(String) }
 				: {}),
 		})
-		const off = (await controls(person)).paused
-		return `Their inbox is on (${job.id}). ${describeProactive(job)}. ${systemName()} only sees channels it's in. Anything worth telling them comes by DM.${off ? " But all their proactive work is paused: `schedule background resume` first." : ""}\nChecklist:\n${job.task}`
+		const off = await backgroundOff(person)
+		return `Their inbox is on (${job.id}). ${describeProactive(job)}. ${systemName()} only sees channels it's in. Anything worth telling them comes by DM.${off ? " But all their background work is off now: `schedule background resume` turns it on." : ""}\nChecklist:\n${job.task}`
 	}
 	if (what === "inbox" && operation === "off")
 		return (await turnOffInbox(person))
@@ -815,10 +888,16 @@ export async function manageProactive(
 		what === "background" &&
 		(operation === "pause" || operation === "resume")
 	) {
-		await pauseProactive(person, operation === "pause")
+		await switchBackground(person, operation === "pause" ? "paused" : null)
 		return operation === "pause"
-			? "All their watches and inbox checks are paused until they resume them. Scheduled tasks and automations still run."
-			: "Their watches and inbox checks are on again."
+			? "All their background work is paused until they resume it: scheduled tasks, watches, the inbox check and automations. Shared ones they run move to a backup runner, or wait."
+			: "Their background work is on again."
+	}
+	if (what === "background" && operation === "snooze") {
+		const until = snoozeEnd(String(input.for ?? ""), timezone)
+		if (!until) throw new SlackToolError(SNOOZE_HELP)
+		await switchBackground(person, until)
+		return `Their own background work is off until ${until.toISOString().slice(0, 16).replace("T", " ")} UTC, then carries on by itself. Shared tasks still run.`
 	}
 	if (what === "background" && operation === "quiet") {
 		const asked = String(input.quiet ?? "")
@@ -835,6 +914,6 @@ export async function manageProactive(
 	throw new SlackToolError(
 		what === "inbox"
 			? "Use inbox on, off or status."
-			: "Use background status, pause, resume or quiet.",
+			: "Use background status, pause, resume, snooze or quiet.",
 	)
 }

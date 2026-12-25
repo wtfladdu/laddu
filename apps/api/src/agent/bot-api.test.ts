@@ -87,6 +87,7 @@ const client = {
 			channel: { id: caller.channel, is_member: true },
 		}),
 		members: async () => ({ members: [caller.userId] }),
+		replies: async () => ({ messages: [] }),
 		open: async (args: Record<string, unknown>) => {
 			opens.push(args)
 			return { channel: { id: "D00000002" } }
@@ -1747,7 +1748,7 @@ test("an agent can set up the inbox, quiet hours and the pause", async () => {
 	expect((await schedule(["background", "quiet", "late"])).code).not.toBe(0)
 	await schedule(["background", "pause"])
 	const status = await schedule(["inbox", "status"])
-	expect(status.out).toContain("Proactive work: paused")
+	expect(status.out).toMatch(/^Background work .*: paused/)
 	expect(status.out).toContain("22:00-08:00")
 	await schedule(["background", "resume"])
 	await schedule(["background", "quiet", "off"])
@@ -1755,8 +1756,61 @@ test("an agent can set up the inbox, quiet hours and the pause", async () => {
 	expect((await schedule(["inbox", "status"])).out).toContain("No watches")
 })
 
+test("an agent can snooze, run and add a follow-up that waits for a reply", async () => {
+	const add = ["add", "--at", "2099-01-01 09:00", "--task", "Remind them"]
+	const added = await schedule(add)
+	const id = /Scheduled (\w+):/.exec(added.out)![1]!
+	expect((await schedule(["snooze", id, "tomorrow"])).out).toContain(
+		`Snoozed ${id} until`,
+	)
+	expect((await schedule(["list"])).out).toContain("[snoozed]")
+	expect((await schedule(["snooze", id, "ages"])).problem).toContain(
+		"14 days at most",
+	)
+	expect((await schedule(["resume", id])).code).toBe(0)
+	expect((await schedule(["run", id])).out).toContain("Running")
+	await schedule(["remove", id])
+
+	expect((await schedule(["background", "snooze", "1h"])).out).toContain(
+		"off until",
+	)
+	expect((await schedule(["background", "status"])).out).toContain("snoozed")
+	expect((await schedule(["background", "snooze"])).code).not.toBe(0)
+	await schedule(["background", "resume"])
+
+	const nudge = await schedule([
+		...add,
+		"--if-no-reply",
+		"https://acme.slack.com/archives/C00000009/p1792100000000001",
+		"--from",
+		"U00000009",
+	])
+	expect(nudge.out).toContain("skipped if someone replies first")
+	const { teamJobs } = await import("../scheduler")
+	const [job] = (await teamJobs(caller.teamId)).filter(({ unless }) => unless)
+	expect(job!.unless).toEqual({
+		channel: "C00000009",
+		since: "1792100000.000001",
+		from: "U00000009",
+	})
+	expect((await schedule(["list"])).out).toContain(
+		"only if <@U00000009> hasn't replied",
+	)
+	await schedule(["remove", job!.id])
+
+	// Refused before anything is saved, so nobody counts on a check that can't work.
+	const wrong = await schedule([...add, "--if-no-reply", "that message"])
+	expect(wrong.problem).toContain("link of a Slack message")
+	expect((await schedule([...add, "--from", "U123"])).problem).toContain(
+		"--if-no-reply",
+	)
+	expect((await schedule(["list"])).out).not.toContain("Remind them")
+})
+
 test("a run nobody asked for can't start more proactive work", async () => {
 	for (const args of [
+		["background", "snooze", "1h"],
+		["run", "abc"],
 		["watch", "--task", "Keep going"],
 		["inbox", "on"],
 		["background", "resume"],

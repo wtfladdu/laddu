@@ -49,8 +49,16 @@ import {
 	setPreferences,
 	switchAgent,
 } from "../preferences"
-import { controls, quietOf, runsToday, setQuiet } from "../proactive"
-import { editJob, listJobs, nextRun, removeJob, type Job } from "../scheduler"
+import { controls, offNow, quietOf, runsToday, setQuiet } from "../proactive"
+import {
+	editJob,
+	listJobs,
+	nextRun,
+	removeJob,
+	snoozed,
+	snoozeEnd,
+	type Job,
+} from "../scheduler"
 import { sessionKey } from "../sessions"
 import type { AgentSessions } from "./agent-sessions"
 import {
@@ -58,14 +66,24 @@ import {
 	type AutomationRule,
 	type SlackAutomations,
 } from "./automations"
+import { SlackToolError } from "./api"
 import { userFirstName, userTimezone } from "./context"
 import {
 	describeProactive,
 	inboxJob,
-	pauseProactive,
-	turnOffInbox,
+	switchBackground,
 	turnOnInbox,
 } from "./proactive"
+import {
+	cronAt,
+	DAYS,
+	existingReady,
+	READY_MADE,
+	readyMade,
+	setUpReady,
+	timeAndDays,
+	type ReadyMade,
+} from "./ready-made"
 import { cancelSignInContinuations, resumeAfterSignIn } from "./continuations"
 import { noticeClicked, systemName, type Where } from "./system"
 import * as slackSignIn from "./user-tokens"
@@ -81,6 +99,7 @@ import { canMaintain, runnerOf } from "./channel-sharing"
 import {
 	jobRevision,
 	manageJob,
+	mayRun,
 	runnerCheck,
 	visibleSharedJobs,
 } from "./shared-schedules"
@@ -123,6 +142,9 @@ const plain = (text: string) => ({
 const md = (text: string) => ({ type: "mrkdwn" as const, text })
 const escape = (text: string) =>
 	text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+/** Escaped, with channels still shown by name. */
+const readable = (text: string) =>
+	escape(text).replace(/&lt;#(\w+)&gt;/g, "<#$1>")
 const clip = (text: string, max: number) =>
 	text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text
 const header = (text: string): Block => ({ type: "header", text: plain(text) })
@@ -877,6 +899,91 @@ function jobWhen(job: Job): string {
 		: "Repeats  ·  nothing in the next 5 weeks"
 }
 
+/** "Paused" or "Snoozed until …" in front of what something does; nothing when it's on. */
+const stateOf = (item: { paused: boolean; snoozedUntil?: string }) => {
+	const until = snoozed(item)
+	return item.paused
+		? ":double_vertical_bar:  _Paused_  ·  "
+		: until
+			? `:zzz:  _Snoozed until ${slackTime(until)}_  ·  `
+			: ""
+}
+
+/** What the menus on the Overview tab can do. Slack allows five choices in one. */
+const CHOICES = {
+	run: "Run now",
+	hour: "Snooze 1 hour",
+	tomorrow: "Snooze until tomorrow",
+	pause: "Pause",
+	resume: "Turn back on",
+	edit: "Edit or remove…",
+	remove: "Remove",
+} as const
+type Choice = keyof typeof CHOICES
+const menu = (
+	actionId: string,
+	id: string,
+	choices: Choice[],
+	words: Partial<Record<Choice, string>> = {},
+) => ({
+	type: "overflow",
+	action_id: actionId,
+	options: choices.map(choice => ({
+		text: plain(words[choice] ?? CHOICES[choice]),
+		value: `${choice}|${id}`,
+	})),
+})
+const isOff = (item: { paused: boolean; snoozedUntil?: string }) =>
+	item.paused || !!snoozed(item)
+/** A menu's snooze as manageJob and the automations take it; anything else stays as it is. */
+const asOperation = (choice: string, timezone: string) =>
+	choice === "hour" || choice === "tomorrow"
+		? {
+				operation: "snooze",
+				for: choice === "hour" ? "1h" : "tomorrow",
+				timezone,
+			}
+		: { operation: choice }
+
+/** Automations call pausing "disable". */
+const asRule = <T extends { operation: string }>(input: T) => ({
+	...input,
+	operation:
+		{ pause: "disable", resume: "enable" }[input.operation] ??
+		input.operation,
+})
+
+/** One of their jobs, with everything that can be done to it. */
+function jobRow(job: Job, what: string): Block {
+	const state = { ...job, paused: !!job.paused }
+	const last: Choice = job.proactive?.kind === "watch" ? "remove" : "edit"
+	return row(
+		`*${escape(job.name)}*\n${stateOf(state)}${what}`,
+		menu(
+			"home_job",
+			job.id,
+			isOff(state)
+				? ["resume", "run", last]
+				: ["run", "hour", "tomorrow", "pause", last],
+			{
+				remove: "Stop watching",
+				...(job.proactive
+					? {
+							run: "Check now",
+							edit: "Edit what matters or turn off…",
+						}
+					: {}),
+			},
+		),
+	)
+}
+
+/** Who an unless-replied follow-up waits for, in a few words. */
+export const onlyIf = ({ unless }: Job) =>
+	unless
+		? `only if ${unless.from ? `<@${unless.from}> hasn't` : "nobody has"} replied in <#${unless.channel}>`
+		: ""
+
 async function scheduledSection(person: Person): Promise<Block[]> {
 	// Shared ones are listed with the channel's, under "Shared in your channels".
 	const jobs = (await listJobs(person.teamId, person.userId)).filter(
@@ -886,20 +993,16 @@ async function scheduledSection(person: Person): Promise<Block[]> {
 		header(":alarm_clock:  Scheduled"),
 		...(jobs.length
 			? jobs.map(job =>
-					row(
-						`*${escape(job.name)}*\n${jobWhen(job)}`,
-						button("Remove", "home_job_remove", job.id, {
-							confirm: {
-								title: "Remove this task?",
-								text: `*${escape(job.name)}* won't run again.`,
-								yes: "Remove",
-							},
-						}),
+					jobRow(
+						job,
+						[jobWhen(job), onlyIf(job)]
+							.filter(Boolean)
+							.join("  ·  "),
 					),
 				)
 			: [
 					hint(
-						`Nothing scheduled. Ask ${systemName()}, e.g. _“every Monday at 9, summarise #sales”_.`,
+						`Nothing scheduled. Set up a ready-made job above, or ask ${systemName()}, e.g. _“every Monday at 9, summarise #sales”_.`,
 					),
 				]),
 	]
@@ -907,67 +1010,105 @@ async function scheduledSection(person: Person): Promise<Block[]> {
 
 const QUIET = ["20:00-08:00", "22:00-07:00", "22:00-08:00", "23:00-07:00"]
 
-/** What laddu does without being asked (#78): one switch, quiet hours, their inbox and watches. */
-export async function proactiveSection(
+/**
+ * The one place to control what laddu does by itself (#28): everything off or on, quiet hours, what
+ * it did lately, and ready-made jobs to add. Each thing it does is listed below with its own menu.
+ */
+export async function backgroundSection(
 	config: BotConfig,
 	client: WebClient,
 	person: Person,
 ): Promise<Block[]> {
 	const limit = config.proactiveDailyRuns
-	if (!limit) return []
-	const [mine, jobs, timezone] = await Promise.all([
+	const [mine, timezone] = await Promise.all([
 		controls(person),
-		listJobs(person.teamId, person.userId),
 		userTimezone(client, person.userId),
 	])
+	const off = offNow(mine)
+	const quiet = mine.quiet ? `${mine.quiet.from}-${mine.quiet.to}` : "off"
+	const act = (text: string, value: string, style?: "primary") =>
+		button(text, `home_background_${value}`, value, style ? { style } : {})
+	return [
+		header(":control_knobs:  Background work"),
+		row(
+			off === "paused"
+				? ":double_vertical_bar:  *Everything is paused*\nNothing starts by itself until you turn it back on. Reminders that come due wait for that."
+				: off
+					? `:zzz:  *Everything is snoozed until ${slackTime(off)}*\nThen it carries on by itself. Shared tasks still run.`
+					: `${ON}  *On*\nScheduled tasks, watches, your inbox check and automations.${limit ? ` ${runsToday(mine, timezone, limit)} of ${limit} watch and inbox checks used today.` : ""}`,
+		),
+		{
+			type: "actions",
+			elements: [
+				...(off
+					? [act("Turn everything back on", "resume", "primary")]
+					: [
+							act("Pause everything", "pause"),
+							act("Snooze 1 hour", "hour"),
+							act("Snooze until tomorrow", "tomorrow"),
+						]),
+				button(
+					`What ${systemName()} did`,
+					"home_background_log",
+					"log",
+				),
+			],
+		},
+		...(limit
+			? [
+					row(
+						"*Quiet hours*\nWatches and your inbox check wait then, and while Slack's Do Not Disturb is on. A task still runs at the time you gave it.",
+						select(
+							"home_quiet",
+							[
+								{ text: "None", value: "off" },
+								...[
+									...new Set([
+										...QUIET,
+										...(quiet === "off" ? [] : [quiet]),
+									]),
+								].map(value => ({
+									text: value.replace("-", " to "),
+									value,
+								})),
+							],
+							quiet,
+						),
+					),
+				]
+			: []),
+		row(
+			"*Ready-made jobs*\nPick one, and say when. The answers come to your DMs.",
+		),
+		{
+			type: "actions",
+			elements: readyMade(config).map(([kind, { title }]) =>
+				button(title, `home_ready_${kind}`, kind),
+			),
+		},
+	]
+}
+
+/** Their inbox check and watches (#78). */
+export async function proactiveSection(
+	config: BotConfig,
+	person: Person,
+): Promise<Block[]> {
+	if (!config.proactiveDailyRuns) return []
+	const jobs = await listJobs(person.teamId, person.userId)
 	const inbox = jobs.find(job => job.proactive?.kind === "inbox")
 	const watches = jobs.filter(job => job.proactive?.kind === "watch")
-	const quiet = mine.quiet ? `${mine.quiet.from}-${mine.quiet.to}` : "off"
-	const paused = (job: Job) =>
-		job.paused ? ":double_vertical_bar:  _Paused_  ·  " : ""
-	const menu = (job: Job, options: [string, string][]) => ({
-		type: "overflow",
-		action_id: "home_proactive_job",
-		options: [
-			[job.paused ? "Resume" : "Pause", job.paused ? "resume" : "pause"],
-			...options,
-		].map(([text, operation]) => ({
-			text: plain(text!),
-			value: `${operation}|${job.id}`,
-		})),
-	})
 	return [
-		header(":eyes:  Proactive"),
-		row(
-			mine.paused
-				? `:double_vertical_bar:  *Paused*\nNothing below runs until you resume it.`
-				: `${ON}  *On*\n${runsToday(mine, timezone, limit)} of ${limit} checks used today. They run on your plan.`,
-			mine.paused
-				? button("Resume all", "home_proactive", "resume", {
-						style: "primary",
-					})
-				: button("Pause all", "home_proactive", "pause"),
-		),
+		header(":eyes:  Watches and inbox"),
 		inbox
-			? row(
-					`*Inbox check*\n${paused(inbox)}${describeProactive(inbox)}`,
-					menu(inbox, [
-						["Edit what matters…", "edit"],
-						["Turn off", "off"],
-					]),
-				)
+			? jobRow(inbox, describeProactive(inbox))
 			: row(
 					`*Inbox check*\n${OFF}  Off. ${systemName()} can look through messages that mention you, in channels it's in, and DM you only the ones that need you.`,
 					button("Turn on", "home_inbox_on", "on", {
 						style: "primary",
 					}),
 				),
-		...watches.map(job =>
-			row(
-				`*${escape(job.name)}*\n${paused(job)}${describeProactive(job)}`,
-				menu(job, [["Stop watching", "remove"]]),
-			),
-		),
+		...watches.map(job => jobRow(job, describeProactive(job))),
 		...(watches.length
 			? []
 			: [
@@ -975,31 +1116,6 @@ export async function proactiveSection(
 						`No watches. Ask ${systemName()}, e.g. _“watch this deploy and tell me when it's done”_.`,
 					),
 				]),
-		row(
-			"*Quiet hours*\nNothing here runs then, or while Slack's Do Not Disturb is on.",
-			select(
-				"home_quiet",
-				[
-					{ text: "None", value: "off" },
-					...[
-						...new Set([
-							...QUIET,
-							...(quiet === "off" ? [] : [quiet]),
-						]),
-					].map(value => ({
-						text: value.replace("-", " to "),
-						value,
-					})),
-				],
-				quiet,
-			),
-		),
-		{
-			type: "actions",
-			elements: [
-				button(`What ${systemName()} did`, "home_proactive_log", "log"),
-			],
-		},
 	]
 }
 
@@ -1022,8 +1138,147 @@ const checklistView = (job: Job): types.ModalView => ({
 				initial_value: job.task.slice(0, 3000),
 			},
 		},
+		removeButton(job, "Turn off inbox check"),
 	],
 })
+
+const removeButton = (job: Job, label: string): Block => ({
+	type: "actions",
+	elements: [
+		button(label, "home_job_remove", job.id, {
+			style: "danger",
+			confirm: {
+				title: `${label}?`,
+				text: `*${escape(job.name)}* won't run again.`,
+				yes: label,
+			},
+		}),
+	],
+})
+
+/** Slack's longest starting text for a field. */
+const MAX_FIELD = 3000
+const timeFields = (time: string, days: string): Block[] =>
+	[
+		{
+			type: "input",
+			block_id: "time",
+			label: plain("Time"),
+			element: {
+				type: "timepicker",
+				action_id: "value",
+				initial_time: time,
+			},
+		},
+		{
+			type: "input",
+			block_id: "days",
+			label: plain("Days"),
+			element: select("value", DAYS, days),
+		},
+	] as Block[]
+const taskField = (task: string): Block => ({
+	type: "input",
+	block_id: "task",
+	label: plain("What to do"),
+	element: {
+		type: "plain_text_input",
+		action_id: "value",
+		multiline: true,
+		max_length: MAX_FIELD,
+		initial_value: task,
+	},
+})
+
+/** The form for a ready-made job; everything has a sensible answer already. */
+function readyView(kind: string, item: ReadyMade): types.ModalView {
+	const first = {
+		text: plain("Do the first one right away"),
+		value: "now",
+	}
+	return {
+		type: "modal",
+		callback_id: "home_ready_save",
+		private_metadata: kind,
+		title: plain(item.title),
+		submit: plain("Turn on"),
+		close: plain("Cancel"),
+		blocks: [
+			row(item.what),
+			...(item.project
+				? [
+						{
+							type: "input",
+							block_id: "project",
+							label: plain("Project"),
+							element: {
+								type: "plain_text_input",
+								action_id: "value",
+								max_length: 100,
+								placeholder: plain("Billing revamp, #billing"),
+							},
+						} as Block,
+					]
+				: []),
+			...timeFields(item.time, item.days),
+			taskField(item.task),
+			{
+				type: "input",
+				block_id: "first",
+				optional: true,
+				label: plain("Now"),
+				element: {
+					type: "checkboxes",
+					action_id: "value",
+					options: [first],
+					initial_options: [first],
+				},
+			},
+			hint("Only you see the answers: they come to your DMs."),
+		],
+	}
+}
+
+/** Changing or removing one of their scheduled tasks. Parts the form can't show stay as they are. */
+export function taskView(job: Job): types.ModalView {
+	const when = timeAndDays(job.cron)
+	const long = job.task.length > MAX_FIELD
+	return {
+		type: "modal",
+		callback_id: "home_task_save",
+		// What they were shown, so saving over a newer version is refused.
+		private_metadata: `${job.id}|${jobRevision(job)}`,
+		title: plain(clip(job.name, 24)),
+		submit: plain("Save"),
+		close: plain("Cancel"),
+		blocks: [
+			{
+				type: "input",
+				block_id: "name",
+				label: plain("Name"),
+				element: {
+					type: "plain_text_input",
+					action_id: "value",
+					max_length: 200,
+					initial_value: job.name.slice(0, 200),
+				},
+			},
+			...(when
+				? timeFields(when.time, when.days)
+				: [
+						hint(
+							`${[jobWhen(job), onlyIf(job)].filter(Boolean).join("  ·  ")}. To change that, ask ${systemName()}.`,
+						),
+					]),
+			long
+				? hint(
+						`What it does is too long to change here; ask ${systemName()}.`,
+					)
+				: taskField(job.task),
+			removeButton(job, "Remove"),
+		],
+	}
+}
 
 type Rule = {
 	id: string
@@ -1042,6 +1297,7 @@ type Rule = {
 	domain?: string
 	action: "message" | "task" | "reaction"
 	enabled: boolean
+	snoozedUntil?: string
 }
 
 const EVENTS: Record<string, string> = {
@@ -1094,27 +1350,19 @@ async function automationsSection(
 	return [
 		header(":repeat:  Automations"),
 		...(rules.length
-			? rules.map(rule =>
-					row(
-						`*${escape(rule.name)}*\n${rule.enabled ? "" : ":double_vertical_bar:  _Paused_  ·  "}${describeRule(rule)}`,
-						{
-							type: "overflow",
-							action_id: "home_rule",
-							options: [
-								{
-									text: plain(
-										rule.enabled ? "Pause" : "Resume",
-									),
-									value: `${rule.enabled ? "disable" : "enable"}|${rule.id}`,
-								},
-								{
-									text: plain("Remove"),
-									value: `remove|${rule.id}`,
-								},
-							],
-						},
-					),
-				)
+			? rules.map(rule => {
+					const state = { ...rule, paused: !rule.enabled }
+					return row(
+						`*${escape(rule.name)}*\n${stateOf(state)}${describeRule(rule)}`,
+						menu(
+							"home_rule",
+							rule.id,
+							isOff(state)
+								? ["resume", "remove"]
+								: ["hour", "tomorrow", "pause", "remove"],
+						),
+					)
+				})
 			: [
 					hint(
 						`No automations. Ask ${systemName()}, e.g. _“when someone joins #general, welcome them”_.`,
@@ -1182,6 +1430,13 @@ export async function sharedSection(
 				// Slack wants each action_id unique within its block; the value says what to do.
 				const action = (operation: string) => `home_shared_${operation}`
 				const backup = item.backups?.includes(person.userId)
+				const state = { snoozedUntil: item.snoozedUntil, paused }
+				const more: Choice[] = [
+					...(kind === "job" && mayRun(item as Job, person.userId)
+						? (["run"] as const)
+						: []),
+					...(isOff(state) ? [] : (["hour", "tomorrow"] as const)),
+				]
 				const elements = [
 					...(runner === person.userId
 						? []
@@ -1194,9 +1449,9 @@ export async function sharedSection(
 								),
 							]),
 					button(
-						paused ? "Resume" : "Pause",
-						action(paused ? "resume" : "pause"),
-						value(paused ? "resume" : "pause"),
+						isOff(state) ? "Turn back on" : "Pause",
+						action(isOff(state) ? "resume" : "pause"),
+						value(isOff(state) ? "resume" : "pause"),
 					),
 					...(item.userId === person.userId
 						? []
@@ -1236,9 +1491,16 @@ export async function sharedSection(
 					row(
 						[
 							`*${escape(item.name)}*  ·  <#${channel}>`,
-							`${paused ? ":double_vertical_bar:  _Paused_  ·  " : ""}${what}`,
+							`${stateOf(state)}${what}`,
 							`Runs as <@${runner}>${item.backups?.length ? `  ·  backups ${people(item.backups)}` : ""}  ·  owner <@${item.userId}>${item.maintainers?.length ? `, co-maintainers ${people(item.maintainers)}` : ""}`,
 						].join("\n"),
+						more.length
+							? menu(
+									"home_shared_more",
+									`${kind}|${item.id}`,
+									more,
+								)
+							: undefined,
 					),
 					{ type: "actions", elements } as Block,
 				]
@@ -1447,7 +1709,11 @@ function buildTab(
 				"Working now",
 				() => workingSection(client, agentSessions, person),
 			],
-			["Proactive", () => proactiveSection(config, client, person)],
+			[
+				"Background work",
+				() => backgroundSection(config, client, person),
+			],
+			["Watches and inbox", () => proactiveSection(config, person)],
 			["Scheduled", () => scheduledSection(person)],
 			["Automations", () => automationsSection(automations, person)],
 			["Shared", () => sharedSection(client, automations, person)],
@@ -1636,6 +1902,7 @@ const problemView = (title: string, problem: string): types.ModalView => ({
 
 /** What a laddu command printed to say why it refused, else a generic line. */
 function toolProblem(error: unknown): string {
+	if (error instanceof SlackToolError) return clip(error.message, 300)
 	const stderr = String((error as { stderr?: unknown }).stderr ?? "")
 	const said = stderr.trim().replace(/^error:\s*/, "")
 	return said
@@ -2356,12 +2623,121 @@ export function registerHome(app: App, given: Deps) {
 		agentSessions.stop(channel, threadTs, person.userId)
 		cancelSignInContinuations(sessionKey(channel, threadTs, person.userId))
 	})
-	control("home_job_remove", async ({ person, value }) => {
+	// In the edit form: it says so there, and the page behind it is redrawn.
+	control("home_job_remove", async ({ person, client, value, body }) => {
 		await removeJob(person.teamId, person.userId, value)
+		if (body.view?.type !== "modal") return
+		await client.views.update({
+			view_id: body.view.id,
+			view: {
+				type: "modal",
+				title: plain("Removed"),
+				close: plain("Close"),
+				blocks: [hint("It won't run again.")],
+			},
+		})
+		await refreshHome(client, person)
 	})
-	control("home_proactive", async ({ person, value }) =>
-		pauseProactive(person, value === "pause"),
+	const timezoneOf = (client: WebClient, person: Person) =>
+		userTimezone(client, person.userId)
+	control(
+		/^home_background_(pause|resume|hour|tomorrow)$/,
+		async ({ person, client, value }) => {
+			const off =
+				value === "pause"
+					? "paused"
+					: value === "resume"
+						? null
+						: snoozeEnd(
+								value === "hour" ? "1h" : "tomorrow",
+								await timezoneOf(client, person),
+							)
+			// Never "on" by mistake because a time couldn't be worked out.
+			if (off === null && value !== "resume")
+				return ":warning:  That didn't work. Please try again."
+			await switchBackground(person, off)
+		},
 	)
+	control(/^home_ready_/, async ({ person, client, value, body }) => {
+		const item = Object.hasOwn(READY_MADE, value) && READY_MADE[value]
+		if (!item || !item.available(config)) return
+		const job = await existingReady(person, value)
+		await client.views.open({
+			trigger_id: body.trigger_id,
+			view: job ? taskView(job) : readyView(value, item),
+		})
+	})
+	app.view("home_ready_save", async ({ ack, body, view, client }) => {
+		const person = viewPerson(body)
+		if (!isAllowed(person.userId)) return ack()
+		const { project, time, days, task, first } = view.state.values
+		const said = {
+			project: project?.value?.value?.trim(),
+			task: task?.value?.value?.trim(),
+		}
+		if ((project && !said.project) || !said.task)
+			return ack({
+				response_action: "errors",
+				errors: said.task
+					? { project: "Say which project." }
+					: { task: "Say what to do." },
+			})
+		await ack()
+		await saved(client, person, async () => {
+			const { text } = await setUpReady(
+				client,
+				config,
+				person,
+				view.private_metadata,
+				{
+					...said,
+					time: time?.value?.selected_time,
+					days: days?.value?.selected_option?.value,
+					runNow: !!first?.value?.selected_options?.length,
+				},
+			)
+			return `:white_check_mark:  ${escape(text)}`
+		})
+	})
+	app.view("home_task_save", async ({ ack, body, view, client }) => {
+		const person = viewPerson(body)
+		if (!isAllowed(person.userId)) return ack()
+		const { name, time, days, task } = view.state.values
+		const said = {
+			name: name?.value?.value?.trim(),
+			task: task?.value?.value?.trim(),
+		}
+		if (!said.name || (task && !said.task))
+			return ack({
+				response_action: "errors",
+				errors: said.name
+					? { task: "Say what to do." }
+					: { name: "Give it a name." },
+			})
+		await ack()
+		await saved(client, person, async () => {
+			const [id, revision] = view.private_metadata.split("|")
+			const job = (await listJobs(person.teamId, person.userId)).find(
+				job => job.id === id,
+			)
+			if (!job) return "That one is gone, so nothing was saved."
+			if (jobRevision(job) !== revision)
+				return ":warning:  It changed while you were editing, so nothing was saved. Open it again."
+			const cron = time
+				? cronAt(
+						time.value?.selected_time,
+						days?.value?.selected_option?.value,
+					)
+				: job.cron
+			await manageJob(client, person, id!, {
+				operation: "update",
+				...said,
+				...(cron !== job.cron
+					? { cron, timezone: await timezoneOf(client, person) }
+					: {}),
+			})
+		})
+	})
 	control("home_quiet", async ({ person, value }) =>
 		setQuiet(person, quietOf(value)),
 	)
@@ -2370,7 +2746,7 @@ export function registerHome(app: App, given: Deps) {
 		// Its DM is where anything it asks them about goes, so it starts with a message there.
 		const sent = await client.chat.postMessage({
 			channel: person.userId,
-			text: `Your inbox check is on. ${systemName()} looks through messages that mention you, in channels it's in, and DMs you only the ones that need you. Change what matters, or turn it off, under Proactive on the Home tab.`,
+			text: `Your inbox check is on. ${systemName()} looks through messages that mention you, in channels it's in, and DMs you only the ones that need you. Change what matters, or turn it off, on the Home tab.`,
 		})
 		await turnOnInbox(
 			client,
@@ -2380,21 +2756,29 @@ export function registerHome(app: App, given: Deps) {
 			await userTimezone(client, person.userId),
 		)
 	})
-	control("home_proactive_job", async ({ person, client, value, body }) => {
-		const [operation, id] = value.split("|") as [string, string]
+	control("home_job", async ({ person, client, value, body }) => {
+		const [choice, id] = value.split("|") as [string, string]
 		const job = (await listJobs(person.teamId, person.userId)).find(
-			job => job.id === id && job.proactive,
+			job => job.id === id,
 		)
 		if (!job) return "That one has already ended."
-		if (operation === "off") return void (await turnOffInbox(person))
-		if (operation === "edit")
+		if (choice === "edit")
 			return void (await client.views.open({
 				trigger_id: body.trigger_id,
-				view: checklistView(job),
+				view:
+					job.proactive?.kind === "inbox"
+						? checklistView(job)
+						: taskView(job),
 			}))
-		await manageJob(client, person, id, { operation })
+		const said = await manageJob(
+			client,
+			person,
+			id,
+			asOperation(choice, await timezoneOf(client, person)),
+		)
+		if (choice === "run") return `:arrow_forward:  ${readable(said)}`
 	})
-	control("home_proactive_log", async ({ person, client, body }) =>
+	control("home_background_log", async ({ person, client, body }) =>
 		popup(client, body.trigger_id, "Activity", async () => {
 			const log = (await controls(person)).log ?? []
 			return {
@@ -2433,9 +2817,12 @@ export function registerHome(app: App, given: Deps) {
 			})
 		})
 	})
-	control("home_rule", async ({ person, value }) => {
-		const [operation, id] = value.split("|") as [string, string]
-		await automations?.manage(person, { operation, id })
+	control("home_rule", async ({ person, client, value }) => {
+		const [choice, id] = value.split("|") as [string, string]
+		await automations?.manage(person, {
+			...asRule(asOperation(choice, await timezoneOf(client, person))),
+			id,
+		})
 	})
 
 	control(/^home_tab_/, async ({ person, client, value }) => {
@@ -2537,6 +2924,21 @@ export function registerHome(app: App, given: Deps) {
 		return operation === "takeover"
 			? ":white_check_mark:  It runs as you now, on your own plan."
 			: undefined
+	})
+	control("home_shared_more", async ({ person, client, value }) => {
+		const [choice, kind, id] = value.split("|") as [string, string, string]
+		const input = asOperation(choice, await timezoneOf(client, person))
+		try {
+			if (kind === "rule")
+				await automations?.manage(person, { ...asRule(input), id })
+			else {
+				const said = await manageJob(client, person, id, input)
+				if (choice === "run")
+					return `:arrow_forward:  ${readable(said)}`
+			}
+		} catch (error) {
+			return `:warning:  ${toolProblem(error)}`
+		}
 	})
 	control("home_shared_history", async ({ person, client, value, body }) => {
 		const [kind, id] = value.split("|") as [string, string]
