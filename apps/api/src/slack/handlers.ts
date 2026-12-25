@@ -43,6 +43,7 @@ import {
 	buildTurnInput,
 	expectedAudience,
 	justArrived,
+	readThread,
 	slackDestination,
 	SKIP,
 	steerInput,
@@ -50,6 +51,7 @@ import {
 	userName,
 	userTimezone,
 	type ArrivedMessage,
+	type ThreadRead,
 	type Trigger,
 	type TurnInput,
 } from "./context"
@@ -109,6 +111,7 @@ import {
 import { computerInUse } from "../agent/desktop"
 import { refreshHome, registerHome } from "./home"
 import { askedForKey, registerKeys } from "./keys"
+import { forgetChannels } from "./my-channels"
 import { registerShares } from "./shares"
 import {
 	cancelSignInContinuations,
@@ -308,17 +311,17 @@ function joinThread(trigger: Trigger) {
 	known.people.add(trigger.userId)
 }
 
+/** Who's in the thread, and the thread itself if it had to be read for that. */
 async function threadFor(client: WebClient, channel: string, threadTs: string) {
 	const key = `${channel}:${threadTs}`
-	let known = threads.get(key)
-	if (!known) {
-		known = await threadMembers(client, channel, threadTs)
-		if (joinedThreads.has(key)) known.laddu = true
-		threads.set(key, known)
-		if (threads.size > MAX_THREADS)
-			threads.delete(threads.keys().next().value!)
-	}
-	return known
+	const seen = threads.get(key)
+	if (seen) return { thread: seen }
+	const read = await readThread(client, channel, threadTs)
+	const thread = threadMembers(read.messages)
+	if (joinedThreads.has(key)) thread.laddu = true
+	threads.set(key, thread)
+	if (threads.size > MAX_THREADS) threads.delete(threads.keys().next().value!)
+	return { thread, read }
 }
 
 /** A mention or DM's own words, without mentions. */
@@ -389,6 +392,8 @@ async function handle(
 		skipDedupe?: boolean
 		retry?: EngineRetry
 		arrived?: ArrivedMessage
+		/** The thread, if it was just read. */
+		thread?: ThreadRead
 	},
 ) {
 	if (!options?.skipDedupe && !firstDelivery(trigger)) return
@@ -565,9 +570,11 @@ async function handle(
 			const recovery = interrupted?.checkpoint
 			// Read back from Slack after all if the turn has to start over.
 			let arrived = retry || interrupted ? undefined : options?.arrived
+			let thread = retry || interrupted ? undefined : options?.thread
 			const readInput = () =>
 				buildTurnInput({
 					arrived,
+					read: thread,
 					client,
 					trigger,
 					session: nudge ? undefined : session,
@@ -860,7 +867,9 @@ async function handle(
 						!retry &&
 						!interrupted &&
 						!nudge &&
-						!arrived
+						// Then there's nothing to wait for.
+						!arrived &&
+						!thread?.destination
 							? expectedAudience(trigger.channel, trigger.isDm)
 							: undefined
 					const asked = expected
@@ -908,7 +917,7 @@ async function handle(
 						return
 					}
 					if (agent.signal.aborted) throw error
-					arrived = undefined
+					arrived = thread = undefined
 					const failure = classify(error)
 					console.error(
 						`[${key}] attempt ${attempt} failed (${failure.kind}):`,
@@ -1672,6 +1681,23 @@ export function registerHandlers(
 	// Shares (`share skill …`): the publisher's decision goes back to laddu like an answer.
 	registerShares(app, { config, isAllowed }, answer)
 
+	// The channels the web app offers to share into.
+	const moved = async (user: string, teamId?: string) =>
+		forgetChannels(
+			// Where the bot is counts for everyone.
+			user === botUserId || !teamId
+				? undefined
+				: { teamId, userId: user },
+		)
+	app.event("member_joined_channel", ({ event, context }) =>
+		moved(event.user, context.teamId),
+	)
+	app.event("member_left_channel", ({ event, context }) =>
+		moved(event.user, context.teamId),
+	)
+	app.event("channel_rename", async () => forgetChannels())
+	app.event("channel_archive", async () => forgetChannels())
+
 	// Sign-ins laddu asked for mid-request: carry on once they finish connecting.
 	registerSignInResume(entry => {
 		const userId =
@@ -1785,20 +1811,27 @@ export function registerHandlers(
 		isTheirCodeChannel(channel, { teamId, userId })
 			? WHOLE_CHANNEL
 			: undefined
+	/** Whether they're new to a thread others are in, and the thread if it was read for that. */
 	const handoffFor = async (
 		client: WebClient,
 		channel: string,
 		threadTs: string | undefined,
 		userId: string,
-	): Promise<boolean> => {
-		if (!threadTs) return false
-		const thread = await threadFor(client, channel, threadTs).catch(
+	): Promise<{ handoff: boolean; read?: ThreadRead }> => {
+		if (!threadTs) return { handoff: false }
+		// Their turn needs to know where it is too: asked meanwhile, instead of after.
+		const destination = threads.has(`${channel}:${threadTs}`)
+			? undefined
+			: slackDestination(client, channel, false)
+		destination?.catch(() => {})
+		const found = await threadFor(client, channel, threadTs).catch(
 			() => null,
 		)
-		if (!thread) return false
-		const handoff = thread.people.size > 0 && !thread.people.has(userId)
-		thread.people.add(userId)
-		return handoff
+		if (!found) return { handoff: false }
+		const { people } = found.thread
+		const handoff = people.size > 0 && !people.has(userId)
+		people.add(userId)
+		return { handoff, read: found.read && { ...found.read, destination } }
 	}
 	onCodeChannel((client, person, channel, ts, request) => {
 		void handle(client, config, botUserId, {
@@ -1815,23 +1848,30 @@ export function registerHandlers(
 	// @mentions in channels (and in threads inside channels).
 	app.event("app_mention", async ({ event, client, context }) => {
 		if (!isAllowed(event.user)) return
-		void handle(client, config, botUserId, {
-			channel: event.channel,
-			ts: event.ts,
-			threadTs:
-				event.thread_ts ??
-				wholeChannel(event.channel, context.teamId!, event.user),
-			isDm: false,
-			teamId: context.teamId!,
-			userId: event.user,
-			text: event.text,
-			handoff: await handoffFor(
-				client,
-				event.channel,
-				event.thread_ts,
-				event.user,
-			),
-		})
+		const { handoff, read } = await handoffFor(
+			client,
+			event.channel,
+			event.thread_ts,
+			event.user,
+		)
+		void handle(
+			client,
+			config,
+			botUserId,
+			{
+				channel: event.channel,
+				ts: event.ts,
+				threadTs:
+					event.thread_ts ??
+					wholeChannel(event.channel, context.teamId!, event.user),
+				isDm: false,
+				teamId: context.teamId!,
+				userId: event.user,
+				text: event.text,
+				handoff,
+			},
+			{ thread: read },
+		)
 	})
 
 	// Every message in a DM with the bot (no mention needed), mentions in group DMs, where Slack
@@ -1873,7 +1913,7 @@ export function registerHandlers(
 				})
 			// Other top-level messages aren't laddu's business.
 			if (!threadTs || threadTs === message.ts) return
-			const thread = await threadFor(
+			const found = await threadFor(
 				client,
 				message.channel,
 				threadTs,
@@ -1881,25 +1921,34 @@ export function registerHandlers(
 				console.warn("[untagged] couldn't read the thread", error)
 				return null
 			})
-			if (!thread?.laddu) return
+			if (!found?.thread.laddu) return
+			const { thread, read } = found
 			const handoff =
 				thread.people.size > 0 && !thread.people.has(message.user)
 			thread.people.add(message.user)
 			// Once laddu is in the thread, never drop untagged replies up front: let the model
 			// decide when other people are in the thread or mentioned in the message.
 			const mentionsOther = /<@[UW][A-Z0-9]+(?:\|[^>]*)?>/.test(text)
-			void handle(client, config, botUserId, {
-				channel: message.channel,
-				ts: message.ts,
-				threadTs,
-				isDm: false,
-				teamId: context.teamId!,
-				userId: message.user,
-				text,
-				handoff,
-				untagged:
-					thread.people.size > 1 || mentionsOther ? "group" : "alone",
-			})
+			void handle(
+				client,
+				config,
+				botUserId,
+				{
+					channel: message.channel,
+					ts: message.ts,
+					threadTs,
+					isDm: false,
+					teamId: context.teamId!,
+					userId: message.user,
+					text,
+					handoff,
+					untagged:
+						thread.people.size > 1 || mentionsOther
+							? "group"
+							: "alone",
+				},
+				{ thread: read },
+			)
 			return
 		}
 		void handle(

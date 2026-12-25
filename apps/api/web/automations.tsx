@@ -38,7 +38,7 @@ import {
 	type Tone,
 } from "./parts"
 import { type Logo, LogoButton, LogoSite, OwnLogo, usePicture } from "./logo"
-import { Choose } from "./picker"
+import { Choose } from "./choose"
 import { MarkdownEditor } from "./editor"
 import { NothingIn, type Tab, Tabs } from "./tabs"
 import { Button } from "./ui/button"

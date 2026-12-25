@@ -1,7 +1,7 @@
 /**
  * Processes kept ready in the containers of people who are around, one of a kind per container. Each
- * costs a `docker` command on this machine and a small process in the container (about 25 to 35 MB
- * together), so only the people seen last have them, and only for a while.
+ * is a small process in the container (about 10 MB; another 20 MB on this machine where it takes a `docker`
+ * command, see exec.ts), so only the people seen last have them, and only for a while.
  */
 const IDLE_MS = 10 * 60_000
 let people = 8
@@ -10,6 +10,7 @@ let people = 8
 export const limitWarm = (maxTurns: number) => {
 	people = Math.min(8, maxTurns || 8)
 }
+export const warmLimit = () => people
 
 export function keepWarm<T>(close: (value: T) => void) {
 	const kept = new Map<string, { value: T; expiry: Timer }>()

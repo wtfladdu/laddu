@@ -2,20 +2,34 @@
  * Quick questions to the Docker engine over its own socket: under a millisecond, where starting the
  * `docker` command takes 10 to 20. Only ever a shortcut: null means "couldn't say" (another engine,
  * a remote one, no access), and the caller then asks the command, which knows the person's setup.
+ * Programs that stay open in a container (exec.ts) are started over it too.
  */
-const socket = () => {
+export const engineSocket = () => {
 	const host = Bun.env.DOCKER_HOST?.trim()
 	if (!host) return "/var/run/docker.sock"
 	return host.startsWith("unix://") ? host.slice("unix://".length) : null
 }
 
-async function ask(path: string, method = "GET"): Promise<Response | null> {
-	const unix = socket()
+export async function ask(
+	path: string,
+	{
+		method = "GET",
+		body,
+		wait = 2000,
+	}: { method?: string; body?: object; wait?: number } = {},
+): Promise<Response | null> {
+	const unix = engineSocket()
 	if (!unix) return null
 	return fetch(`http://docker${path}`, {
 		method,
 		unix,
-		signal: AbortSignal.timeout(2000),
+		...(body
+			? {
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify(body),
+				}
+			: {}),
+		signal: AbortSignal.timeout(wait),
 	}).catch(() => null)
 }
 
@@ -57,7 +71,7 @@ export async function runningContainer(
 export async function inContainer(id: string, path: string): Promise<boolean> {
 	const answer = await ask(
 		`/containers/${encodeURIComponent(id)}/archive?path=${encodeURIComponent(path)}`,
-		"HEAD",
+		{ method: "HEAD" },
 	)
 	return !!answer?.ok
 }

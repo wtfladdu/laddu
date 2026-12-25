@@ -30,6 +30,7 @@ import {
 } from "./containers"
 import { AgyLimitError, NotSignedInError } from "./errors"
 import { runInside } from "./inside"
+import type { ContainerProcess } from "./exec"
 import { startAgent } from "./launch"
 import { ModelCache } from "./model-cache"
 import { stepTracker } from "./steps"
@@ -354,7 +355,7 @@ export async function signInAgy(
  * link: once nobody reads it, post-login output can end `docker exec` with SIGPIPE.
  */
 export async function agySignInLink(
-	stdout: Bun.Subprocess<"pipe", "pipe", "pipe">["stdout"],
+	stdout: ContainerProcess["stdout"],
 ): Promise<string> {
 	const { promise, resolve, reject } = Promise.withResolvers<string>()
 	void (async () => {

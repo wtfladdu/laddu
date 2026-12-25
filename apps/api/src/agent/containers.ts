@@ -9,6 +9,7 @@ import { writePrivate } from "../files"
 import { extrasOf, hasTool, renderPersona } from "./persona"
 import { ensureRuntimeImage } from "./runtime-image"
 import { inContainer, runningContainer } from "./docker"
+import { reachContainer } from "./exec"
 import { helperIn, outputInside, runInside } from "./inside"
 import { readyAgent } from "./launch"
 import { limitWarm } from "./warm"
@@ -376,7 +377,7 @@ export function ensureContainer(
 		// a helper without a network put it back.
 		await ensureWorkdir(name)
 		if (isolated) await isolate(name, startedAt)
-		await resumeTailnet(name)
+		await Promise.all([resumeTailnet(name), reachContainer(name, id)])
 		prepared.set(key, { id, name, startedAt, spec, checked: Date.now() })
 		return name
 	})()
@@ -550,7 +551,7 @@ export const runEnded = async (conversation: string | null | undefined) => {
 
 /**
  * Stops agent runs (Codex, Claude Code, Antigravity, OpenCode) left in this workspace's containers
- * by a previous bot process. Killing the bot only ends `docker exec` on the host; the run inside
+ * by a previous bot process. Killing the bot only lets go of it; the run inside
  * keeps going and holds its thread's lock ("already has an active writer"). Call at startup,
  * before this process starts any turn.
  */

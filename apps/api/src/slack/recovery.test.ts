@@ -202,6 +202,23 @@ test("a bare re-mention resumes the failed request and posts only missing text",
 	}
 })
 
+test("the first mention in a thread reads it once, and knows who can see it before the agent starts", async () => {
+	const f = setup()
+	const replies = spyOn(f.client.conversations, "replies")
+	const info = spyOn(f.client.conversations, "info")
+	try {
+		f.setAudience(true)
+		await f.send(first, "<@UBOT> Check the report")
+		expect(replies).toHaveBeenCalledTimes(1)
+		expect(info).toHaveBeenCalledTimes(1)
+		expect(f.calls[0]?.audience).toBe(`private-channel:${f.id}`)
+		expect(f.calls[0]?.input).toContain("The brief")
+		expect(f.calls[0]?.input).toContain("Check the report")
+	} finally {
+		f.cleanup()
+	}
+})
+
 test("two restarts park a turn once, then a nudge continues without replaying confirmed text or files", async () => {
 	const f = setup()
 	const delivered = { name: "report.csv", data: new Uint8Array([1]) }

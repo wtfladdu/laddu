@@ -28,6 +28,7 @@ import {
 	stopRun,
 } from "./containers"
 import { ClaudeLimitError, formatRetryDelay, NotSignedInError } from "./errors"
+import type { ContainerProcess } from "./exec"
 import { startAgent } from "./launch"
 import { ModelCache } from "./model-cache"
 import { stepTracker, type AgentItem, type Todos } from "./steps"
@@ -73,9 +74,7 @@ async function startClaude(
 }
 
 /** Stdout as lines of JSON (other lines are skipped). */
-async function* events(
-	stdout: Bun.Subprocess<"pipe", "pipe", "pipe">["stdout"],
-) {
+async function* events(stdout: ContainerProcess["stdout"]) {
 	let rest = ""
 	for await (const chunk of stdout.pipeThrough(new TextDecoderStream())) {
 		const lines = (rest + chunk).split("\n")
@@ -298,7 +297,7 @@ export async function signInClaude(
  * ends `docker exec` with SIGPIPE, and a sign-in that worked looks like one that failed.
  */
 export async function signInLink(
-	stdout: Bun.Subprocess<"pipe", "pipe", "pipe">["stdout"],
+	stdout: ContainerProcess["stdout"],
 ): Promise<string> {
 	const { promise, resolve, reject } = Promise.withResolvers<string>()
 	void (async () => {

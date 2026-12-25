@@ -268,9 +268,3 @@ export function Choose({
 		</Combobox>
 	)
 }
-
-export const badge = (icon: ReactNode) => (
-	<span className="text-muted-foreground grid size-6 shrink-0 place-items-center [&_svg]:size-4">
-		{icon}
-	</span>
-)
