@@ -1,7 +1,7 @@
 /**
  * Claude Code as laddu's agent, on each person's own Claude plan (or their own API key). It's
  * Anthropic's own `claude`, unmodified, run headless in the person's container
- * (scripts/claude-docker.sh) with the same persona, commands, skills and computer as Codex.
+ * (launch.ts) with the same persona, commands, skills and computer as Codex.
  *
  * Sign-in is Claude Code's own (`claude auth login`): its sign-in page opens in Chromium on their
  * laddu computer, they sign in there themselves, and the login stays in their container, where
@@ -17,9 +17,9 @@ import type { ThreadItem } from "@openai/codex-sdk"
 import type { Attribution } from "../attribution"
 import type { BotConfig } from "../config"
 import { sendNotice, systemName, type Where } from "../slack/system"
+import { AccountCache } from "./account-cache"
 import { LostSessionError } from "./acp"
 import {
-	CLAUDE_DOCKER_WRAPPER,
 	CONTAINER_HOME,
 	CONTAINER_TOOLS_DIR,
 	endInBackground,
@@ -28,11 +28,12 @@ import {
 	stopRun,
 } from "./containers"
 import { ClaudeLimitError, formatRetryDelay, NotSignedInError } from "./errors"
+import { startAgent } from "./launch"
 import { ModelCache } from "./model-cache"
 import { stepTracker, type AgentItem, type Todos } from "./steps"
 import { runTool } from "./tools"
 import {
-	childEnv,
+	asked,
 	collectOutbox,
 	memoryNote,
 	newTurnId,
@@ -52,7 +53,7 @@ type WebClient = App["client"]
 /** The API key Claude Code takes instead of a plan, as `connections` keeps it. */
 export const CLAUDE_KEY = "ANTHROPIC_API_KEY"
 
-/** `claude` in their container (the wrapper), with this run's env; LADDU_TURN names the process. */
+/** `claude` in their container, with this run's env; LADDU_TURN names the process. */
 async function startClaude(
 	config: BotConfig,
 	user: TurnUser,
@@ -60,12 +61,7 @@ async function startClaude(
 	env: Record<string, string>,
 ) {
 	const container = await ensureContainer(config, user.teamId, user.userId)
-	const proc = Bun.spawn([CLAUDE_DOCKER_WRAPPER, ...args], {
-		env: childEnv({ LADDU_CONTAINER: container, ...env }),
-		stdin: "pipe",
-		stdout: "pipe",
-		stderr: "pipe",
-	})
+	const proc = startAgent(container, "claude", args, env)
 	let stderr = ""
 	void (async () => {
 		for await (const chunk of proc.stderr.pipeThrough(
@@ -113,23 +109,17 @@ export type ClaudeAccount = {
 }
 
 const key = (user: TurnUser) => `${user.teamId}-${user.userId}`
-const ACCOUNT_MS = 10 * 60_000
-const accounts = new Map<
-	string,
-	{ account: Promise<ClaudeAccount | null>; at: number }
->()
+const accounts = new AccountCache<ClaudeAccount>()
 
-/** How they're connected to Claude, or null; cached for a few minutes. */
+/** How they're connected to Claude, or null; cached (AccountCache). */
 export function claudeAccount(
 	config: BotConfig,
 	user: TurnUser,
 	signal?: AbortSignal,
+	lastKnown?: boolean,
 ): Promise<ClaudeAccount | null> {
-	const cached = accounts.get(key(user))
-	if (!signal && cached && Date.now() - cached.at < ACCOUNT_MS)
-		return cached.account
-	const deadline = signal ?? AbortSignal.timeout(20_000)
-	const account = (async () => {
+	const check = async () => {
+		const deadline = signal ?? AbortSignal.timeout(20_000)
 		const turnId = `ask-${crypto.randomUUID().slice(0, 8)}`
 		const { proc, container } = await startClaude(
 			config,
@@ -164,12 +154,9 @@ export function claudeAccount(
 			email: status.email ?? null,
 			plan: status.subscriptionType ?? null,
 		} satisfies ClaudeAccount
-	})()
+	}
 	// A retry probe is cancellable and must not affect another caller's cached account.
-	if (signal) return account
-	accounts.set(key(user), { account, at: Date.now() })
-	account.catch(() => accounts.delete(key(user)))
-	return account
+	return signal ? check() : accounts.get(user, check, lastKnown)
 }
 
 /** Forgets their cached model list (e.g. on manual refresh). */
@@ -179,7 +166,7 @@ export function forgetClaudeModels(user: TurnUser) {
 
 /** Forgets what's cached about their Claude connection (after it changes). */
 export function forgetClaude(user: TurnUser) {
-	accounts.delete(key(user))
+	accounts.forget(user)
 	forgetClaudeModels(user)
 }
 
@@ -666,6 +653,7 @@ export async function runClaudeTurn(options: TurnOptions): Promise<TurnResult> {
 	}
 	const text = (value: string) => ({ type: "text", text: value })
 
+	let prompted = false
 	let finished = false
 	let answered = ""
 	let activeRetry: { id: string; title: string } | null = null
@@ -695,12 +683,14 @@ export async function runClaudeTurn(options: TurnOptions): Promise<TurnResult> {
 	options.signal?.addEventListener("abort", onAbort, { once: true })
 	try {
 		const { outbox, listOutbox, memory } = await preparing
+		const { input, files: attached = [] } = await asked(options)
 		options.onOutbox?.(outbox)
-		const { note, images } = await attach(options.files ?? [])
+		const { note, images } = await attach(attached)
 		options.signal?.throwIfAborted()
+		prompted = true
 		await say([
 			text(
-				[memoryNote(memory), options.input, note, outboxNote(outbox)]
+				[memoryNote(memory), input, note, outboxNote(outbox)]
 					.filter(Boolean)
 					.join("\n\n"),
 			),
@@ -880,7 +870,8 @@ export async function runClaudeTurn(options: TurnOptions): Promise<TurnResult> {
 		options.signal?.removeEventListener("abort", onAbort)
 		proc.stdin.end()
 		const ended = (async () => {
-			await Promise.race([proc.exited, Bun.sleep(3000)])
+			// Never asked anything, it has nothing to finish.
+			if (prompted) await Promise.race([proc.exited, Bun.sleep(3000)])
 			proc.kill()
 			await stopRun(container, turnId)
 		})()

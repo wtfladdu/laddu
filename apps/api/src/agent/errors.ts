@@ -5,6 +5,7 @@
  */
 import { systemName } from "../slack/system"
 import { LostSessionError } from "./acp"
+import { ContainerCommandError } from "./inside"
 
 /**
  * A turn for someone who hasn't connected their agent yet: ChatGPT for Codex (account.ts), their
@@ -140,7 +141,10 @@ export function classify(error: unknown): Failure {
 				resetThread: true,
 			},
 		)
-	if (error instanceof Bun.$.ShellError) {
+	if (
+		error instanceof Bun.$.ShellError ||
+		error instanceof ContainerCommandError
+	) {
 		// Docker commands (creating the container, copying files in): usually a hiccup worth one retry.
 		const detail = firstLine(error.stderr.toString() || error.message)
 		return fail(

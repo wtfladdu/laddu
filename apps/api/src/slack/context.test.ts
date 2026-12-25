@@ -1,6 +1,12 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test"
 import type { App } from "@slack/bolt"
-import { buildTurnInput, steerInput } from "./context"
+import {
+	buildTurnInput,
+	expectedAudience,
+	justArrived,
+	slackDestination,
+	steerInput,
+} from "./context"
 import * as userTokens from "./user-tokens"
 
 const restores: (() => void)[] = []
@@ -964,4 +970,82 @@ test("each person's profile is asked for once, however many messages they wrote"
 		contextMessages: 20,
 	})
 	expect(client.users.info).toHaveBeenCalledTimes(2)
+})
+
+test("a plain DM from just now is the same turn without reading it back from Slack", async () => {
+	const ts = `${Math.floor(Date.now() / 1000)}.000100`
+	const message = {
+		ts,
+		user: "U0ALICE01",
+		text: "Ask <@U0BOB0002> &amp; tell me",
+		channel_type: "im",
+	}
+	const client = baseClient({
+		history: async () => ({ messages: [{ ...message, type: "message" }] }),
+	})
+	const build = (arrived: ReturnType<typeof justArrived>) =>
+		buildTurnInput({
+			client: client as unknown as App["client"],
+			trigger: {
+				channel: "D_ALICE",
+				ts,
+				isDm: true,
+				teamId: "T1",
+				userId: "U0ALICE01",
+				text: message.text,
+			},
+			session: undefined,
+			botUserId: "U0BOT0003",
+			contextMessages: 20,
+			arrived,
+		})
+	const arrived = await build(justArrived(message))
+	expect(client.conversations.history).not.toHaveBeenCalled()
+	expect(arrived.empty).toBe(false)
+	expect(arrived).toEqual(await build(undefined))
+	expect(client.conversations.history).toHaveBeenCalledTimes(1)
+})
+
+test("a message that says more than its text, or isn't new, is read from Slack", () => {
+	const ts = `${Date.now() / 1000}`
+	const plain = { ts, user: "U1", text: "hi", channel_type: "im" }
+	expect(justArrived(plain)).toEqual({ ts, user: "U1", text: "hi" })
+	for (const other of [
+		{ channel_type: "channel" },
+		{ thread_ts: "1.0" },
+		{ subtype: "file_share" },
+		{ files: [{}] },
+		{ attachments: [{}] },
+		{ edited: { ts } },
+		{ text: "" },
+		{ ts: `${Date.now() / 1000 - 60}` },
+	])
+		expect(justArrived({ ...plain, ...other })).toBeUndefined()
+})
+
+test("a channel's audience is expected as Slack last gave it, and not once that's unclear", async () => {
+	let channel: Record<string, unknown> | null = {
+		id: "C_EXPECTED",
+		name: "sales",
+		is_channel: true,
+		is_private: true,
+	}
+	const client = baseClient({
+		info: async () => {
+			if (!channel) throw slackError("channel_not_found")
+			return { channel }
+		},
+	}) as unknown as App["client"]
+	expect(expectedAudience("D1", true)).toBe("dm:D1")
+	expect(expectedAudience("C_EXPECTED", false)).toBeUndefined()
+	await slackDestination(client, "C_EXPECTED")
+	expect(expectedAudience("C_EXPECTED", false)).toBe(
+		"private-channel:C_EXPECTED",
+	)
+	channel = { ...channel, is_private: false }
+	await slackDestination(client, "C_EXPECTED")
+	expect(expectedAudience("C_EXPECTED", false)).toBe("public")
+	channel = null
+	await slackDestination(client, "C_EXPECTED")
+	expect(expectedAudience("C_EXPECTED", false)).toBeUndefined()
 })

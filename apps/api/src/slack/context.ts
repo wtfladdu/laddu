@@ -57,6 +57,40 @@ type SlackFile = {
 	url_private_download?: string
 }
 
+/** A top-level DM as Slack's event gave it, which is then the whole conversation. */
+export type ArrivedMessage = { ts: string; user: string; text: string }
+
+/** Older than this, it may have been edited or deleted since (Slack sends missed events again). */
+const JUST_NOW_S = 10
+
+/**
+ * This message as it arrived, if that's all there is to know: a plain DM of its own, from just now.
+ * Reading it back from Slack would only give the same again.
+ */
+export function justArrived(message: {
+	ts: string
+	user: string
+	text?: string
+	channel_type?: string
+	thread_ts?: string
+	subtype?: string
+	edited?: unknown
+	files?: unknown[]
+	attachments?: unknown[]
+}): ArrivedMessage | undefined {
+	const { ts, user, text } = message
+	return text &&
+		message.channel_type === "im" &&
+		!message.thread_ts &&
+		!message.subtype &&
+		!message.edited &&
+		!message.files?.length &&
+		!message.attachments?.length &&
+		Date.now() / 1000 - Number(ts) < JUST_NOW_S
+		? { ts, user, text }
+		: undefined
+}
+
 /** A file attached to a message in this turn, still on Slack. */
 export type SlackAttachment = {
 	id: string
@@ -203,6 +237,25 @@ export async function slackDestination(
 	id: string,
 	isDm = id.startsWith("D"),
 ) {
+	const found = await readDestination(client, id, isDm)
+	if (!isDm)
+		if (found.audience === "unknown") audiences.delete(id)
+		else audiences.set(id, found.audience)
+	return found
+}
+
+/** Each channel's audience as Slack last gave it. */
+const audiences = new Map<string, string>()
+
+/**
+ * The audience slackDestination() will most likely give, without asking Slack: only for starting an
+ * agent early, never for deciding what it may see (asked() in agent/turn.ts checks it). Undefined for
+ * a channel not seen since this process started.
+ */
+export const expectedAudience = (id: string, isDm: boolean) =>
+	isDm ? `dm:${id}` : audiences.get(id)
+
+async function readDestination(client: WebClient, id: string, isDm: boolean) {
 	if (isDm) return { place: "a direct message", audience: `dm:${id}` }
 	const info = await client.conversations
 		?.info?.({ channel: id })
@@ -432,9 +485,11 @@ async function fetchMessages(
 	session: Session | undefined,
 	limit: number,
 	getToken?: () => Promise<string | null>,
+	arrived?: ArrivedMessage,
 ) {
 	let all: SlackMessage[]
-	if (trigger.threadTs) {
+	if (arrived && trigger.isDm && !trigger.threadTs) all = [asOwn(arrived)]
+	else if (trigger.threadTs) {
 		// Fetch the complete thread and apply the trigger timestamp locally. Slack's cursor
 		// pagination can omit an earlier reply when `latest` is sent alongside a cursor. That
 		// leaves a message that is visible in Slack out of the agent transcript.
@@ -898,6 +953,8 @@ export async function buildTurnInput(options: {
 	session: Session | undefined
 	botUserId: string
 	contextMessages: number
+	/** The triggering message, when it's the whole conversation and needn't be read (justArrived). */
+	arrived?: ArrivedMessage
 }): Promise<TurnInput> {
 	const { client, trigger, session, botUserId, contextMessages } = options
 	// Conversations linked anywhere in the thread that Codex hasn't been given yet (not this thread
@@ -919,6 +976,7 @@ export async function buildTurnInput(options: {
 		session,
 		contextMessages,
 		getToken,
+		options.arrived,
 	)
 	const source = seen.find(message => message.ts === trigger.ts)
 	const priorReply =

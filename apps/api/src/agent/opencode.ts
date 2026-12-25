@@ -1,10 +1,10 @@
 /**
  * OpenCode (https://opencode.ai) as laddu's agent: its free models with no sign-in, or everything
  * the person's own OpenCode account covers. It runs as an ACP agent inside the person's container
- * (scripts/opencode-docker.sh, acp.ts), with the same persona, commands, skills and computer as
+ * (launch.ts, acp.ts), with the same persona, commands, skills and computer as
  * Codex.
  *
- * An account is one key (`OPENCODE_API_KEY` in `connections`, which the wrapper puts in OpenCode's
+ * An account is one key (`OPENCODE_API_KEY` in `connections`, which launch.py puts in OpenCode's
  * environment): it works for their Go plan (`opencode-go/…` models) and for paying per use
  * (`opencode/…`). OpenCode offers no sign-in that works from another computer's browser.
  *
@@ -13,21 +13,22 @@
 import type { ContentBlock, McpServer } from "@agentclientprotocol/sdk"
 import type { Attribution } from "../attribution"
 import type { BotConfig } from "../config"
+import { AccountCache } from "./account-cache"
 import { runAcpTurn } from "./acp"
 import {
 	CONTAINER_TOOLS_DIR,
 	CONTAINER_WORKDIR,
-	OPENCODE_DOCKER_WRAPPER,
 	ensureContainer,
 	runtimeImage,
 	stopRun,
 } from "./containers"
 import { NotSignedInError, OpenCodeLimitError } from "./errors"
+import { startAgent } from "./launch"
 import { ModelCache } from "./model-cache"
 import { stepTracker } from "./steps"
 import { runTool } from "./tools"
 import {
-	childEnv,
+	asked,
 	collectOutbox,
 	memoryNote,
 	newTurnId,
@@ -78,26 +79,17 @@ export async function checkOpenCodeKey(
 	throw new Error(`OpenCode answered ${response.status}`)
 }
 
-const ACCOUNT_MS = 10 * 60_000
-const accounts = new Map<
-	string,
-	{ account: Promise<OpenCodeAccount | null>; at: number }
->()
-const personKey = (user: TurnUser) => `${user.teamId}-${user.userId}`
+const accounts = new AccountCache<OpenCodeAccount>()
 
 /** Forgets what's cached about their OpenCode account (after its key changes). */
-export const forgetOpenCode = (user: TurnUser) =>
-	void accounts.delete(personKey(user))
+export const forgetOpenCode = (user: TurnUser) => accounts.forget(user)
 
-/** How their OpenCode account is paid for, or null without one; cached for a few minutes. */
+/** How their OpenCode account is paid for, or null without one; cached (AccountCache). */
 export function openCodeAccount(
 	config: BotConfig,
 	user: TurnUser,
 ): Promise<OpenCodeAccount | null> {
-	const id = personKey(user)
-	const cached = accounts.get(id)
-	if (cached && Date.now() - cached.at < ACCOUNT_MS) return cached.account
-	const account = (async () => {
+	return accounts.get(user, async () => {
 		const { keys } = JSON.parse(
 			await runTool(config, user, ["connections", "json"]),
 		) as { keys: { name: string }[] }
@@ -110,13 +102,7 @@ export function openCodeAccount(
 				OPENCODE_KEY,
 			]),
 		)
-	})()
-	const entry = { account, at: Date.now() }
-	accounts.set(id, entry)
-	account.catch(() => {
-		if (accounts.get(id) === entry) accounts.delete(id)
 	})
-	return account
 }
 
 export async function signOutOpenCode(
@@ -277,19 +263,16 @@ export async function runOpenCodeTurn(
 		ensureContainer(config, user.teamId, user.userId),
 		allModels(),
 	])
-	const { outbox, saveFile, listOutbox, memory } = await prepareTurn(
-		container,
-		turnId,
-		options.audience,
-		() => runTool(config, user, ["memory", "show"]),
-	)
-	options.onOutbox?.(outbox)
 	options.signal?.throwIfAborted()
+	const preparing = prepareTurn(container, turnId, options.audience, () =>
+		runTool(config, user, ["memory", "show"]),
+	)
 	const seesImages =
 		models.find(model => model.id === config.model)?.images ?? false
 
 	// Images go in as data when the model takes them; every file is also saved in the workspace.
 	const attach = async (files: TurnFile[]) => {
+		const { saveFile } = await preparing
 		const { note, images } = await saveAttachments(
 			files,
 			saveFile,
@@ -318,8 +301,23 @@ export async function runOpenCodeTurn(
 		type: "text",
 		text: value,
 	})
+	const prompt = async () => {
+		const [{ outbox, memory }, { input, files = [] }] = await Promise.all([
+			preparing,
+			asked(options),
+		])
+		options.onOutbox?.(outbox)
+		const { note, images } = await attach(files)
+		return [
+			text(
+				[memoryNote(memory), input, note, outboxNote(outbox)]
+					.filter(Boolean)
+					.join("\n\n"),
+			),
+			...images,
+		]
+	}
 
-	const { note, images } = await attach(options.files ?? [])
 	const mcpServers: McpServer[] = config.desktop
 		? [
 				{
@@ -379,12 +377,11 @@ export async function runOpenCodeTurn(
 	}
 	const result = await runAcpTurn(
 		{
-			command: [OPENCODE_DOCKER_WRAPPER],
-			env: childEnv({
-				LADDU_CONTAINER: container,
-				OPENCODE_CONFIG_CONTENT: CONFIG,
-				...turnEnv(turnId, user, options.slack, options.audience),
-			}),
+			start: () =>
+				startAgent(container, "opencode", ["acp"], {
+					OPENCODE_CONFIG_CONTENT: CONFIG,
+					...turnEnv(turnId, user, options.slack, options.audience),
+				}),
 			cwd: CONTAINER_WORKDIR,
 			mcpServers,
 			model: config.model,
@@ -394,19 +391,7 @@ export async function runOpenCodeTurn(
 		{
 			sessionId: options.threadId,
 			onThread: options.onThread,
-			prompt: [
-				text(
-					[
-						memoryNote(memory),
-						options.input,
-						note,
-						outboxNote(outbox),
-					]
-						.filter(Boolean)
-						.join("\n\n"),
-				),
-				...images,
-			],
+			prompt,
 			signal,
 			onItem: track,
 			onText: options.onText,
@@ -435,6 +420,7 @@ export async function runOpenCodeTurn(
 			throw error
 		})
 		.finally(() => watch.kill())
+	const { listOutbox } = await preparing
 	const { files, skipped } = await collectOutbox(await listOutbox())
 	return {
 		threadId: result.sessionId,

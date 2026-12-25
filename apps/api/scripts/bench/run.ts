@@ -260,9 +260,18 @@ async function child() {
 			messages: [{ ts: latest, user: "UBENCH0", text: "How is it?" }],
 		}),
 		"conversations.replies": ({ ts }) => ({
-			messages: [{ ts, user: "UBENCH0", text: "How is it?" }],
+			messages: [
+				{ ts, user: "UBENCH0", text: "How is it?" },
+				...(replies.get(ts) ?? []).map(reply => ({
+					ts: reply,
+					user: "UBENCH0",
+					text: "And now?",
+				})),
+			],
 		}),
 	}
+	/** What was said in each thread after its first message. */
+	const replies = new Map<string, string[]>()
 	const call = async (method: string, args: any) => {
 		slackCalls++
 		for (const listener of listeners) listener(method, args)
@@ -527,10 +536,14 @@ async function child() {
 		automations,
 		forms: { register: () => {} } as never,
 	})
-	/** Waits until nothing this bot started is still running: a turn's history, tabs built ahead. */
+	/**
+	 * Waits until nothing this bot started comes or goes: a turn's history, tabs built ahead. What stays
+	 * is what it keeps ready for the next request.
+	 */
 	const settle = async () => {
-		for (let still = 0; still < 3;) {
-			await Bun.sleep(40)
+		let before = ""
+		for (let still = 0; still < 4;) {
+			await Bun.sleep(50)
 			const lists = await Promise.all(
 				(
 					await Array.fromAsync(
@@ -542,45 +555,131 @@ async function child() {
 						.catch(() => ""),
 				),
 			)
-			still = lists.some(list => list.trim()) ? 0 : still + 1
+			const now = lists.join(" ").trim()
+			still = now === before ? still + 1 : 0
+			before = now
 		}
 	}
 	let asked = 0
 	const finished: number[] = []
-	const ask = async () => {
-		const ts = `18100${String(++asked).padStart(5, "0")}.000100`
+	const newTs = () => `18100${String(++asked).padStart(5, "0")}.000100`
+	/** Someone asks something; when Slack is first given words of the answer. */
+	const askIn = async ({
+		channel = "DBENCH",
+		person = me,
+		thread,
+		text = "How is it?",
+	}: {
+		channel?: string
+		person?: typeof me
+		thread?: string
+		text?: string
+	} = {}) => {
+		const ts = newTs()
+		if (thread) replies.set(thread, [...(replies.get(thread) ?? []), ts])
+		const root = thread ?? ts
 		const first = next(
 			(method, args) =>
 				/^chat\.(startStream|postMessage)$/.test(method) &&
-				args.thread_ts === ts,
+				args.thread_ts === root,
 		)
 		const done = next(method => method === "chat.stopStream")
 		const idle = next(
 			(method, args) =>
 				method === "agents.sessions.setStatus" &&
-				args.status === "active",
+				args.status === "active" &&
+				args.thread_ts === root,
 		)
-		await onMessage({
-			message: {
-				ts,
-				user: me.userId,
-				channel: "DBENCH",
-				channel_type: "im",
-				text: "How is it?",
-			},
-			client,
-			context: { teamId: TEAM },
-		})
+		const message = {
+			ts,
+			...(thread ? { thread_ts: thread } : {}),
+			user: person.userId,
+			channel,
+			text,
+		}
+		const context = { teamId: person.teamId }
+		if (channel.startsWith("D"))
+			await onMessage({
+				message: { ...message, channel_type: "im" },
+				client,
+				context,
+			})
+		else
+			await events.get("app_mention")!({
+				event: { ...message, text: `<@${BOT}> ${text}` },
+				client,
+				context,
+			})
 		const times = { first: await first, done: await done }
 		await idle
 		finished.push(times.done)
 		return times.first
 	}
-	await ask()
+	/** As after a while without anything from them: nothing is kept ready in the container. */
+	const breakOff = async () => {
+		await settle()
+		await Bun.$`docker exec ${await containers.ensureContainer(config, me.teamId, me.userId)} pkill -f /runtime/inside/`
+			.quiet()
+			.nothrow()
+		await settle()
+	}
+	await askIn()
 	await settle()
 	finished.length = 0
-	await measure("DM → first words in Slack", 15, ask, settle)
+	await measure("DM → first words in Slack", 15, () => askIn(), settle)
 	record("DM → finished answer", "ms", finished)
+	await breakOff()
+	await measure("DM after a break → first words", 5, () => askIn(), breakOff)
+	const conversation = newTs()
+	await askIn({ thread: conversation })
+	await settle()
+	await measure(
+		"DM follow-up in a thread → first words",
+		10,
+		() => askIn({ thread: conversation }),
+		settle,
+	)
+	await askIn({ channel: "C1000" })
+	await settle()
+	await measure(
+		"Channel mention → first words",
+		10,
+		() => askIn({ channel: "C1000" }),
+		settle,
+	)
+	const together: number[] = []
+	await Promise.all(
+		people.map(person => askIn({ person, channel: `D${person.userId}` })),
+	)
+	await settle()
+	await measure(
+		"12 DMs at once, 3 people → all have first words",
+		5,
+		async () => {
+			const all = await Promise.all(
+				Array.from({ length: 12 }, (_, i) =>
+					askIn({
+						person: people[i % 3]!,
+						channel: `D${people[i % 3]!.userId}`,
+					}),
+				),
+			)
+			together.push(...all)
+			return Math.max(...all)
+		},
+		settle,
+	)
+	record("12 DMs at once, 3 people → first words, each", "ms", together)
+	finished.length = 0
+	await measure(
+		"Answer of 4,000 pieces, written at once → finished",
+		5,
+		async () => {
+			await askIn({ text: "Write it all out" })
+			return finished.at(-1)!
+		},
+		settle,
+	)
 
 	const published = () => next(method => method === "views.publish")
 	const openHome = (person: (typeof people)[number]) =>

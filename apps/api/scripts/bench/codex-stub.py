@@ -39,6 +39,11 @@ for line in sys.stdin:
     if method == "turn/start":
         base = {"threadId": params["threadId"]}
         text = "The benchmark answer is ready."
-        send({"method": "item/agentMessage/delta", "params": {**base, "itemId": "a", "delta": text}})
+        # As a model writes a long answer: a word or so at a time.
+        long = "Write it all out" in json.dumps(params["input"])
+        words = [f"word {n} " for n in range(4000)] if long else [text]
+        text = "".join(words)
+        for word in words:
+            send({"method": "item/agentMessage/delta", "params": {**base, "itemId": "a", "delta": word}})
         send({"method": "item/completed", "params": {**base, "item": {"id": "a", "type": "agentMessage", "text": text}}})
         send({"method": "turn/completed", "params": {**base, "turn": {"id": "bench-turn", "status": "completed", "error": None}}})

@@ -1277,16 +1277,6 @@ test("a #team key and an Everyone key of the same name stay separate, and each t
 	await Bun.$`rm -rf ${root}`.quiet()
 })
 
-test("the wrappers export shared keys per turn, not from a folder every turn shares", async () => {
-	for (const agent of ["codex", "claude", "agy", "opencode"]) {
-		const script = await Bun.file(
-			`${import.meta.dir}/../../scripts/${agent}-docker.sh`,
-		).text()
-		expect(script).toContain("share key-env")
-		expect(script).not.toContain("shared-env")
-	}
-})
-
 test("a reserved name (PATH, HOME, LD_*, CODEX_HOME, LADDU_*…) can't be shared as a key or exported from one", async () => {
 	const { client } = fakeClient({ CSALES: [KAMAL, ASHIMA] })
 	register(client)
@@ -1769,52 +1759,6 @@ test("shell control names (SHELLOPTS, BASH_*, IFS, PS1-4, UID…) can't be share
 			await keyEnv(root, shared, `${team}.${ASHIMA}.C1.1.1.0.sig`),
 		),
 	).toEqual(["TREG_API_KEY"])
-	await Bun.$`rm -rf ${root}`.quiet()
-})
-
-test("a key the shell won't take (a read-only name) is skipped; the agent still starts", async () => {
-	const root = (await Bun.$`mktemp -d`.text()).trim()
-	await Bun.write(`${root}/home/.laddu/keys/MY_KEY`, "mine", {
-		createPath: true,
-	})
-	await Bun.write(`${root}/home/.laddu/keys/UID`, "1", { createPath: true })
-	await Bun.write(`${root}/TREG_API_KEY`, "shared")
-	await Bun.write(`${root}/SHELLOPTS`, "x")
-	await Bun.write(
-		`${root}/key-env`,
-		`#!/bin/sh\necho TREG_API_KEY=${root}/TREG_API_KEY\necho SHELLOPTS=${root}/SHELLOPTS\n`,
-	)
-	await Bun.$`chmod +x ${root}/key-env`.quiet()
-	for (const agent of ["codex", "claude", "agy", "opencode"]) {
-		const script = await Bun.file(
-			`${import.meta.dir}/../../scripts/${agent}-docker.sh`,
-		).text()
-		const loops = script
-			.split("\n")
-			.reduce<{ lines: string[]; inside: boolean }>(
-				(state, line) => {
-					if (/^\s*(for key in .*keys|shared_keys=)/.test(line))
-						state.inside = true
-					if (state.inside) state.lines.push(line)
-					if (state.inside && /^\s*done &&/.test(line))
-						state.inside = false
-					return state
-				},
-				{ lines: [], inside: false },
-			)
-			.lines.join("\n")
-			.replace("/opt/laddu/runtime/bin/share key-env", `${root}/key-env`)
-		expect(loops).toContain("key-env")
-		const out =
-			await Bun.$`bash -c ${`${loops}\necho "launched $MY_KEY $TREG_API_KEY"`}`
-				.env({ ...Bun.env, HOME: `${root}/home` })
-				.nothrow()
-				.quiet()
-		expect([agent, out.stdout.toString().trim()]).toEqual([
-			agent,
-			"launched mine shared",
-		])
-	}
 	await Bun.$`rm -rf ${root}`.quiet()
 })
 

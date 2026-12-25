@@ -3,14 +3,12 @@
  * (account.ts), and the login stays in their container, in Codex's own `auth.json`: Codex calls
  * the model and refreshes the login itself, so all of Codex works, sub-agents included.
  *
- * Each turn starts a `codex app-server` in the person's container (scripts/codex-docker.sh stands
- * in for the codex binary); unlike `codex exec` it takes more input mid-turn (steering) and stops
- * a turn cleanly (app-server.ts).
+ * Each turn starts a `codex app-server` in the person's container (launch.ts); unlike `codex exec`
+ * it takes more input mid-turn (steering) and stops a turn cleanly (app-server.ts).
  */
 import type { Attribution } from "../attribution"
 import type { BotConfig } from "../config"
 import {
-	CODEX_DOCKER_WRAPPER,
 	CONTAINER_WORKDIR,
 	endInBackground,
 	ensureContainer,
@@ -18,6 +16,7 @@ import {
 	stopRun,
 } from "./containers"
 import { AppServer, asThreadItem } from "./app-server"
+import { startAgent } from "./launch"
 import { ModelCache } from "./model-cache"
 import {
 	CODEX_AUTH_ERROR_PATTERN,
@@ -28,7 +27,7 @@ import {
 import { stepTracker, type Step } from "./steps"
 import { runTool } from "./tools"
 import {
-	childEnv,
+	asked,
 	collectOutbox,
 	memoryNote,
 	newTurnId,
@@ -76,8 +75,12 @@ export async function openCodex(
 	const container = await ensureContainer(config, user.teamId, user.userId)
 	signal?.throwIfAborted()
 	const server = new AppServer(
-		[CODEX_DOCKER_WRAPPER, "app-server", ...configArgs(overrides)],
-		childEnv({ LADDU_CONTAINER: container, ...env }),
+		startAgent(
+			container,
+			"codex",
+			["app-server", ...configArgs(overrides)],
+			env,
+		),
 	)
 	const cancel = () => {
 		server.close()
@@ -106,8 +109,7 @@ export async function openCodex(
 		// the user's container can otherwise survive a failed initialization and
 		// keep Codex's thread writer lock for the next request.
 		if (env.LADDU_TURN)
-			if (env.LADDU_TURN)
-				await stopRun(container, env.LADDU_TURN).catch(() => {})
+			await stopRun(container, env.LADDU_TURN).catch(() => {})
 		throw error
 	} finally {
 		signal?.removeEventListener("abort", cancel)
@@ -522,7 +524,7 @@ export function codexFastTier(
 
 export async function runCodexTurn(options: TurnOptions): Promise<TurnResult> {
 	options.signal?.throwIfAborted()
-	const { config, input, slack } = options
+	const { config, slack } = options
 	const track = stepTracker(
 		step => options.onStep?.(step),
 		todos => options.onTodos?.(todos),
@@ -568,7 +570,6 @@ export async function runCodexTurn(options: TurnOptions): Promise<TurnResult> {
 		throw error
 	}
 	const { saveFile, outbox, listOutbox, memory } = workspace
-	options.onOutbox?.(outbox)
 
 	// The CLI reads image paths itself, so files must exist where it runs (inside the container).
 	const attach = async (files: TurnFile[]) => {
@@ -635,6 +636,8 @@ export async function runCodexTurn(options: TurnOptions): Promise<TurnResult> {
 					}
 				: threadParams,
 		)
+		const { input, files: attached = [] } = await asked(options)
+		options.onOutbox?.(outbox)
 		threadId = opened.thread.id
 		options.onThread?.(threadId)
 		const modelId = opened.model || config.model || undefined
@@ -654,7 +657,7 @@ export async function runCodexTurn(options: TurnOptions): Promise<TurnResult> {
 		options.onAttribution?.(attribution)
 		options.signal?.throwIfAborted()
 
-		const { note, images } = await attach(options.files ?? [])
+		const { note, images } = await attach(attached)
 		const recalled = memoryNote(memory)
 		const notes = [note, outboxNote(outbox)].filter(Boolean)
 

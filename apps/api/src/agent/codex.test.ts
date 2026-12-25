@@ -11,6 +11,9 @@ import {
 } from "./codex"
 import type { Step } from "./steps"
 
+const run = (command: string[], env: Record<string, string> = {}) =>
+	Bun.spawn(command, { env, stdin: "pipe", stdout: "pipe", stderr: "pipe" })
+
 test("codexRetryNotice surfaces 429 rate limits with retry attempt and raw details", () => {
 	expect(
 		codexRetryNotice({
@@ -327,12 +330,11 @@ test("codexRetryTracker deduplicates stderr and JSON-RPC notices while preservin
 test("AppServer.listenStderr streams stderr lines without duplicating unterminated EOF text", async () => {
 	const lines: string[] = []
 	const server = new AppServer(
-		[
+		run([
 			"sh",
 			"-c",
 			"printf 'first line\\nsecond ' >&2; sleep 0.02; printf 'line\\nlast line' >&2; exit 1",
-		],
-		{},
+		]),
 	)
 	const unlisten = server.listenStderr(line => lines.push(line))
 	const pending = server.request("ping", {}).catch((e: Error) => e.message)
@@ -388,8 +390,9 @@ test.each(["answer", "empty", "auth", "usage"] as const)(
 	"Codex app-server fixture handles %s turn lifecycle",
 	async mode => {
 		const server = new AppServer(
-			[Bun.argv[0]!, "-e", CODEX_LIFECYCLE_FIXTURE],
-			{ FIXTURE_MODE: mode },
+			run([Bun.argv[0]!, "-e", CODEX_LIFECYCLE_FIXTURE], {
+				FIXTURE_MODE: mode,
+			}),
 		)
 		const events: { method: string; params: Record<string, unknown> }[] = []
 		const unlisten = server.listen(event => events.push(event))
@@ -447,8 +450,9 @@ test.each(["answer", "empty", "auth", "usage"] as const)(
 
 test("Codex app-server fixture can interrupt and resume a thread", async () => {
 	const server = new AppServer(
-		[Bun.argv[0]!, "-e", CODEX_LIFECYCLE_FIXTURE],
-		{ FIXTURE_MODE: "empty" },
+		run([Bun.argv[0]!, "-e", CODEX_LIFECYCLE_FIXTURE], {
+			FIXTURE_MODE: "empty",
+		}),
 	)
 	try {
 		await server.request("initialize", {})

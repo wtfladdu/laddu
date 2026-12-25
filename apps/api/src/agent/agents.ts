@@ -17,7 +17,13 @@ import {
 import { beforeTurn, trackTurn } from "./shared"
 import { withSlot } from "./slots"
 import type { BotConfig } from "../config"
-import type { ModelOption, TurnOptions, TurnResult, TurnUser } from "./turn"
+import {
+	AudienceChangedError,
+	type ModelOption,
+	type TurnOptions,
+	type TurnResult,
+	type TurnUser,
+} from "./turn"
 
 export type AgentId = "codex" | "claude" | "agy" | "opencode"
 
@@ -77,7 +83,14 @@ export const isAgent = (value: unknown): value is AgentId =>
 export function runTurn(options: TurnOptions): Promise<TurnResult> {
 	// Every turn (in a thread, scheduled, an automation) is tracked, so revoking a key it could
 	// read stops it.
-	return trackTurn(options.user, options.signal, async signal => {
+	const unread = new AbortController()
+	// It can't be read, or there's nothing to answer: over, also while it waits for a slot.
+	options.reading?.catch(error => unread.abort(error))
+	const signals = [options.signal, options.reading && unread.signal].filter(
+		signal => signal !== undefined,
+	)
+	const either = signals.length > 1 ? AbortSignal.any(signals) : signals[0]
+	return trackTurn(options.user, either, async signal => {
 		await beforeTurn(options.user, options.slack?.keyChoice)
 		signal.throwIfAborted()
 		return withSlot(
@@ -99,7 +112,22 @@ export function runTurn(options: TurnOptions): Promise<TurnResult> {
 					}),
 			},
 			() => {
-				const run = AGENTS[options.config.agent].runTurn
+				const agent = AGENTS[options.config.agent]
+				const run = (turn: TurnOptions) =>
+					agent.runTurn(turn).catch(error => {
+						if (!(error instanceof AudienceChangedError))
+							throw error
+						// That run ended without being asked anything. All of what was read replaces what
+						// was expected, also an audience that isn't known.
+						const { input, files, audience } = error.asked
+						return agent.runTurn({
+							...turn,
+							input,
+							files,
+							audience,
+							reading: undefined,
+						})
+					})
 				const { slack, user } = options
 				if (!slack) return run({ ...options, signal })
 				return withReaction(

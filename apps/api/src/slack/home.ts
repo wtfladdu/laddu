@@ -10,7 +10,9 @@
 import type { App, types } from "@slack/bolt"
 import type { BotConfig } from "../config"
 import { codexAccount, signIn, signOut, useCodexKey } from "../agent/account"
+import { onAccountChange } from "../agent/account-cache"
 import { AGENTS, isAgent } from "../agent/agents"
+import { warmUp } from "../agent/containers"
 import {
 	AGY_KEY,
 	agyAccount,
@@ -619,11 +621,12 @@ async function connectionsSection(
 ): Promise<Block[]> {
 	const connect = (value: string) =>
 		button("Connect", "home_connect", value, { style: "primary" })
-	// Each starts a process in their container, so they're asked together.
+	// Each may start a process in their container, so they're asked together. What was last known does:
+	// this page is redrawn if it turns out to have changed (onAccountChange).
 	const [account, claude, agy] = await Promise.all([
-		codexAccount(config, person).catch(() => null),
-		claudeAccount(config, person).catch(() => null),
-		agyAccount(config, person).catch(() => null),
+		codexAccount(config, person, undefined, true).catch(() => null),
+		claudeAccount(config, person, undefined, true).catch(() => null),
+		agyAccount(config, person, undefined, true).catch(() => null),
 	])
 	const rows: Block[] = [
 		row(
@@ -1890,8 +1893,19 @@ export function registerHome(app: App, given: Deps) {
 	deps = given
 	const { config, agentSessions, automations, isAllowed } = given
 
+	// A sign-in turned out to have changed since their page was drawn.
+	onAccountChange(person => {
+		if (tabs.get(personKey(person)) !== "settings") return
+		refreshHome(app.client, person).catch(error =>
+			console.warn("[home] couldn't publish", error),
+		)
+	})
+
 	app.event("app_home_opened", async ({ event, client, context: ctx }) => {
-		if (event.tab !== "home" || !isAllowed(event.user)) return
+		if (!isAllowed(event.user)) return
+		// They opened the app: next comes a look at this page or a message, and both use their container.
+		void warmUp(config, ctx.teamId!, event.user).catch(() => {})
+		if (event.tab !== "home") return
 		await refreshHome(
 			client,
 			{ teamId: ctx.teamId!, userId: event.user },

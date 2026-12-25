@@ -15,7 +15,7 @@ import {
 	MAX_CONTINUATIONS,
 	resolveContinuationFiles,
 } from "../agent/continuation"
-import type { Steer, TurnResult } from "../agent/turn"
+import type { Asked, Steer, TurnResult } from "../agent/turn"
 import { codexAccount, signIn } from "../agent/account"
 import { agyAccount, signInAgy } from "../agent/agy"
 import { claudeAccount, signInClaude } from "../agent/claude"
@@ -41,12 +41,15 @@ import {
 } from "../sessions"
 import {
 	buildTurnInput,
+	expectedAudience,
+	justArrived,
 	slackDestination,
 	SKIP,
 	steerInput,
 	threadMembers,
 	userName,
 	userTimezone,
+	type ArrivedMessage,
 	type Trigger,
 	type TurnInput,
 } from "./context"
@@ -370,12 +373,23 @@ async function react(
 	)
 }
 
+/** Reading a turn's messages showed there's nothing for the agent to do; `end` closes the reply. */
+class NothingToAnswer extends Error {
+	constructor(readonly end: () => Promise<unknown>) {
+		super("Nothing to answer")
+	}
+}
+
 async function handle(
 	client: WebClient,
 	config: BotConfig,
 	botUserId: string,
 	trigger: Trigger,
-	options?: { skipDedupe?: boolean; retry?: EngineRetry },
+	options?: {
+		skipDedupe?: boolean
+		retry?: EngineRetry
+		arrived?: ArrivedMessage
+	},
 ) {
 	if (!options?.skipDedupe && !firstDelivery(trigger)) return
 	const retry = options?.retry
@@ -549,8 +563,11 @@ async function handle(
 			)
 				return
 			const recovery = interrupted?.checkpoint
+			// Read back from Slack after all if the turn has to start over.
+			let arrived = retry || interrupted ? undefined : options?.arrived
 			const readInput = () =>
 				buildTurnInput({
+					arrived,
 					client,
 					trigger,
 					session: nudge ? undefined : session,
@@ -744,7 +761,7 @@ async function handle(
 				currentAttribution = next
 				setTurnAttribution(turnTarget, next)
 			}
-			let turn: TurnInput
+			let turn!: TurnInput
 			// Messages added to this turn while it runs (steerInto).
 			const steered: Steered = {
 				seen: newerTs(session?.lastSeenTs, trigger.ts),
@@ -767,76 +784,97 @@ async function handle(
 			const findingTimezone = userTimezone(client, trigger.userId)
 			let result: TurnResult
 			for (let attempt = 1; ; attempt++) {
+				let reading: Promise<Asked> | undefined
 				try {
 					agent.signal.throwIfAborted()
 					subturnSteps = 0
 					resetTextGuard()
-					// Rebuilt each attempt: after a thread reset the fresh thread needs the whole conversation.
-					turn =
-						retryInput ??
-						(attempt === 1 ? nudgeInput : undefined) ??
-						(await readInput())
-					if (interrupted) {
-						const blocked = blockedReason(interrupted)
-						if (
-							blocked ||
-							!recovery ||
-							recovery.audience !== turn.audience ||
-							!turn.recoveryVerified ||
-							!turn.sourceVersion ||
-							turn.empty ||
-							hasOpenApproval(key) ||
-							hasOpenQuestion(key) ||
-							hasPendingSignIn(key) ||
-							askedForKey(turnTarget, interrupted.startedAt)
-						) {
-							await reply.fail(blocked ?? cannotResume)
-							return
-						}
-					}
-					if (isPlainMessageTrigger(trigger) && turn.empty) {
-						await reply.discard()
-						return
-					}
-					const files = await downloadAttachments(
-						config.slackBotToken,
-						turn.attachments,
-						turn.attachments.length ? await userToken(user) : null,
-					)
-					const input = [await nameNote(user), turn.text]
-						.filter(Boolean)
-						.join("\n\n")
-					if (retry && !isCurrentRetryRequest(retryRequest)) {
-						await reply.discard()
-						return await retry.explain(staleRetry)
-					}
-					sourceVersion = turn.sourceVersion
 					const threadId = recovery
 						? recovery.agent === personal.agent
 							? recovery.threadId
 							: undefined
 						: session?.threadId
-					await beginCheckpoint(inflightKey, {
-						sourceTs: trigger.ts,
-						sourceVersion,
-						...recovery,
-						agent: personal.agent,
-						audience: turn.audience ?? "unknown",
-						threadId,
-					})
-					checkpointed = true
+					// Everything Slack has on it, and the checks on that. Until this is done the agent is
+					// told nothing (asked() in agent/turn.ts).
+					const read = async () => {
+						// Rebuilt each attempt: after a thread reset the fresh thread needs the whole conversation.
+						turn =
+							retryInput ??
+							(attempt === 1 ? nudgeInput : undefined) ??
+							(await readInput())
+						if (interrupted) {
+							const blocked = blockedReason(interrupted)
+							if (
+								blocked ||
+								!recovery ||
+								recovery.audience !== turn.audience ||
+								!turn.recoveryVerified ||
+								!turn.sourceVersion ||
+								turn.empty ||
+								hasOpenApproval(key) ||
+								hasOpenQuestion(key) ||
+								hasPendingSignIn(key) ||
+								askedForKey(turnTarget, interrupted.startedAt)
+							)
+								throw new NothingToAnswer(() =>
+									reply!.fail(blocked ?? cannotResume),
+								)
+						}
+						if (isPlainMessageTrigger(trigger) && turn.empty)
+							throw new NothingToAnswer(() => reply!.discard())
+						const files = await downloadAttachments(
+							config.slackBotToken,
+							turn.attachments,
+							turn.attachments.length
+								? await userToken(user)
+								: null,
+						)
+						const input = [await nameNote(user), turn.text]
+							.filter(Boolean)
+							.join("\n\n")
+						if (retry && !isCurrentRetryRequest(retryRequest))
+							throw new NothingToAnswer(async () => {
+								await reply!.discard()
+								await retry.explain(staleRetry)
+							})
+						sourceVersion = turn.sourceVersion
+						await beginCheckpoint(inflightKey, {
+							sourceTs: trigger.ts,
+							sourceVersion,
+							...recovery,
+							agent: personal.agent,
+							audience: turn.audience ?? "unknown",
+							threadId,
+						})
+						checkpointed = true
+						return { input, files, audience: turn.audience }
+					}
+					reading = read()
+					// Looked at below, also when the turn ends before it.
+					reading.catch(() => {})
 					const timezone = await findingTimezone
+					// Reading takes Slack a while: an ordinary turn's agent starts meanwhile, for the audience
+					// this place had last time.
+					const expected =
+						attempt === 1 &&
+						!retry &&
+						!interrupted &&
+						!nudge &&
+						!arrived
+							? expectedAudience(trigger.channel, trigger.isDm)
+							: undefined
+					const asked = expected
+						? { input: "", audience: expected, reading }
+						: await reading
 					agent.signal.throwIfAborted()
 					result = await runTurn({
 						signal: agent.signal,
 						config: personal,
 						user,
-						audience: turn.audience,
 						threadId,
 						onThread,
 						onOutbox,
-						input,
-						files,
+						...asked,
 						slack: {
 							channel: trigger.channel,
 							threadTs,
@@ -852,12 +890,25 @@ async function handle(
 						onAttribution,
 						onSteerable,
 					})
+					await reading
 					replaySafe = false
 					clearUsagePause(user, personal.agent)
 					clearTurnRetry()
 					break
-				} catch (error) {
+				} catch (ended) {
+					// Nothing below may run while it's still being read, and what went wrong there explains
+					// more than the agent it ended.
+					const unread = await reading?.then(
+						() => undefined,
+						(error: unknown) => error,
+					)
+					const error = unread ?? ended
+					if (error instanceof NothingToAnswer) {
+						await error.end()
+						return
+					}
 					if (agent.signal.aborted) throw error
+					arrived = undefined
 					const failure = classify(error)
 					console.error(
 						`[${key}] attempt ${attempt} failed (${failure.kind}):`,
@@ -1851,15 +1902,21 @@ export function registerHandlers(
 			})
 			return
 		}
-		void handle(client, config, botUserId, {
-			channel: message.channel,
-			ts: message.ts,
-			threadTs,
-			isDm: message.channel_type === "im",
-			teamId: context.teamId!,
-			userId: message.user,
-			text: message.text,
-		})
+		void handle(
+			client,
+			config,
+			botUserId,
+			{
+				channel: message.channel,
+				ts: message.ts,
+				threadTs,
+				isDm: message.channel_type === "im",
+				teamId: context.teamId!,
+				userId: message.user,
+				text: message.text,
+			},
+			{ arrived: justArrived(message) },
+		)
 	})
 
 	// Reacting with the trigger emoji to a user message asks laddu to handle that message.

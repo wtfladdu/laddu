@@ -19,6 +19,12 @@ async function ask(path: string, method = "GET"): Promise<Response | null> {
 	}).catch(() => null)
 }
 
+/** The environment for `docker` commands that stay open: this process's, minus its Slack secrets. */
+export const dockerEnv = () =>
+	Object.fromEntries(
+		Object.entries(Bun.env).filter(([name]) => !name.startsWith("SLACK_")),
+	)
+
 export type ContainerState = { id: string; name: string; startedAt: string }
 
 /** The container with this ID while it's running, or null. */
