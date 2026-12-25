@@ -8,6 +8,8 @@ import { runnerOf } from "./channel-sharing"
 import { registerRevisionCard } from "./revision-card"
 import { decideJobRevision, shareJob } from "./shared-schedules"
 import type { SlackForms } from "./forms"
+import { firstJobEnded, registerOnboarding, startFirstJob } from "./onboarding"
+import { collectMessage } from "./proactive"
 import type { BotConfig } from "../config"
 import { runTurn } from "../agent/agents"
 import {
@@ -146,6 +148,7 @@ import {
 	describeWhen,
 	willRetry,
 	type Job,
+	type RunHooks,
 	type RunOutcome,
 } from "../scheduler"
 
@@ -484,6 +487,7 @@ async function handle(
 		let sourceVersion: string | undefined
 		let interruption: Interruption | undefined
 		let checkpointed = false
+		let answered = false
 		const saveProgress = (update: Parameters<typeof updateCheckpoint>[1]) =>
 			updateCheckpoint(inflightKey, update).catch(() => {})
 		const onOutbox = (path: string) =>
@@ -1145,6 +1149,8 @@ async function handle(
 					.join(" · ")
 				await reply.finish(answer.text, footer || undefined)
 			}
+			// Waiting for a sign-in isn't a result yet, nor is a reaction.
+			answered = !only && !hasPendingSignIn(key, turnStarted)
 			void afterTurn(
 				config,
 				{ teamId: trigger.teamId, userId: trigger.userId },
@@ -1409,6 +1415,11 @@ async function handle(
 				agent.signal.aborted ? undefined : interruption,
 			).catch(() => {})
 			finishEngineRetryRequest(retryRequest)
+			if (trigger.firstJob)
+				await firstJobEnded(client, config, trigger, answered).catch(
+					error =>
+						console.warn("[onboarding] couldn't carry on", error),
+				)
 		}
 	})
 }
@@ -1550,6 +1561,15 @@ export function registerHandlers(
 		}),
 	)
 
+	// A new person's welcome and the first job they pick from it.
+	const onboarding = {
+		config,
+		isAllowed,
+		start: (trigger: Trigger) =>
+			handle(app.client, config, botUserId, trigger),
+	}
+	registerOnboarding(app, onboarding)
+
 	// Answers to `slack ask`, and decisions on risky actions: a turn of their own, or into theirs if
 	// one is running here.
 	const answer = (
@@ -1636,6 +1656,12 @@ export function registerHandlers(
 			)
 			return true
 		}
+		if (entry.firstJob) {
+			void startFirstJob(app.client, onboarding, entry.person).catch(
+				error => console.warn("[onboarding] couldn't resume", error),
+			)
+			return true
+		}
 		void handle(
 			app.client,
 			config,
@@ -1699,6 +1725,15 @@ export function registerHandlers(
 				} catch (error) {
 					console.error(`[slack rules] ${name} failed`, error)
 				}
+				if (name === "message")
+					await collectMessage(
+						app.client,
+						context.teamId!,
+						event as unknown as Record<string, unknown>,
+						isAllowed,
+					).catch(error =>
+						console.error("[inbox] couldn't collect", error),
+					)
 			})
 		features.forms.register(
 			app,
@@ -2068,10 +2103,10 @@ export function scheduledRunner(
 	options: { sleep?: (ms: number) => Promise<void> } = {},
 ) {
 	const sleep = options.sleep ?? (ms => Bun.sleep(ms))
-	const run = async (job: Job): Promise<RunOutcome> => {
+	const run = async (job: Job, hooks: RunHooks = {}): Promise<RunOutcome> => {
 		// A shared task runs as its runner (shared-schedules.ts picks them), on their plan.
 		const user = { teamId: job.teamId, userId: runnerOf(job) }
-		const label = `_:alarm_clock: ${job.name}_`
+		const label = hooks.label ?? `_:alarm_clock: ${job.name}_`
 		const target = await jobTarget(client, job)
 		const direct = directReplies(target)
 		const { audience } = await slackDestination(client, target.channel)
@@ -2082,13 +2117,15 @@ export function scheduledRunner(
 					? "in the channel"
 					: "in the thread where it was set up"
 		const requester = await userName(client, job.userId)
-		const input = [
-			`Scheduled task "${job.name}", set up by ${requester} (<@${job.userId}>) on ${job.createdAt.slice(0, 10)}; ${describeWhen(job)}.${job.shared ? ` It's shared with everyone in <#${job.channel}>; you're running it for the channel as <@${user.userId}>.` : ""}`,
-			"",
-			`Task: ${job.task}`,
-			"",
-			`Do it now. Your reply is posted ${where} as-is${job.post === "dm" ? "" : `; mention <@${job.userId}> if it's a reminder or needs their attention`}. Do not call slack send or chat.postMessage to publish the report; return the report as your final reply so laddu posts it once. If there's nothing worth posting this time (e.g. nothing changed), reply exactly [SILENT].`,
-		].join("\n")
+		const input =
+			hooks.input ??
+			[
+				`Scheduled task "${job.name}", set up by ${requester} (<@${job.userId}>) on ${job.createdAt.slice(0, 10)}; ${describeWhen(job)}.${job.shared ? ` It's shared with everyone in <#${job.channel}>; you're running it for the channel as <@${user.userId}>.` : ""}`,
+				"",
+				`Task: ${job.task}`,
+				"",
+				`Do it now. Your reply is posted ${where} as-is${job.post === "dm" ? "" : `; mention <@${job.userId}> if it's a reminder or needs their attention`}. Do not call slack send or chat.postMessage to publish the report; return the report as your final reply so laddu posts it once. If there's nothing worth posting this time (e.g. nothing changed), reply exactly [SILENT].`,
+			].join("\n")
 		let agentName: BotConfig["agent"] | undefined
 		// What this run does outside: a usage pause after any of it means it can't simply run again.
 		const scheduledKey = sessionKey(job.channel, job.threadTs, user.userId)
@@ -2108,6 +2145,7 @@ export function scheduledRunner(
 			pauseAgent: BotConfig["agent"],
 			message: string,
 		) => {
+			if (hooks.onProblem) return hooks.onProblem(message)
 			if (willRetry(job) || !shouldNotifyUsagePause(user, pauseAgent))
 				return
 			markUsagePauseNotified(user, pauseAgent)
@@ -2160,6 +2198,7 @@ export function scheduledRunner(
 					try {
 						subturnSteps = 0
 						return await runTurn({
+							signal: hooks.signal,
 							config: personal,
 							user,
 							audience,
@@ -2180,6 +2219,7 @@ export function scheduledRunner(
 							},
 						})
 					} catch (error) {
+						if (hooks.signal?.aborted) throw error
 						const failure = classify(error)
 						if (failure.resetThread) resumeId = undefined
 						if (
@@ -2204,6 +2244,8 @@ export function scheduledRunner(
 
 			clearUsagePause(user, personal.agent)
 			for (let continuations = 0; ; continuations++) {
+				// "The deploy is still incomplete" is a watch's finding, not work left undone.
+				if (hooks.read) break
 				const nudge = earlyStopContinuation({
 					text: result.text,
 					steps: subturnSteps,
@@ -2227,6 +2269,15 @@ export function scheduledRunner(
 				})
 				result = { ...next, ...resolved }
 			}
+			// Paused or removed while it ran: they don't want to hear from it any more.
+			if (hooks.signal?.aborted) return "held"
+			const read = hooks.read?.(result.text)
+			if (read)
+				result = {
+					...result,
+					text: read.text || (result.files.length ? "" : "[SILENT]"),
+				}
+			const outcome = read?.outcome ?? "done"
 			// The card is the reply while approval is outstanding. Do not post a
 			// provider's premature completion or ask again on a retry.
 			const duplicate = direct.matches(result.text)
@@ -2239,7 +2290,7 @@ export function scheduledRunner(
 			console.log(
 				`[scheduler] ${job.id} "${job.name}" ran${silent ? " (silent)" : ""}`,
 			)
-			if (silent) return "done"
+			if (silent) return outcome
 			const footer = showAttribution
 				? formatAttribution(result.attribution ?? currentAttribution)
 				: undefined
@@ -2267,8 +2318,9 @@ export function scheduledRunner(
 				messages: `[scheduled] ${job.task}`,
 				reply: result.text,
 			}).catch(() => {})
-			return "done"
+			return outcome
 		} catch (error) {
+			if (hooks.signal?.aborted) return "held"
 			const failure =
 				error instanceof TurnFailed ? error.failure : classify(error)
 			console.error(
@@ -2296,7 +2348,8 @@ export function scheduledRunner(
 				}
 				return "paused"
 			}
-			if (!willRetry(job))
+			if (hooks.onProblem) hooks.onProblem(failure.message)
+			else if (!willRetry(job))
 				await postTo(
 					client,
 					target,

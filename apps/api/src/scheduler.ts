@@ -6,6 +6,8 @@
  */
 import { paths } from "./config"
 import { readJson, writeJsonPrivate } from "./files"
+import { emptyInbox } from "./inbox"
+import { MAX_WATCHES, type Proactive } from "./proactive"
 import { runnerOf, sameSchedule, type Sharing } from "./slack/channel-sharing"
 
 export type Job = {
@@ -35,6 +37,8 @@ export type Job = {
 	 * time, or as soon as someone opts in or takes over. Holding doesn't use its retries.
 	 */
 	waitUntil?: string
+	/** A bounded watch, or the check of their event inbox (proactive.ts); missing: an ordinary task. */
+	proactive?: Proactive
 } & Sharing & {
 		/** Recent runs of a shared schedule, so channel members can see its history. */
 		runs?: { at: string; outcome: RunOutcome; runner: string }[]
@@ -58,12 +62,30 @@ async function load(): Promise<Job[]> {
 	return jobs
 }
 
+/** Proactive runs going on now, by job: pausing or removing the job stops them, wherever it's done. */
+const live = new Map<string, AbortController>()
+
+/** Registers a run so it stops with its job; `end` when it's over. */
+export function liveRun(id: string) {
+	const run = new AbortController()
+	live.set(id, run)
+	return {
+		signal: run.signal,
+		end: () => void (live.get(id) === run && live.delete(id)),
+	}
+}
+export const stopRun = (id: string) => live.get(id)?.abort()
+
 /** Applies a change to the job list and saves it, one change at a time. */
 function change<T>(apply: (all: Job[]) => T): Promise<T> {
 	const next = chain.then(async () => {
 		const all = await load()
 		const result = apply(all)
 		await writeJsonPrivate(file, all)
+		for (const [id, run] of live) {
+			const job = all.find(job => job.id === id)
+			if (!job || job.paused) run.abort()
+		}
 		return result
 	})
 	chain = next.catch(() => {})
@@ -321,6 +343,19 @@ export function addJob(
 			).length >= MAX_JOBS_PER_USER
 		)
 			return `You already have ${MAX_JOBS_PER_USER} scheduled tasks; remove one first.`
+		const { proactive } = job
+		if (proactive) {
+			const same = all.filter(
+				other =>
+					other.teamId === job.teamId &&
+					other.userId === job.userId &&
+					other.proactive?.kind === proactive.kind,
+			).length
+			if (proactive.kind === "watch" && same >= MAX_WATCHES)
+				return `You already have ${MAX_WATCHES} watches; stop one first.`
+			if (proactive.kind === "inbox" && same)
+				return "Their inbox is already on."
+		}
 		const created: Job = {
 			...job,
 			id: crypto.randomUUID().slice(0, 8),
@@ -331,27 +366,44 @@ export function addJob(
 	})
 }
 
-export function removeJob(
+export async function removeJob(
 	teamId: string,
 	userId: string,
 	id: string,
 ): Promise<boolean> {
-	return change(all => {
+	const removed = await change(all => {
 		const index = all.findIndex(
 			job =>
 				job.id === id && job.teamId === teamId && job.userId === userId,
 		)
-		if (index >= 0) all.splice(index, 1)
-		return index >= 0
+		return index >= 0 ? all.splice(index, 1)[0]! : null
 	})
+	// Nothing collected for it is kept.
+	if (removed?.proactive?.kind === "inbox")
+		await emptyInbox({ teamId, userId })
+	return !!removed
 }
 
 /**
  * How a run went. "held": a shared task nobody eligible could run, kept for later. "partial": it
  * hit a usage or sign-in limit after it may have done something outside, so it isn't run again;
- * "paused" means it's known to have done nothing yet.
+ * "paused" means it's known to have done nothing yet. "finished": done, and it won't run again.
  */
-export type RunOutcome = "done" | "failed" | "paused" | "held" | "partial"
+export type RunOutcome =
+	"done" | "failed" | "paused" | "held" | "partial" | "finished"
+
+/** How a caller that isn't an ordinary scheduled task changes a run (see slack/proactive.ts). */
+export type RunHooks = {
+	signal?: AbortSignal
+	/** What the agent is told, in place of the scheduled-task wording. */
+	input?: string
+	/** The small line above the answer. */
+	label?: string
+	/** Reads the reply before it's posted: what to post ("" for nothing) and how the run went. */
+	read?: (reply: string) => { text: string; outcome: RunOutcome }
+	/** Hears why it failed; the run itself then posts nothing about it. */
+	onProblem?: (message: string) => void
+}
 
 /** Whether a failed run of this job will be tried again (one-offs, on the retry ladder). */
 export const willRetry = (job: Job) =>
@@ -403,6 +455,7 @@ export function settleRun(
 				},
 			].slice(-10)
 		if (timing !== undefined && timing !== timingOf(current)) return
+		if (outcome === "finished") return void remove()
 		if (outcome === "done") {
 			current.failures = 0
 			delete current.waitUntil
@@ -446,8 +499,10 @@ export function startScheduler(handlers: {
 	ranAs?: (id: string) => string | undefined
 }) {
 	const running = new Set<string>()
+	/** The same runs, each until its result is saved. */
+	const runs = new Set<Promise<void>>()
 
-	const tick = async () => {
+	const check = async () => {
 		const now = new Date()
 		const minute = now.toISOString().slice(0, 16)
 		for (const job of await load()) {
@@ -473,7 +528,7 @@ export function startScheduler(handlers: {
 						(find(all, job.id)!.lastRun = minute)
 					),
 			)
-			void handlers
+			const run = handlers
 				.run(job)
 				.catch((): RunOutcome => "failed")
 				.then(outcome =>
@@ -484,9 +539,19 @@ export function startScheduler(handlers: {
 						timing,
 					),
 				)
-				.finally(() => running.delete(job.id))
+				.catch(error =>
+					console.error("[scheduler] couldn't save a run:", error),
+				)
+				.finally(() => {
+					running.delete(job.id)
+					runs.delete(run)
+				})
+			runs.add(run)
 		}
 	}
+	/** One check at a time: a slow one would still go by its own, older minute after the next began. */
+	let last: Promise<void> = Promise.resolve()
+	const tick = () => (last = last.catch(() => {}).then(check))
 
 	const find = (all: Job[], id: string) => all.find(job => job.id === id)
 	const removeFrom = (id: string) => {
@@ -494,7 +559,7 @@ export function startScheduler(handlers: {
 		if (index >= 0) jobs!.splice(index, 1)
 	}
 
-	setInterval(
+	const timer = setInterval(
 		() =>
 			void tick().catch(error =>
 				console.error("[scheduler] tick failed:", error),
@@ -502,4 +567,10 @@ export function startScheduler(handlers: {
 		TICK_MS,
 	)
 	void tick().catch(error => console.error("[scheduler] tick failed:", error))
+	return {
+		tick,
+		/** Once every run going on now has ended and is saved. */
+		settled: async () => void (await Promise.all(runs)),
+		stop: () => clearInterval(timer),
+	}
 }

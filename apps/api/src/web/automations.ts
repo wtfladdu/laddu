@@ -21,6 +21,9 @@ import {
 	visibleSharedJobs,
 } from "../slack/shared-schedules"
 import { type Job, listJobs, nextRun } from "../scheduler"
+import { controls, quietOf, runsToday, setQuiet } from "../proactive"
+import { userTimezone } from "../slack/context"
+import { describeProactive, pauseProactive } from "../slack/proactive"
 import { logoFinder, setLogo } from "../logos"
 import { channelMembers } from "../slack/shares"
 import { answering, type Deps, namesOf, Problem, strings } from "./api"
@@ -201,7 +204,10 @@ async function overview(deps: Deps, person: Person) {
 										: /$^/,
 									"",
 								)
-						: `${inWords(item)}, in ${channel}`,
+						: item.proactive
+							? await plain(deps, describeProactive(item), nameOf)
+							: `${inWords(item)}, in ${channel}`,
+				proactive: (kind === "job" && item.proactive?.kind) || null,
 				next: next?.toISOString() ?? null,
 				text:
 					(kind === "job"
@@ -215,7 +221,8 @@ async function overview(deps: Deps, person: Person) {
 				shareable:
 					item.userId === person.userId &&
 					/^[CG]/.test(item.channel) &&
-					(kind === "rule" || item.post !== "dm"),
+					(kind === "rule" ||
+						(item.post !== "dm" && !item.proactive)),
 				shared: !!item.shared,
 				mine: item.userId === person.userId,
 				canEdit: canMaintain(item, person.userId),
@@ -344,6 +351,22 @@ const simple = (operation: string) =>
 export const automationsApi = answering("automations", {
 	get: {
 		"": overview,
+		/** Their one switch for watches and inbox checks, quiet hours, and what laddu did lately. */
+		async proactive({ config, client }, person) {
+			const limit = config.proactiveDailyRuns
+			const mine = await controls(person)
+			const timezone = await userTimezone(client, person.userId)
+			return {
+				available: limit > 0,
+				on: !mine.paused,
+				quiet: mine.quiet
+					? `${mine.quiet.from}-${mine.quiet.to}`
+					: "off",
+				used: runsToday(mine, timezone, limit),
+				limit,
+				log: (mine.log ?? []).slice(-30).reverse(),
+			}
+		},
 		/** Who could edit one: people in its channel. */
 		async people(deps, person, query) {
 			const item = (await found(deps, person)).find(
@@ -360,6 +383,16 @@ export const automationsApi = answering("automations", {
 		},
 	},
 	post: {
+		proactive: action(async (_deps, person, input) => {
+			if (typeof input.on === "boolean")
+				await pauseProactive(person, !input.on)
+			if (typeof input.quiet === "string") {
+				const quiet = quietOf(input.quiet)
+				if (!quiet && input.quiet !== "off")
+					throw new Problem("Those hours don’t work.")
+				await setQuiet(person, quiet)
+			}
+		}),
 		toggle: action((deps, person, input) => {
 			const { kind, id } = target(input)
 			return manage(deps, person, kind, id, {

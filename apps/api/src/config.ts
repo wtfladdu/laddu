@@ -212,6 +212,8 @@ export function loadBotConfig() {
 		contextMessages: Number(optional("CONTEXT_MESSAGES", "20")),
 		/** Every this many turns per person, a background Codex run updates their memory; 0 turns it off. */
 		memoryReviewEvery: Number(optional("MEMORY_REVIEW_EVERY", "3")),
+		/** Most watch and inbox checks one person's laddu runs a day (slack/proactive.ts); 0 turns them off. */
+		proactiveDailyRuns: whole("PROACTIVE_DAILY_RUNS", 48),
 		/**
 		 * Microsoft (Azure DevOps and Microsoft 365), per person: an Entra app registration's client
 		 * ID, with public client flows on. Unset: those integrations are off. The AZURE_DEVOPS_*

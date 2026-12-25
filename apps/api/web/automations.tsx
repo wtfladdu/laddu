@@ -3,8 +3,10 @@ import {
 	ArrowLeftIcon,
 	CalendarClockIcon,
 	CircleAlertIcon,
+	EyeIcon,
 	FileIcon,
 	HashIcon,
+	InboxIcon,
 	LinkIcon,
 	MessageSquareIcon,
 	FileTextIcon,
@@ -43,6 +45,13 @@ import { MarkdownEditor } from "./markdown-editor"
 import { NothingIn, type Tab, Tabs } from "./tabs"
 import { Button } from "./ui/button"
 import { DropdownMenuItem, DropdownMenuSeparator } from "./ui/dropdown-menu"
+import {
+	Select,
+	SelectContent,
+	SelectItem,
+	SelectTrigger,
+	SelectValue,
+} from "./ui/select"
 import { Switch } from "./ui/switch"
 
 type Item = {
@@ -53,6 +62,7 @@ type Item = {
 	event: string | null
 	when: string
 	next: string | null
+	proactive: "watch" | "inbox" | null
 	text: string | null
 	on: boolean
 	channel: string
@@ -99,9 +109,117 @@ const KINDS: Record<string, [ComponentType, Tone]> = {
 }
 
 const markOf = (item: Item): [ComponentType, Tone] =>
-	item.kind === "job"
-		? [CalendarClockIcon, "purple"]
-		: (KINDS[item.event ?? ""] ?? [ZapIcon, "plain"])
+	item.proactive === "watch"
+		? [EyeIcon, "blue"]
+		: item.proactive === "inbox"
+			? [InboxIcon, "blue"]
+			: item.kind === "job"
+				? [CalendarClockIcon, "purple"]
+				: (KINDS[item.event ?? ""] ?? [ZapIcon, "plain"])
+
+type Proactive = {
+	available: boolean
+	on: boolean
+	quiet: string
+	used: number
+	limit: number
+	log: { at: string; name: string; what: string }[]
+}
+const QUIET = ["20:00-08:00", "22:00-07:00", "22:00-08:00", "23:00-07:00"]
+
+/** Watches and the inbox check together: one switch, quiet hours, and what they did. */
+function ProactiveControls({ bot }: { bot: string }) {
+	const { data, load, show } = useData<Proactive>(
+		"/api/automations/proactive",
+	)
+	const [log, setLog] = useState(false)
+	if (!data?.available) return null
+	const change = async (part: { on?: boolean; quiet?: string }) => {
+		show(now => ({ ...now, ...part }))
+		await attempt("Couldn’t change that", () =>
+			ask("/api/automations/proactive", part),
+		)
+		await load()
+	}
+	const hours = [...new Set(["off", ...QUIET, data.quiet])].map(value => ({
+		value,
+		label: value === "off" ? "None" : value.replace("-", " to "),
+	}))
+	return (
+		<section
+			aria-label="Proactive work"
+			className="bg-card grid gap-3 rounded-xl border p-4"
+		>
+			<div className="flex items-center gap-3">
+				<div className="min-w-0 flex-1">
+					<h2 className="font-medium">Watches and inbox check</h2>
+					<p className="text-muted-foreground text-[13px]">
+						{data.on
+							? `${data.used} of ${data.limit} checks used today, on your plan`
+							: `Paused. ${bot} starts nothing by itself here until you turn this on.`}
+					</p>
+				</div>
+				<Switch
+					aria-label="Watches and inbox check"
+					checked={data.on}
+					onCheckedChange={on => void change({ on })}
+				/>
+			</div>
+			<div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t pt-3">
+				<span className="text-[13px]">Quiet hours</span>
+				<Select
+					items={hours}
+					value={data.quiet}
+					onValueChange={quiet =>
+						quiet && void change({ quiet: String(quiet) })
+					}
+				>
+					<SelectTrigger size="sm" aria-label="Quiet hours">
+						<SelectValue />
+					</SelectTrigger>
+					<SelectContent>
+						{hours.map(({ value, label }) => (
+							<SelectItem key={value} value={value}>
+								{label}
+							</SelectItem>
+						))}
+					</SelectContent>
+				</Select>
+				<Button
+					variant="ghost"
+					size="sm"
+					className="ml-auto"
+					onClick={() => setLog(true)}
+				>
+					What {bot} did
+				</Button>
+			</div>
+			{log && (
+				<Panel
+					title={`What ${bot} did`}
+					about="Watches and inbox checks, newest first."
+					onClose={() => setLog(false)}
+				>
+					{data.log.length ? (
+						<ul className="grid gap-4">
+							{data.log.map((entry, index) => (
+								<li key={index}>
+									<p className="font-medium">{entry.name}</p>
+									<p className="break-words">{entry.what}</p>
+									<p className="text-muted-foreground text-[13px]">
+										{when.format(new Date(entry.at))}
+									</p>
+								</li>
+							))}
+						</ul>
+					) : (
+						<p className="text-muted-foreground">Nothing yet.</p>
+					)}
+				</Panel>
+			)}
+		</section>
+	)
+}
 
 type Draft = { name: string; text: string }
 /** Unsaved changes by automation, so looking at another page doesn't lose them. */
@@ -661,6 +779,7 @@ export function Automations({ bot, id }: { bot: string; id: string }) {
 			)}
 			{!!data?.length && (
 				<div className="grid min-w-0 gap-4">
+					<ProactiveControls bot={bot} />
 					<Tabs
 						what="automations"
 						tab={tab}

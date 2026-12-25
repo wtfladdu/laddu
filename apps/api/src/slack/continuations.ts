@@ -35,6 +35,8 @@ export type AnswerContinuation = {
 	sessionKey: string
 	asker: Asker
 	prompt: string
+	/** It was the first job they picked (onboarding.ts) that needed the account. */
+	firstJob?: boolean
 	createdAt: number
 	expiresAt: number
 }
@@ -109,7 +111,10 @@ export function rememberToolSignIn(
 	provider: ToolSignInProvider,
 	asker: Asker,
 	prompt: string,
-	ttlMs = SIGN_IN_CONTINUATION_TTL_MS,
+	{
+		ttlMs = SIGN_IN_CONTINUATION_TTL_MS,
+		firstJob = false,
+	}: { ttlMs?: number; firstJob?: boolean } = {},
 ): void {
 	const now = Date.now()
 	prune(now)
@@ -131,6 +136,7 @@ export function rememberToolSignIn(
 			threadTs: asker.threadTs,
 		},
 		prompt,
+		...(firstJob ? { firstJob } : {}),
 		createdAt: now,
 		expiresAt: now + ttlMs,
 	})

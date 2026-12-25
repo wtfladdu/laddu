@@ -5,6 +5,7 @@ import type { App } from "@slack/bolt"
 import * as tools from "../agent/tools"
 import { type BotConfig, paths } from "../config"
 import { SlackAutomations } from "../slack/automations"
+import { inboxJob, startWatch, turnOnInbox } from "../slack/proactive"
 import { resetMembers } from "../slack/shares"
 import { inWords, automationsApi } from "./automations"
 import { logosApi } from "./logos"
@@ -18,6 +19,7 @@ const leo = { teamId, userId: "ULEO11111" }
 const config = {
 	agent: "codex",
 	allowedUsers: "*",
+	proactiveDailyRuns: 48,
 	adminUserIds: new Set(),
 } as unknown as BotConfig
 const channel = "CSALES222"
@@ -35,6 +37,7 @@ const client = {
 		open: async () => ({ channel: { id: "D1" } }),
 	},
 	users: {
+		info: async () => ({ user: { real_name: "Sam", tz: "UTC" } }),
 		list: async () => ({
 			members: Object.entries({ Sam: sam, Priya: priya, Leo: leo }).map(
 				([real_name, { userId }]) => ({
@@ -307,4 +310,65 @@ test("an automation is edited on the page by its editors only, and never over a 
 		text: "Say hi.",
 		pending: { by: "Priya", text: "Say bye.", mine: true },
 	})
+})
+
+test("watches and the inbox check are listed, paused, edited and stopped like other automations", async () => {
+	const place = { channel, threadTs: "1.2" }
+	const started = await startWatch(config, sam, place, {
+		task: "Tell me when it's live.",
+		name: "Deploy",
+		timezone: "UTC",
+		watch: { every: "10m", for: "2h" },
+	})
+	if (typeof started === "string") throw new Error(started)
+	await turnOnInbox(client, config, sam, place, "UTC", {
+		channels: [channel],
+	})
+	const find = async (name: string) =>
+		(await list(sam)).find((item: { name: string }) => item.name === name)
+	const watch = await find("Deploy")
+	expect(watch).toMatchObject({
+		kind: "job",
+		proactive: "watch",
+		on: true,
+		shareable: false,
+		when: expect.stringContaining("Checks every 10 minutes until"),
+	})
+	const inbox = await find("Inbox check")
+	expect(inbox).toMatchObject({
+		proactive: "inbox",
+		when: expect.stringContaining("everything in #sales"),
+		text: expect.stringContaining("Tell me about a message when"),
+	})
+	expect(await list(priya)).toEqual([])
+
+	await call(sam, "/api/automations/toggle", { ...watch, on: false })
+	expect((await find("Deploy")).on).toBe(false)
+	await call(sam, "/api/automations/update", {
+		...inbox,
+		text: "Only deadlines.",
+	})
+	expect((await inboxJob(sam))!.task).toBe("Only deadlines.")
+	await call(sam, "/api/automations/remove", watch)
+	await call(sam, "/api/automations/remove", inbox)
+	expect(await find("Deploy")).toBeUndefined()
+	expect(await inboxJob(sam)).toBeUndefined()
+})
+
+test("the proactive switch and quiet hours are each person's own", async () => {
+	const path = "/api/automations/proactive"
+	const get = async (person: typeof sam) => (await call(person, path)).body
+	expect(await get(sam)).toMatchObject({
+		available: true,
+		on: true,
+		quiet: "off",
+		used: 0,
+		limit: 48,
+	})
+	await call(sam, path, { on: false, quiet: "22:00-08:00" })
+	expect(await get(sam)).toMatchObject({ on: false, quiet: "22:00-08:00" })
+	expect(await get(priya)).toMatchObject({ on: true, quiet: "off" })
+	expect((await call(sam, path, { quiet: "whenever" })).status).toBe(400)
+	await call(sam, path, { on: true, quiet: "off" })
+	expect(await get(sam)).toMatchObject({ on: true, quiet: "off" })
 })

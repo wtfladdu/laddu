@@ -11,6 +11,11 @@ the task to stand on its own: what to do, for whom, and what the answer should l
   schedule update <id> [--task "<new task>"] [--name "<label>"] [--at "YYYY-MM-DD HH:MM" | --cron "<cron>"]
   schedule pause|resume|history|share|unshare|takeover <id>
   schedule backup <id> on|off
+  schedule watch --task "<what to look at, and when it's over>" [--every 15m] [--for 24h] [--checks N] [--name ...] [--post thread|dm]
+  schedule inbox on [--every 30m | --digest HH:MM] [--checklist "<what matters>"] [--channel C123]...
+  schedule inbox off|status
+  schedule background status|pause|resume
+  schedule background quiet 22:00-08:00|off
   schedule maintainers <id> [--add U123]... [--remove U123]...
 
 share offers a task that posts in a channel to everyone there (they confirm on a private card
@@ -24,6 +29,11 @@ sharing, co-maintainers and backups, unlike removing and adding it again).
 Times are in the person's time zone ($LADDU_TIMEZONE). The minimum recurring interval is one
 minute: use "* * * * *" for every minute or "*/5 * * * *" for every five minutes.
 --post: this thread (default), the channel itself, or a DM.
+watch looks again and again until something happens, it runs out of time (at most 14 days) or of
+checks, then tells them and stops. inbox collects messages that mention them (and everything in the
+channels given), looks at them together, and DMs only what matches the checklist; --channel replaces
+the channels followed. background is all their watches and inbox checks together.
+
 A run that finds nothing worth saying replies exactly [SILENT] and nothing is posted.
 """
 import argparse
@@ -85,6 +95,23 @@ def main():
     backup = commands.add_parser("backup")
     backup.add_argument("id")
     backup.add_argument("state", choices=["on", "off"])
+    watch = commands.add_parser("watch")
+    watch.add_argument("--task", required=True)
+    watch.add_argument("--every", default="15m")
+    watch.add_argument("--for", dest="lasts")
+    watch.add_argument("--checks", type=int)
+    watch.add_argument("--name")
+    watch.add_argument("--post", choices=["thread", "dm"], default="thread")
+    inbox = commands.add_parser("inbox")
+    inbox.add_argument("operation", choices=["on", "off", "status"])
+    often = inbox.add_mutually_exclusive_group()
+    often.add_argument("--every")
+    often.add_argument("--digest")
+    inbox.add_argument("--checklist")
+    inbox.add_argument("--channel", action="append")
+    background = commands.add_parser("background")
+    background.add_argument("operation", choices=["status", "pause", "resume", "quiet"])
+    background.add_argument("hours", nargs="?")
     maintainers = commands.add_parser("maintainers")
     maintainers.add_argument("id")
     maintainers.add_argument("--add", action="append", default=[])
@@ -105,6 +132,30 @@ def main():
             body["at" if args.at else "cron"] = args.at or args.cron
             body["timezone"] = os.environ.get("LADDU_TIMEZONE", "UTC")
         call("POST", f"/schedule/{args.id}", body)
+    elif args.command == "watch":
+        bounds = {"every": args.every}
+        if args.lasts:
+            bounds["for"] = args.lasts
+        if args.checks is not None:
+            bounds["checks"] = args.checks
+        call("POST", "/schedule", {"task": args.task, "name": args.name, "post": args.post, "timezone": os.environ.get("LADDU_TIMEZONE", "UTC"), "watch": bounds})
+    elif args.command in ("inbox", "background") and args.operation == "status":
+        call("GET", f"/schedule/{args.command}")
+    elif args.command == "inbox":
+        body = {"operation": args.operation}
+        for key in ("every", "digest", "checklist"):
+            if getattr(args, key) is not None:
+                body[key] = getattr(args, key)
+        if args.channel:
+            body["channels"] = args.channel
+        call("POST", "/schedule/inbox", body)
+    elif args.command == "background":
+        body = {"operation": args.operation}
+        if args.operation == "quiet":
+            if not args.hours:
+                parser.error("quiet needs hours like 22:00-08:00, or off")
+            body["quiet"] = args.hours
+        call("POST", "/schedule/background", body)
     elif args.command == "backup":
         call("POST", f"/schedule/{args.id}", {"operation": "backup", "on": args.state == "on"})
     elif args.command == "maintainers":
