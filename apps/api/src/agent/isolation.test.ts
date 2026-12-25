@@ -151,6 +151,10 @@ async function exec(tool: string, args: string[], env: Record<string, string>) {
 	])
 	return { code, text: out + err }
 }
+/** Reviews start on their own after a turn. */
+async function until(done: () => boolean) {
+	for (let tries = 0; !done() && tries < 200; tries++) await Bun.sleep(5)
+}
 const finished = (channel: string, messages: string) =>
 	afterTurn({ ...config, memoryReviewEvery: 0 }, sam, {
 		channel,
@@ -304,6 +308,7 @@ test("a background review is of one conversation, and can do nothing but remembe
 	await turn(GENERAL)
 	expect(reviews).toHaveLength(0)
 	await turn(SALES)
+	await until(() => reviews.length > 0)
 	expect(reviews).toHaveLength(1)
 	expect(reviews[0]).toMatchObject({ review: SALES })
 	expect(reviews[0]!.slack).toBeUndefined()

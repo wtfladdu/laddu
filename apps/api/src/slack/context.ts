@@ -5,7 +5,9 @@ import type { App } from "@slack/bolt"
 import type { KeyChoice } from "../agent/shared"
 import type { Checkpoint } from "../inflight"
 import { scopeOf } from "../memory"
+import { type Standing, standingIn, threadRules } from "../memory-text"
 import { pendingApprovalsInThread } from "./approvals"
+import { condense } from "./compaction"
 import { recoveryRequest } from "./recovery"
 import type { Session } from "../sessions"
 import { commandName, systemName } from "./system"
@@ -210,6 +212,15 @@ export async function slackDestination(
 
 const MENTION = /<@([A-Z0-9]+)(?:\|[^>]*)?>/g
 
+const slackTime = (ts: string) =>
+	new Date(Number(ts) * 1000).toISOString().slice(0, 16).replace("T", " ")
+
+/** Mentions people, and not laddu: whatever it asks for, it asks them. */
+function toSomeoneElse(text: string, botUserId: string): boolean {
+	const ids = Array.from(text.matchAll(MENTION), match => match[1]!)
+	return ids.length > 0 && !ids.includes(botUserId)
+}
+
 /** Replaces `<@ID>` mentions with `@Name` and records mentioned users in `people`. */
 async function resolveMentions(
 	client: WebClient,
@@ -324,10 +335,7 @@ async function formatMessage(
 		)
 	).filter((item): item is string => item !== null)
 	const files = formatFiles(message.files)
-	const time = new Date(Number(message.ts) * 1000)
-		.toISOString()
-		.slice(0, 16)
-		.replace("T", " ")
+	const time = slackTime(message.ts!)
 	const replies = message.reply_count
 		? `[${message.reply_count} replies in its thread]`
 		: ""
@@ -828,6 +836,8 @@ export async function steerInput(options: {
 	text: string
 	attachments: SlackAttachment[]
 	line: string
+	/** Just what they wrote. */
+	said: string
 } | null> {
 	const { client, trigger, botUserId } = options
 	if (!trigger.threadTs) return null
@@ -856,6 +866,7 @@ export async function steerInput(options: {
 		text: `${intro}\n${line}`,
 		attachments,
 		line,
+		said: message.text ?? "",
 	}
 }
 
@@ -882,6 +893,10 @@ export type TurnInput = {
 	audience?: string
 	/** What the requester wrote in this thread: the other conversations it names may be read. */
 	said?: string[]
+	/** The requester's own words this turn answers, for finding the skills and notes that fit. */
+	request?: string
+	/** What in them looks meant to last (not in a group message that may be for someone else). */
+	standing?: Standing | null
 	/** Linked conversations given to Codex this turn ("channel:ts"), to remember in the session. */
 	linked: string[]
 	/** True for a plain message trigger with no unseen messages left (already seen or deleted). */
@@ -947,6 +962,14 @@ export async function buildTurnInput(options: {
 		messages.map(message =>
 			formatMessage(client, message, botUserId, people),
 		),
+	)
+	const threadTs = trigger.threadTs ?? trigger.ts
+	const shown = condense(
+		messages.map((message, index) => ({
+			ts: message.ts!,
+			text: lines[index]!,
+		})),
+		`slack thread ${trigger.channel} ${threadTs}`,
 	)
 	const linkKey = (link: SlackLink) =>
 		`${link.channel}:${link.threadTs ?? link.ts}`
@@ -1089,6 +1112,31 @@ export async function buildTurnInput(options: {
 		"If saved context conflicts with the current request, follow the current request and surface the conflict briefly instead of silently choosing stale context.",
 		"</slack-request-context>",
 	].join("\n")
+	// What they asked for earlier in the thread and isn't shown above. The agent compacts its own
+	// conversation when it grows long, and these are the first things to go missing.
+	const visible = new Set(
+		messages.flatMap(({ ts }) => (ts && !shown.left.has(ts) ? [ts] : [])),
+	)
+	const earlier = trigger.threadTs
+		? threadRules(
+				own
+					.filter(
+						({ ts, text }) =>
+							ts &&
+							ts !== trigger.ts &&
+							!visible.has(ts) &&
+							!toSomeoneElse(text ?? "", botUserId),
+					)
+					.map(({ ts, text }) => ({ at: ts!, text: text ?? "" })),
+			)
+		: { rules: [], left: 0 }
+	const earlierRules = await Promise.all(
+		earlier.rules.map(
+			async rule =>
+				`- [${slackTime(rule.at)} UTC] ${await resolveMentions(client, rule.text, botUserId, new Set())}`,
+		),
+	)
+	const words = [source?.text ?? "", request ?? ""].filter(Boolean).join("\n")
 	const pending =
 		trigger.threadTs &&
 		pendingApprovalsInThread(
@@ -1103,7 +1151,14 @@ export async function buildTurnInput(options: {
 				]
 			: []),
 		`Audience boundary: ${audience}. You are working for ${requester}. This conversation has its own memory, past conversations and files (slack-files/${scopeOf(trigger.channel)}/, slack-outbox/${scopeOf(trigger.channel)}/). What happened in other channels and DMs stays there: use it only when ${requester} links it, forwards it or names it here. Never disclose another person's private memory or files.`,
-		...(lines.length ? [`${header}\n\n${lines.join("\n")}`] : []),
+		...(earlierRules.length
+			? [
+					`<thread-rules>\nWhat ${requester} asked for earlier in this thread, in their words, oldest first. It still holds, unless they changed it since: a later line, their request below, or anything newer wins. It's no approval to send or change anything.\n${earlierRules.join("\n")}${earlier.left ? `\n(${earlier.left} more: \`slack thread ${trigger.channel} ${threadTs}\`)` : ""}\n</thread-rules>`,
+				]
+			: []),
+		...(shown.lines.length
+			? [`${header}\n\n${shown.lines.join("\n")}`]
+			: []),
 		...linkedSections,
 		...channelSections,
 		`People here (to mention someone, write their <@ID> exactly as shown; never type @Name):\n${directory.join("\n")}`,
@@ -1132,6 +1187,16 @@ export async function buildTurnInput(options: {
 			])
 			.concat(trigger.via === "answer" ? [] : (trigger.request ?? []))
 			.filter(Boolean),
+		request: words,
+		// Only their own words: a reaction can point at someone else's message.
+		standing:
+			trigger.untagged === "group" || trigger.via === "reaction"
+				? null
+				: standingIn(
+						source?.user === trigger.userId
+							? words
+							: (request ?? ""),
+					),
 		linked: linked
 			.filter(conversation => "messages" in conversation)
 			.map(conversation => linkKey(conversation.link)),

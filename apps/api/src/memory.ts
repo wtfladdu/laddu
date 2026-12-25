@@ -10,6 +10,7 @@
  */
 import { Database } from "bun:sqlite"
 import { paths } from "./config"
+import { coverage, type Kind, kindOf, relate, topicOf } from "./memory-text"
 
 export type Person = { teamId: string; userId: string }
 
@@ -125,6 +126,13 @@ const TIED_TO_A_PLACE = [
 
 const size = (entries: string[]) => entries.join(SEPARATOR).length
 
+/** How long a note lasts after it was last saved. */
+export const NOTE_DAYS = 30
+const DAY = 24 * 60 * 60 * 1000
+/** Kept per person, to explain a turn or a change afterwards. */
+const KEEP_CHANGES = 200
+const KEEP_BRIEFS = 50
+
 async function open(person: Person): Promise<Database> {
 	const name = `${person.teamId}-${person.userId}`
 	if (!/^\w+-\w+$/.test(name)) throw new Error(`Bad person: ${name}`)
@@ -140,7 +148,27 @@ async function open(person: Person): Promise<Database> {
 			id INTEGER PRIMARY KEY,
 			scope TEXT NOT NULL, -- "global", "dm" or a Slack channel ID
 			text TEXT NOT NULL,
+			kind TEXT, -- "rule", "fact" or "note"; NULL (from before): what its words say
+			topic TEXT, -- the one-value thing it's about: a newer entry on it replaces this one
+			at TEXT, -- when it was last saved or said again
+			said INTEGER NOT NULL DEFAULT 1, -- how many times they've said it
 			UNIQUE (scope, text)
+		);
+		CREATE TABLE IF NOT EXISTS changes (
+			id INTEGER PRIMARY KEY,
+			at TEXT NOT NULL,
+			scope TEXT NOT NULL,
+			entry INTEGER NOT NULL, -- the entry it's about or that took its place; 0 when neither is left
+			what TEXT NOT NULL,
+			was TEXT, -- the text that went, if any
+			why TEXT NOT NULL,
+			by TEXT NOT NULL -- "agent", "review", "person" or "laddu"
+		);
+		CREATE TABLE IF NOT EXISTS briefs (
+			id INTEGER PRIMARY KEY,
+			at TEXT NOT NULL,
+			scope TEXT NOT NULL,
+			brief TEXT NOT NULL -- what a turn was given and why, as JSON (agent/brief.ts)
 		);
 		CREATE TABLE IF NOT EXISTS places (scope TEXT PRIMARY KEY, name TEXT NOT NULL, at TEXT NOT NULL);
 		CREATE TABLE IF NOT EXISTS turns (
@@ -160,6 +188,20 @@ async function open(person: Person): Promise<Database> {
 			INSERT INTO turns_fts(rowid, messages, reply) VALUES (new.id, new.messages, new.reply);
 		END;
 	`)
+	const columns = new Set(
+		db
+			.query<{ name: string }, []>("PRAGMA table_info(entries)")
+			.all()
+			.map(({ name }) => name),
+	)
+	for (const column of [
+		"kind TEXT",
+		"topic TEXT",
+		"at TEXT",
+		"said INTEGER NOT NULL DEFAULT 1",
+	])
+		if (!columns.has(column.split(" ")[0]!))
+			db.exec(`ALTER TABLE entries ADD COLUMN ${column}`)
 	return db
 }
 
@@ -172,13 +214,43 @@ async function using<T>(person: Person, work: (db: Database) => T): Promise<T> {
 	}
 }
 
-const entriesIn = (db: Database, scope: string) =>
+export type Entry = {
+	id: number
+	scope: string
+	text: string
+	kind: Kind
+	topic: string | null
+	/** ISO time; "" for entries from before it was kept. */
+	at: string
+	said: number
+}
+
+const rowsIn = (db: Database, scope: string): Entry[] =>
 	db
-		.query<{ text: string }, [string]>(
-			"SELECT text FROM entries WHERE scope = ? ORDER BY id",
+		.query<
+			Omit<Entry, "kind" | "at"> & {
+				kind: Kind | null
+				at: string | null
+			},
+			[string]
+		>(
+			"SELECT id, scope, text, kind, topic, at, said FROM entries WHERE scope = ? ORDER BY id",
 		)
 		.all(scope)
-		.map(({ text }) => text)
+		.map(row => ({
+			...row,
+			kind: row.kind ?? kindOf(row.text),
+			topic: row.topic ?? topicOf(row.text),
+			at: row.at ?? "",
+		}))
+
+const entriesIn = (db: Database, scope: string) =>
+	rowsIn(db, scope).map(({ text }) => text)
+
+const over = (scope: string, entries: string[]) => {
+	const limit = limitOf(scope)
+	return size(entries) > limit.chars || entries.length > limit.entries
+}
 
 /** Refuses a change that leaves a memory over its limit, unless it made it smaller. */
 function fits(scope: string, before: string[], after: string[]) {
@@ -196,8 +268,341 @@ function fits(scope: string, before: string[], after: string[]) {
 const gone = () =>
 	new MemoryProblem("That changed meanwhile. Check again.", 409)
 
+/** Who's changing it. "review": the background review, which no person is watching. */
+export type By = "agent" | "review" | "person"
+
+function note(
+	db: Database,
+	change: {
+		scope: string
+		entry: number
+		what: string
+		was?: string
+		why: string
+		by: By | "laddu"
+	},
+) {
+	db.query(
+		"INSERT INTO changes (at, scope, entry, what, was, why, by) VALUES ($at, $scope, $entry, $what, $was, $why, $by)",
+	).run({ at: new Date().toISOString(), was: null, ...change })
+	db.query(
+		"DELETE FROM changes WHERE id <= (SELECT MAX(id) FROM changes) - ?",
+	).run(KEEP_CHANGES)
+}
+
+/** Takes an entry out, and what it once said: forgetting something leaves no copy. */
+function forget(db: Database, scope: string, { id, text }: Entry) {
+	db.query("DELETE FROM entries WHERE id = ?").run(id)
+	db.query(
+		"DELETE FROM changes WHERE scope = ? AND (entry = ? OR was = ?)",
+	).run(scope, id, text)
+}
+
+/** Drops an entry that made way for `by` (0: nothing did), and keeps what it said in the changes. */
+function drop(
+	db: Database,
+	entry: Entry,
+	what: string,
+	why: string,
+	by: By | "laddu",
+	successor = 0,
+) {
+	db.query("DELETE FROM entries WHERE id = ?").run(entry.id)
+	db.query("UPDATE changes SET entry = ? WHERE entry = ?").run(
+		successor,
+		entry.id,
+	)
+	note(db, {
+		scope: entry.scope,
+		entry: successor,
+		what,
+		was: entry.text,
+		why,
+		by,
+	})
+}
+
+function expire(db: Database, scope: string) {
+	const before = new Date(Date.now() - NOTE_DAYS * DAY).toISOString()
+	const old = rowsIn(db, scope).filter(
+		({ kind, at }) => kind === "note" && at < before,
+	)
+	for (const entry of old)
+		drop(db, entry, "expired", `note older than ${NOTE_DAYS} days`, "laddu")
+	return old.length
+}
+
+export type Change =
+	| {
+			op: "add"
+			scope: string
+			text: string
+			kind?: Kind
+			topic?: string
+	  }
+	| {
+			op: "replace"
+			scope: string
+			/** The whole entry as it is now. */
+			was: string
+			text: string
+			kind?: Kind
+			topic?: string
+	  }
+	| { op: "remove"; scope: string; was: string }
+
+export type Changed = {
+	scope: string
+	text: string
+	/** kept: it was there already, and now counts as said once more. */
+	did: "added" | "kept" | "replaced" | "removed"
+	/** What it took the place of. */
+	instead: { text: string; why: string }[]
+	/** Notes dropped to make room for it. */
+	dropped: string[]
+	/** Other entries that may be about the same thing, for the agent to sort out. */
+	related: string[]
+}
+
+/** A note never takes the place of something lasting. */
+const comparable = (old: Kind, next: Kind) =>
+	(old === "note") === (next === "note")
+
+function put(
+	db: Database,
+	op: Extract<Change, { op: "add" | "replace" }>,
+	by: By,
+): Changed {
+	const { scope } = op
+	const text = checked(op.text)
+	if (by !== "person" && scope === GLOBAL) refuseTied(text)
+	const topic = op.topic
+		? checked(op.topic).toLowerCase().slice(0, 40)
+		: topicOf(text)
+	const rows = rowsIn(db, scope)
+	const at = new Date().toISOString()
+	const result: Changed = {
+		scope,
+		text,
+		did: "added",
+		instead: [],
+		dropped: [],
+		related: [],
+	}
+
+	let target =
+		op.op === "replace" ? rows.find(row => row.text === op.was) : undefined
+	if (op.op === "replace" && !target) throw gone()
+	if (
+		op.op === "replace" &&
+		text !== op.was &&
+		rows.some(row => row.text === text)
+	)
+		throw new MemoryProblem("That's already remembered.", 409)
+	const kind = op.kind ?? target?.kind ?? kindOf(text)
+	if (kind === "note" && scope === GLOBAL)
+		throw new MemoryProblem(
+			"Global memory only has what lasts. Save a note as channel memory.",
+		)
+
+	let said = target?.said ?? 1
+	const replaced: Entry[] = []
+	// Editing one entry on the Memory page changes that one, whatever the others say.
+	if (op.op === "add" || by !== "person")
+		for (const row of rows) {
+			if (row === target) continue
+			if (row.text !== text && !comparable(row.kind, kind)) continue
+			const relation = relate(row, { text, topic, kind })
+			if (!relation) continue
+			if (relation.as === "related") result.related.push(row.text)
+			else if (
+				relation.as === "replaces" ||
+				(relation.as === "same" && op.op === "replace")
+			) {
+				result.instead.push({ text: row.text, why: relation.why })
+				replaced.push(row)
+				if (["reworded", "says more"].includes(relation.why))
+					said = Math.max(said, row.said + 1)
+			} else if (!target) {
+				target = row
+				result.did = "kept"
+				said = row.said + 1
+			}
+		}
+
+	if (result.did === "kept") {
+		db.query(
+			"UPDATE entries SET at = ?, said = ?, kind = ? WHERE id = ?",
+		).run(
+			at,
+			said,
+			// Saying it again can make it last longer, never less.
+			target!.kind === "rule" || !op.kind || op.kind === "note"
+				? target!.kind
+				: op.kind,
+			target!.id,
+		)
+		note(db, {
+			scope,
+			entry: target!.id,
+			what: "said again",
+			why: `${said} times`,
+			by,
+		})
+		return { ...result, instead: [], text: target!.text }
+	}
+
+	// The oldest entry it replaces becomes it, so it keeps its place.
+	const place = target ?? replaced[0]
+	for (const row of replaced)
+		if (row !== place)
+			drop(
+				db,
+				row,
+				"replaced",
+				result.instead.find(one => one.text === row.text)!.why,
+				by,
+				place!.id,
+			)
+	if (!place) {
+		const { lastInsertRowid } = db
+			.query(
+				"INSERT INTO entries (scope, text, kind, topic, at) VALUES (?, ?, ?, ?, ?)",
+			)
+			.run(scope, text, kind, topic, at)
+		note(db, {
+			scope,
+			entry: Number(lastInsertRowid),
+			what: "added",
+			why: kind,
+			by,
+		})
+		return result
+	}
+	db.query(
+		"UPDATE entries SET text = ?, kind = ?, topic = ?, at = ?, said = ? WHERE id = ?",
+	).run(text, kind, topic, at, said, place.id)
+	if (place.text !== text)
+		note(db, {
+			scope,
+			entry: place.id,
+			what: "replaced",
+			was: place.text,
+			why:
+				result.instead.find(one => one.text === place.text)?.why ??
+				"edited",
+			by,
+		})
+	return { ...result, did: "replaced" }
+}
+
+/**
+ * All of it or none of it. Limits only count at the end, so one batch can shorten and add; over
+ * the limit, the oldest notes go first, and rules and facts never go by themselves.
+ */
+function change(db: Database, ops: Change[], by: By): Changed[] {
+	const scopes = [...new Set(ops.map(({ scope }) => scope))]
+	const before = new Map(
+		scopes.map(scope => {
+			expire(db, scope)
+			return [scope, rowsIn(db, scope)] as const
+		}),
+	)
+	const done = ops.map((op): Changed => {
+		if (op.op !== "remove") return put(db, op, by)
+		const row = rowsIn(db, op.scope).find(({ text }) => text === op.was)
+		if (!row) throw gone()
+		forget(db, op.scope, row)
+		return {
+			scope: op.scope,
+			text: op.was,
+			did: "removed",
+			instead: [],
+			dropped: [],
+			related: [],
+		}
+	})
+	if (by === "review") keepRules(db, before, ops, done)
+	for (const scope of scopes) {
+		const written = new Set(
+			done.filter(one => one.scope === scope).map(({ text }) => text),
+		)
+		const notes = rowsIn(db, scope)
+			.filter(({ kind, text }) => kind === "note" && !written.has(text))
+			.sort((a, b) => a.at.localeCompare(b.at))
+		while (notes.length && over(scope, entriesIn(db, scope))) {
+			const oldest = notes.shift()!
+			drop(db, oldest, "dropped", "made room", "laddu")
+			done.findLast(one => one.scope === scope)!.dropped.push(oldest.text)
+		}
+		fits(
+			scope,
+			before.get(scope)!.map(({ text }) => text),
+			entriesIn(db, scope),
+		)
+	}
+	return done
+}
+
+/** A review tidies: it can merge and reword what they asked for, not decide it no longer holds. */
+function keepRules(
+	db: Database,
+	before: Map<string, Entry[]>,
+	ops: Change[],
+	done: Changed[],
+) {
+	const replaced = new Set(
+		done.flatMap(({ instead }) => instead.map(({ text }) => text)),
+	)
+	for (const [scope, rows] of before) {
+		const now = rowsIn(db, scope)
+		for (const rule of rows) {
+			if (
+				rule.kind !== "rule" ||
+				replaced.has(rule.text) ||
+				now.some(({ text }) => text === rule.text)
+			)
+				continue
+			const reworded = ops.find(
+				op =>
+					op.op === "replace" &&
+					op.scope === scope &&
+					op.was === rule.text,
+			)
+			// Its own new wording may differ; another rule has to say all of it, or "never email Acme"
+			// would pass for "never email Zeus".
+			const kept = now.some(
+				next =>
+					next.kind === "rule" &&
+					(coverage(rule.text, next.text) >=
+						(reworded &&
+						"text" in reworded &&
+						reworded.text.trim() === next.text
+							? 0.5
+							: 1) ||
+						(rule.topic !== null && rule.topic === next.topic)),
+			)
+			if (!kept)
+				throw new MemoryProblem(
+					`Refused: a review can't drop something they asked for ("${rule.text}"). Merge it into another rule that says all of it, or leave it.`,
+				)
+		}
+	}
+}
+
 export const list = (person: Person, scope: string) =>
 	using(person, db => entriesIn(db, scope))
+
+/** What a turn can be given: everything there, once notes past their time are gone. */
+export const entries = (person: Person, scope: string) =>
+	using(person, db => {
+		expire(db, scope)
+		return rowsIn(db, scope)
+	})
+
+/** Makes several changes at once: either all of them, or none and the reason. */
+export const apply = (person: Person, ops: Change[], by: By) =>
+	using(person, db => change(db, ops, by))
 
 /** False when it was already there. `byAgent`: only the person may put a place's facts in Global. */
 export async function add(
@@ -206,18 +611,12 @@ export async function add(
 	text: string,
 	{ byAgent = false } = {},
 ): Promise<boolean> {
-	const entry = checked(text)
-	if (byAgent && scope === GLOBAL) refuseTied(entry)
-	return using(person, db => {
-		const before = entriesIn(db, scope)
-		if (before.includes(entry)) return false
-		fits(scope, before, [...before, entry])
-		db.query("INSERT INTO entries (scope, text) VALUES (?, ?)").run(
-			scope,
-			entry,
-		)
-		return true
-	})
+	const [done] = await apply(
+		person,
+		[{ op: "add", scope, text }],
+		byAgent ? "agent" : "person",
+	)
+	return done!.did !== "kept"
 }
 
 function refuseTied(entry: string) {
@@ -234,58 +633,82 @@ export async function replace(
 	text: string,
 	{ byAgent = false } = {},
 ): Promise<void> {
-	const entry = checked(text)
-	if (byAgent && scope === GLOBAL) refuseTied(entry)
-	await using(person, db => {
-		const before = entriesIn(db, scope)
-		if (!before.includes(was)) throw gone()
-		if (entry === was) return
-		if (before.includes(entry))
-			throw new MemoryProblem("That's already remembered.", 409)
-		fits(
-			scope,
-			before,
-			before.map(one => (one === was ? entry : one)),
-		)
-		db.query(
-			"UPDATE entries SET text = ? WHERE scope = ? AND text = ?",
-		).run(entry, scope, was)
-	})
+	await apply(
+		person,
+		[{ op: "replace", scope, was, text }],
+		byAgent ? "agent" : "person",
+	)
 }
 
 export const remove = (person: Person, scope: string, was: string) =>
+	apply(person, [{ op: "remove", scope, was }], "person")
+
+/**
+ * Before a review: expires old notes, and settles entries saved before newer ones replaced older
+ * ones (or edited since). Returns how many went.
+ */
+export const tidy = (person: Person, scope: string) =>
 	using(person, db => {
-		if (
-			!db
-				.query("DELETE FROM entries WHERE scope = ? AND text = ?")
-				.run(scope, was).changes
+		let went = expire(db, scope)
+		const rows = rowsIn(db, scope).sort(
+			(a, b) => a.at.localeCompare(b.at) || a.id - b.id,
 		)
-			throw gone()
+		rows.forEach((old, index) => {
+			for (const next of rows.slice(index + 1)) {
+				if (!comparable(old.kind, next.kind)) continue
+				const relation = relate(old, next)
+				if (!relation || relation.as === "related") continue
+				drop(db, old, "replaced", relation.why, "laddu", next.id)
+				went++
+				return
+			}
+		})
+		return went
 	})
+
+/** How full a memory is, 0 to 1 (more for one from before there were limits). */
+export const fullness = (person: Person, scope: string) =>
+	using(person, db => {
+		const saved = entriesIn(db, scope)
+		const limit = limitOf(scope)
+		return Math.max(size(saved) / limit.chars, saved.length / limit.entries)
+	})
+
+/** Whether an agent has saved or changed anything in these memories since then. */
+export const changedSince = (person: Person, scopes: string[], at: string) =>
+	using(person, db =>
+		db
+			.query<{ scope: string }, [string]>(
+				"SELECT scope FROM changes WHERE at >= ? AND by IN ('agent', 'review')",
+			)
+			.all(at)
+			.some(({ scope }) => scopes.includes(scope)),
+	)
 
 /** The person makes a channel's memory Global. Only they can: agents have no way to. */
 export const makeGlobal = (person: Person, scope: string, was: string) =>
 	using(person, db => {
 		if (!entriesIn(db, scope).includes(was)) throw gone()
 		const before = entriesIn(db, GLOBAL)
+		const entry = rowsIn(db, scope).find(({ text }) => text === was)!
 		if (!before.includes(was)) {
-			fits(GLOBAL, before, [...before, was])
-			db.query("INSERT INTO entries (scope, text) VALUES (?, ?)").run(
-				GLOBAL,
-				was,
+			// Global has no notes: making one Global is saying that it lasts.
+			const kind = entry.kind === "note" ? undefined : entry.kind
+			change(
+				db,
+				[{ op: "add", scope: GLOBAL, text: was, kind }],
+				"person",
 			)
 		}
-		db.query("DELETE FROM entries WHERE scope = ? AND text = ?").run(
-			scope,
-			was,
-		)
+		forget(db, scope, entry)
 	})
 
 /** Forgets every memory, or one scope's. Past conversations stay. */
 export const clear = (person: Person, scope?: string) =>
 	using(person, db => {
-		if (scope === undefined) db.exec("DELETE FROM entries")
-		else db.query("DELETE FROM entries WHERE scope = ?").run(scope)
+		for (const table of ["entries", "changes", "briefs"])
+			if (scope === undefined) db.exec(`DELETE FROM ${table}`)
+			else db.query(`DELETE FROM ${table} WHERE scope = ?`).run(scope)
 	})
 
 export type Overview = {
@@ -328,16 +751,33 @@ export const namePlace = (person: Person, scope: string, name: string) =>
 		).run(scope, name, new Date().toISOString())
 	})
 
-const block = (title: string, scope: string, entries: string[]) => {
+const KINDS: [Kind, string][] = [
+	["rule", "Rules (they asked for these)"],
+	["fact", "Facts"],
+	["note", `Notes (each goes ${NOTE_DAYS} days after it was last saved)`],
+]
+
+/** An entry on one line, with how often they've had to say it. */
+export const line = ({ text, said }: Pick<Entry, "text" | "said">) =>
+	`- ${text.replace(/\s*\n\s*/g, " / ")}${said > 1 ? ` (said ${said} times)` : ""}`
+
+const block = (title: string, scope: string, rows: Entry[]) => {
 	const limit = limitOf(scope)
-	return `${title} [${size(entries).toLocaleString("en")}/${limit.chars.toLocaleString("en")} chars, ${entries.length}/${limit.entries} entries]\n${entries.join(SEPARATOR)}`
+	const used = size(rows.map(({ text }) => text))
+	return [
+		`${title} [${used.toLocaleString("en")}/${limit.chars.toLocaleString("en")} chars, ${rows.length}/${limit.entries} entries]`,
+		...KINDS.flatMap(([kind, heading]) => {
+			const found = rows.filter(row => row.kind === kind)
+			return found.length ? [`${heading}:`, ...found.map(line)] : []
+		}),
+	].join("\n")
 }
 
-/** What a turn in this conversation starts with: Global memory and its own. Empty when neither has any. */
+/** Everything this conversation can read, for `memory show`. Empty when there's nothing. */
 export const render = (person: Person, scope: string) =>
 	using(person, db => {
-		const global = entriesIn(db, GLOBAL)
-		const here = entriesIn(db, scope)
+		const global = rowsIn(db, GLOBAL)
+		const here = rowsIn(db, scope)
 		return [
 			...(global.length
 				? [block("GLOBAL MEMORY (every conversation)", GLOBAL, global)]
@@ -352,6 +792,114 @@ export const render = (person: Person, scope: string) =>
 					]
 				: []),
 		].join("\n\n")
+	})
+
+// ---- why it did what it did ---------------------------------------------------------------------
+
+/** What a turn was given from memory and skills, and why. Texts stay in the entries. */
+export type Brief = {
+	thread: string
+	given: { id: number; mark: string; why: string }[]
+	left: { id: number; mark: string; why: string }[]
+	skills: { name: string; score: number; words: string[] }[]
+	/** Characters of memory it was given. */
+	chars: number
+}
+
+/** Tells an entry that changed since from the one a brief was about. */
+export const mark = (text: string) => Bun.hash(text).toString(36)
+
+export const saveBrief = (person: Person, scope: string, brief: Brief) =>
+	using(person, db => {
+		db.query("INSERT INTO briefs (at, scope, brief) VALUES (?, ?, ?)").run(
+			new Date().toISOString(),
+			scope,
+			JSON.stringify(brief),
+		)
+		db.query(
+			"DELETE FROM briefs WHERE id <= (SELECT MAX(id) FROM briefs) - ?",
+		).run(KEEP_BRIEFS)
+	})
+
+/** What this conversation's last turns were given, for `memory why`. */
+export const why = (person: Person, scope: string, count?: unknown) =>
+	using(person, db => {
+		const now = new Map(
+			[...rowsIn(db, GLOBAL), ...rowsIn(db, scope)].map(row => [
+				row.id,
+				row,
+			]),
+		)
+		const said = ({ id, mark: then, why }: Brief["given"][number]) => {
+			const entry = now.get(id)
+			return `  - ${entry && mark(entry.text) === then ? `“${entry.text}”` : "(an entry that has changed or gone since)"}: ${why}`
+		}
+		const rows = db
+			.query<{ at: string; brief: string }, [string, number]>(
+				"SELECT at, brief FROM briefs WHERE scope = ? ORDER BY id DESC LIMIT ?",
+			)
+			.all(scope, bounded(count, 3))
+		return rows.length
+			? rows
+					.map(({ at, brief }) => {
+						const { thread, given, left, skills, chars } =
+							JSON.parse(brief) as Brief
+						return [
+							`${at.slice(0, 19).replace("T", " ")} UTC  thread ${thread}  (${chars} characters of memory)`,
+							given.length ? " Given:" : " Given nothing.",
+							...given.map(said),
+							...(left.length ? [" Left out:"] : []),
+							...left.map(said),
+							...(skills.length ? [" Skills pointed out:"] : []),
+							...skills.map(
+								({ name, score, words }) =>
+									`  - ${name}: score ${score}, for ${words.join(", ")}`,
+							),
+						].join("\n")
+					})
+					.join("\n\n")
+			: "No turns here yet."
+	})
+
+/** What changed in the memory this conversation reads, newest first, for `memory history`. */
+export const history = (person: Person, scope: string, count?: unknown) =>
+	using(person, db => {
+		const now = new Map(
+			[...rowsIn(db, GLOBAL), ...rowsIn(db, scope)].map(row => [
+				row.id,
+				row.text,
+			]),
+		)
+		const who = {
+			agent: "you",
+			review: "background review",
+			person: "them",
+			laddu: "automatic",
+		}
+		const rows = db
+			.query<
+				{
+					at: string
+					scope: string
+					entry: number
+					what: string
+					was: string | null
+					why: string
+					by: keyof typeof who
+				},
+				[string, number]
+			>(
+				`SELECT * FROM changes WHERE scope IN ('${GLOBAL}', ?) ORDER BY id DESC LIMIT ?`,
+			)
+			.all(scope, bounded(count, 20))
+		return rows.length
+			? rows
+					.map(row => {
+						const text = now.get(row.entry)
+						return `${row.at.slice(0, 16).replace("T", " ")} UTC  ${row.scope === GLOBAL ? "global" : "channel"}  ${row.what} (${row.why}; ${who[row.by]})${row.was ? `  was “${row.was}”` : ""}${text ? `  now “${text}”` : ""}`
+					})
+					.join("\n")
+			: "Nothing has changed yet."
 	})
 
 // ---- past conversations ------------------------------------------------------------------------

@@ -7,9 +7,24 @@ start of every turn:
   channel  this channel or DM only. No other conversation can read it, and this one can't read theirs.
 
   memory show
-  memory add <global|channel> "<entry>"
-  memory replace <global|channel> "<text from one entry>" "<new entry>"
+  memory add <global|channel> "<entry>" [--rule | --fact | --note] [--about "<topic>"]
+  memory replace <global|channel> "<text from one entry>" "<new entry>" [same options]
   memory remove <global|channel> "<text from one entry>"
+  memory batch '<JSON list>'     several changes at once, all or none; "-" reads it from stdin:
+      [{"op": "add", "scope": "channel", "entry": "…", "kind": "rule", "about": "…"},
+       {"op": "replace", "scope": "global", "was": "<text from it>", "entry": "…"},
+       {"op": "remove", "scope": "channel", "was": "<text from it>"}]
+  memory why [n]                 what your last n turns here were given from memory, and why
+  memory history [n]             what changed in memory, what it replaced, and why
+
+  --rule   something they asked for that holds until they change it: "Always reply in English"
+  --fact   something true about them or this conversation
+  --note   only matters for a while (channel only): "Launch moved to Friday". Gone after 30 days
+  --about  names the one thing it settles ("deploy approver"): a newer entry with the same topic
+           replaces it. Leave it out for things there can be several of.
+
+A new entry replaces one it contradicts or rewords; the answer says which. Limits count at the end of
+a batch, so shorten and add in one go.
 
 The bot keeps them and knows which conversation this is; there's no option to reach another one.
 """
@@ -50,16 +65,48 @@ def call(body):
         fail(f"couldn't reach the bot ({error.reason}).")
 
 
+KINDS = {"--rule": "rule", "--fact": "fact", "--note": "note"}
+
+
+def options(args):
+    """Takes --rule, --fact, --note and --about out of the arguments."""
+    rest, extra, args = [], {}, list(args)
+    while args:
+        arg = args.pop(0)
+        if arg in KINDS:
+            extra["kind"] = KINDS[arg]
+        elif arg == "--about":
+            if not args:
+                fail('--about needs a topic, like --about "deploy approver"')
+            extra["about"] = args.pop(0)
+        else:
+            rest.append(arg)
+    return rest, extra
+
+
 def main(args):
     if args in (["--help"], ["-h"], ["help"]):
         print(__doc__.strip())
-    elif args == ["show"]:
+        return
+    if args == ["show"]:
         call({"operation": "show"})
-    elif len(args) == 3 and args[0] == "add" and args[1] in SCOPES:
-        call({"operation": "add", "scope": args[1], "entry": args[2]})
+        return
+    if args and args[0] in ("why", "history") and (len(args) == 1 or (len(args) == 2 and args[1].isdigit())):
+        call({"operation": args[0], **({"limit": int(args[1])} if len(args) == 2 else {})})
+        return
+    if len(args) == 2 and args[0] == "batch":
+        try:
+            changes = json.loads(sys.stdin.read() if args[1] == "-" else args[1])
+        except ValueError as error:
+            fail(f"that isn't JSON ({error})")
+        call({"operation": "batch", "changes": changes})
+        return
+    args, extra = options(args)
+    if len(args) == 3 and args[0] == "add" and args[1] in SCOPES:
+        call({"operation": "add", "scope": args[1], "entry": args[2], **extra})
     elif len(args) == 4 and args[0] == "replace" and args[1] in SCOPES:
-        call({"operation": "replace", "scope": args[1], "was": args[2], "entry": args[3]})
-    elif len(args) == 3 and args[0] == "remove" and args[1] in SCOPES:
+        call({"operation": "replace", "scope": args[1], "was": args[2], "entry": args[3], **extra})
+    elif len(args) == 3 and args[0] == "remove" and args[1] in SCOPES and not extra:
         call({"operation": "remove", "scope": args[1], "was": args[2]})
     else:
         fail(__doc__.strip())

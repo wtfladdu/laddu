@@ -25,21 +25,19 @@ const slack = (channel: string, answersIn?: string) => ({
 })
 
 test("a turn starts with Global and its own conversation's memory, never another's", async () => {
-	const dm = await loadMemory({ config, user, slack: slack("DSAM11111") })
+	const loaded = async (channel: string) =>
+		(await loadMemory({ config, user, slack: slack(channel) }))?.memory
+	const dm = await loaded("DSAM11111")
 	expect(dm).toContain("Prefers short answers")
 	expect(dm).toContain("negotiating a raise")
 	expect(dm).not.toContain("40 deals")
 
-	const sales = await loadMemory({ config, user, slack: slack("CSALES111") })
+	const sales = await loaded("CSALES111")
 	expect(sales).toContain("Prefers short answers")
 	expect(sales).toContain("40 deals")
 	expect(sales).not.toContain("raise")
 
-	const elsewhere = await loadMemory({
-		config,
-		user,
-		slack: slack("CPUBLIC11"),
-	})
+	const elsewhere = await loaded("CPUBLIC11")
 	expect(elsewhere).toContain("Prefers short answers")
 	expect(elsewhere).not.toMatch(/raise|40 deals/)
 
@@ -54,7 +52,7 @@ test("a turn starts with Global and its own conversation's memory, never another
 test("a task answers with the memory of where its answer goes, not where it was set up", async () => {
 	const where = { slack: slack("CSALES111", "DSAM11111") }
 	expect(turnScope(where)).toBe(memory.DM)
-	const loaded = await loadMemory({ config, user, ...where })
+	const loaded = (await loadMemory({ config, user, ...where }))?.memory
 	expect(loaded).toContain("negotiating a raise")
 	expect(loaded).not.toContain("40 deals")
 })
@@ -65,7 +63,11 @@ test("a turn that belongs to no conversation gets no memory and no credential", 
 })
 
 test("memory note marks saved preferences as current and keeps the Slack request authoritative", () => {
-	const note = memoryNote("Prefers English and answers under 100 words.")
+	const note = memoryNote({
+		memory: "Prefers English and answers under 100 words.",
+		skills: "",
+		save: "",
+	})
 	if (!note) throw new Error("expected a memory note")
 	expect(note).toContain("Global, and this conversation's own")
 	expect(note).toContain("Apply language, length and readability preferences")

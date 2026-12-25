@@ -235,6 +235,7 @@ test.each([
 				}
 			},
 		)
+		const after = spyOn(learning, "afterTurn").mockResolvedValue(undefined)
 		extraSpies.push(
 			save,
 			run,
@@ -245,6 +246,8 @@ test.each([
 			}),
 			spyOn(replies, "openReply").mockResolvedValue(reply),
 			spyOn(context, "buildTurnInput").mockResolvedValue({
+				request: "Always use CSV",
+				standing: { quote: "Always use CSV", repeated: false },
 				text: "Do a task",
 				transcript: "Do a task",
 				attachments: [],
@@ -254,7 +257,7 @@ test.each([
 			spyOn(context, "userTimezone").mockResolvedValue("Asia/Kolkata"),
 			spyOn(attachments, "downloadAttachments").mockResolvedValue([]),
 			uploaded,
-			spyOn(learning, "afterTurn").mockResolvedValue(undefined),
+			after,
 		)
 		try {
 			let onMessage!: (args: unknown) => Promise<void>
@@ -326,6 +329,17 @@ test.each([
 				expect(signal.aborted).toBe(true)
 			}
 			await done
+			// What they said reaches the turn's brief, and the review if the turn doesn't save it.
+			const standing = { quote: "Always use CSV", repeated: false }
+			expect(run.mock.calls[0]![0]).toMatchObject({
+				request: "Always use CSV",
+				standing,
+			})
+			if (outcome === "success")
+				expect(after.mock.calls[0]![2]).toMatchObject({
+					standing,
+					startedAt: expect.any(Number),
+				})
 			expect(apiCall).toHaveBeenLastCalledWith(
 				"agents.sessions.setStatus",
 				{
@@ -1908,6 +1922,7 @@ test("explicit @mention steered into a quiet group turn promotes status and surf
 			text: "New message from Kamal: @you",
 			attachments: [],
 			line: "Kamal: @you",
+			said: "Kamal: @you",
 		}),
 		spyOn(context, "userTimezone").mockResolvedValue("UTC"),
 		spyOn(attachments, "downloadAttachments").mockResolvedValue([]),
@@ -2312,6 +2327,7 @@ test("untagged group message steered into a running turn does not add an eyes re
 			text: "New untagged message ... ignore it and keep working on your current task unchanged:\nKamal: @Colleague what do you think?",
 			attachments: [],
 			line: "Kamal: @Colleague what do you think?",
+			said: "Kamal: @Colleague what do you think?",
 		}),
 		spyOn(context, "userTimezone").mockResolvedValue("UTC"),
 		spyOn(attachments, "downloadAttachments").mockResolvedValue([]),

@@ -31,6 +31,7 @@ import {
 	type Failure,
 } from "../agent/errors"
 import { afterTurn } from "../agent/learning"
+import { standingIn } from "../memory-text"
 import { doneHere, heardHere } from "./boundary"
 import {
 	deleteSession,
@@ -269,7 +270,12 @@ function firstDelivery(trigger: Trigger): boolean {
 }
 
 /** Messages added to a running turn: the newest one's ts, and each as Codex got it. */
-type Steered = { seen: string; lines: string[] }
+type Steered = {
+	seen: string
+	lines: string[]
+	/** Just what they wrote to laddu in them. */
+	said: string[]
+}
 /**
  * Turns running now that can take more input, by session (channel:thread:user): what the person
  * says in the thread meanwhile goes into the turn instead of waiting for it to end.
@@ -747,6 +753,7 @@ async function handle(
 			const steered: Steered = {
 				seen: newerTs(session?.lastSeenTs, trigger.ts),
 				lines: [],
+				said: [],
 			}
 			const onSteerable =
 				retry || trigger.keyChoice
@@ -833,6 +840,8 @@ async function handle(
 						onThread,
 						onOutbox,
 						input,
+						request: turn.request,
+						standing: turn.standing,
 						files,
 						slack: {
 							channel: trigger.channel,
@@ -1152,6 +1161,9 @@ async function handle(
 					channel: trigger.channel,
 					thread: `${trigger.channel}:${threadTs}`,
 					messages: [turn.transcript, ...steered.lines].join("\n"),
+					startedAt: turnStarted,
+					standing:
+						turn.standing ?? standingIn(steered.said.join("\n")),
 					reply: only
 						? `(reacted :${reaction}:)`
 						: answer.text ||
@@ -1455,6 +1467,7 @@ async function steerInto(
 		hearWords(key, trigger.text)
 		running.steered.lines.push(input.line)
 		if (explicit) {
+			running.steered.said.push(input.said)
 			await running.promote()
 			await react(client, trigger.channel, trigger.ts, "eyes")
 		}
@@ -2165,6 +2178,7 @@ export function scheduledRunner(
 							user,
 							threadId: resumeId,
 							input: turnInput,
+							request: job.said ?? job.task,
 							onSlackPost: direct.record,
 							slack: {
 								channel: job.channel,

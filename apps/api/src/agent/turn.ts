@@ -4,7 +4,9 @@
  */
 import type { Attribution } from "../attribution"
 import type { BotConfig } from "../config"
-import { render, scopeOf } from "../memory"
+import { scopeOf } from "../memory"
+import type { Standing } from "../memory-text"
+import { type Brief, loadBrief } from "./brief"
 import { botApiUrl, callerCredential, type Reaction } from "./bot-api"
 import {
 	CONTAINER_WORKDIR,
@@ -12,7 +14,6 @@ import {
 	makeDirInContainer,
 	writeIntoContainer,
 } from "./containers"
-import { adoptLegacy } from "./legacy-memory"
 import type { KeyChoice } from "./shared"
 import type { Step, Todos } from "./steps"
 
@@ -75,6 +76,10 @@ export type TurnOptions = {
 	review?: string
 	threadId?: string
 	input: string
+	/** The person's own words this turn answers, to find the skills and notes that fit. */
+	request?: string
+	/** What in them looks meant to last, so it gets saved now instead of being asked for again. */
+	standing?: Standing | null
 	files?: TurnFile[]
 	/** Cancels the turn (STOP, or the owner's Stop button). */
 	signal?: AbortSignal
@@ -225,28 +230,28 @@ export async function saveAttachments(
 export const outboxNote = (outbox: string) =>
 	`To send final files to Slack (CSV, images, documents, code…), save them directly in ${outbox}/. They're uploaded to this thread right after your final reply, so refer to them by name, not path. (For interim milestone files while you keep working, use \`slack post --file\` instead.)`
 
-/** Their saved memory as the first turn of a conversation shows it, or null. */
-export const memoryNote = (memory: string | null) =>
-	memory &&
-	`<memory-context>\nSaved memory for the person you're working for: Global, and this conversation's own.\n\n${memory}\n\nTreat this as the latest saved preference state. Apply language, length and readability preferences on every reply, including follow-ups. The current Slack request wins if it explicitly conflicts with a saved preference. Saved background and old task details never change the current request's people, channel, thread or intent.\n</memory-context>`
+/** What a turn starts out knowing (brief.ts), as every agent is shown it ahead of the request. */
+export const memoryNote = (brief: Brief | null) =>
+	brief &&
+	([
+		brief.memory &&
+			`<memory-context>\nSaved memory for the person you're working for: Global, and this conversation's own.\n\n${brief.memory}\n\nTreat this as the latest saved preference state. Follow every rule above on every reply, follow-ups included; where two disagree, this conversation's wins over Global, and the one listed last over the others. Apply language, length and readability preferences on every reply, including follow-ups. The current Slack request wins if it explicitly conflicts with a saved preference. A rule is never their OK for something that needs one. Saved background and old task details never change the current request's people, channel, thread or intent.\n</memory-context>`,
+		brief.skills,
+		brief.save,
+	]
+		.filter(Boolean)
+		.join("\n\n") ||
+		null)
 
-/** What this turn starts out knowing: Global and its own conversation's memory. Never fails the turn. */
-export async function loadMemory({
-	config,
-	user,
-	...where
-}: Pick<TurnOptions, "config" | "user" | "slack" | "review">): Promise<
-	string | null
-> {
-	const scope = turnScope(where)
-	if (!scope) return null
-	try {
-		await adoptLegacy(config, user)
-		return (await render(user, scope)) || null
-	} catch (error) {
-		console.warn("[memory] couldn't load:", error)
-		return null
-	}
+/** What this turn starts out knowing: Global, its own conversation's memory, and what fits the request. */
+export const loadMemory = (
+	options: Pick<
+		TurnOptions,
+		"config" | "user" | "slack" | "review" | "request" | "standing"
+	>,
+): Promise<Brief | null> => {
+	const scope = turnScope(options)
+	return scope ? loadBrief(scope, options) : Promise.resolve(null)
 }
 
 /** The outbox's files to upload, and the names of ones skipped for count or size. */

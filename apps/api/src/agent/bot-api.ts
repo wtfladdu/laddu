@@ -1198,6 +1198,83 @@ async function hereOnly(
 	return `${JSON.stringify(kept)}${elsewhere ? `\n${elsewhere} more in other conversations; they can see those in their DM with you or on the Automations page.` : ""}`
 }
 
+const KINDS = ["rule", "fact", "note"] as const
+
+/** One change an agent asked for, with the entry it quotes found. `saved` collects what's there now. */
+async function readChange(
+	person: memory.Person,
+	here: string,
+	asked: unknown,
+	saved: Map<string, string[]>,
+): Promise<memory.Change> {
+	if (!object(asked))
+		throw new memory.MemoryProblem("Each change is an object.")
+	const text = (key: string) =>
+		typeof asked[key] === "string" ? asked[key] : ""
+	// "user" and "notes" are what they were called; conversations from then still say so.
+	const scope =
+		{ global: memory.GLOBAL, user: memory.GLOBAL }[text("scope")] ??
+		{ channel: here, notes: here }[text("scope")]
+	if (!scope)
+		throw new memory.MemoryProblem(
+			"Say which memory: global (every conversation) or channel (only this one).",
+		)
+	const entries = saved.get(scope) ?? (await memory.list(person, scope))
+	saved.set(scope, entries)
+	const kind = KINDS.find(one => one === asked.kind)
+	if (asked.kind !== undefined && !kind)
+		throw new memory.MemoryProblem("A kind is rule, fact or note.")
+	const extra = {
+		...(kind ? { kind } : {}),
+		...(text("about").trim() ? { topic: text("about") } : {}),
+	}
+	const op = text("op")
+	if (op === "add") return { op, scope, text: text("entry"), ...extra }
+	if (op !== "replace" && op !== "remove")
+		throw new memory.MemoryProblem("Use show, add, replace or remove.")
+	const quoted = text("was").trim()
+	const found = entries.includes(quoted)
+		? [quoted]
+		: entries.filter(entry => quoted && entry.includes(quoted))
+	if (found.length !== 1)
+		throw new memory.MemoryProblem(
+			`${found.length || "No"} entries contain that text; quote text from exactly one.`,
+		)
+	const was = found[0]!
+	return op === "remove"
+		? { op, scope, was }
+		: { op, scope, was, text: text("entry"), ...extra }
+}
+
+/** What a change did, for the agent: what it replaced, and what it may still have to sort out. */
+function outcome(done: memory.Changed): string {
+	const where =
+		done.scope === memory.GLOBAL
+			? "Global memory"
+			: "this conversation's memory"
+	const said = {
+		added: `Saved in ${where}. Don't repeat it.`,
+		kept: `Already saved in ${where} as “${done.text}”; nothing to do.`,
+		replaced: `Saved in ${where}. Don't repeat it.`,
+		removed: `Removed from ${where}.`,
+	}[done.did]
+	return [
+		said,
+		...done.instead.map(
+			({ text, why }) =>
+				`  Replaced “${text}” (${why}). If both hold, add it back worded so they differ.`,
+		),
+		...done.dropped.map(
+			text => `  Dropped an old note to make room: “${text}”`,
+		),
+		...(done.related.length
+			? [
+					`  Maybe about the same thing; if one is out of date, replace or remove it: ${done.related.map(text => `“${text}”`).join(", ")}`,
+				]
+			: []),
+	].join("\n")
+}
+
 /** `memory`: Global, and the memory of the conversation the turn's credential names. No other. */
 async function handleMemory(
 	request: Request,
@@ -1207,8 +1284,6 @@ async function handleMemory(
 	if (request.method !== "POST") return reply(405, "Use POST.")
 	const body = await request.json().catch(() => null)
 	if (!object(body)) return reply(400, "Give a JSON object.")
-	const text = (key: string) =>
-		typeof body[key] === "string" ? body[key] : ""
 	const person = { teamId: caller.teamId, userId: caller.userId }
 	const here = memory.scopeOf(destination(caller))
 	try {
@@ -1218,59 +1293,46 @@ async function handleMemory(
 				200,
 				(await memory.render(person, here)) || "(memory is empty)",
 			)
-		// "user" and "notes" are what they were called; conversations from then still say so.
-		const scope =
-			{ global: memory.GLOBAL, user: memory.GLOBAL }[text("scope")] ??
-			{ channel: here, notes: here }[text("scope")]
-		if (!scope)
-			return reply(
-				400,
-				"Say which memory: global (every conversation) or channel (only this one).",
-			)
-		const entries = await memory.list(person, scope)
-		const find = () => {
-			const quoted = text("was").trim()
-			const found = entries.filter(
-				entry => quoted && entry.includes(quoted),
-			)
-			if (found.length !== 1)
-				throw new memory.MemoryProblem(
-					`${found.length || "No"} entries contain that text; quote text from exactly one.`,
-				)
-			return found[0]!
-		}
+		if (body.operation === "why")
+			return reply(200, await memory.why(person, here, body.limit))
+		if (body.operation === "history")
+			return reply(200, await memory.history(person, here, body.limit))
+		const batch = body.operation === "batch"
+		const asked = batch ? body.changes : [{ ...body, op: body.operation }]
+		if (!Array.isArray(asked) || !asked.length || asked.length > 40)
+			return reply(400, "Give a list of 1 to 40 changes.")
+		const saved = new Map<string, string[]>()
+		const changes: memory.Change[] = []
 		try {
-			if (body.operation === "add") {
-				if (
-					!(await memory.add(person, scope, text("entry"), {
-						byAgent: true,
-					}))
+			for (const one of asked)
+				changes.push(await readChange(person, here, one, saved))
+			const done = await memory.apply(
+				person,
+				changes,
+				caller.review ? "review" : "agent",
+			)
+			if (here !== memory.DM && done.some(({ scope }) => scope === here))
+				await memory.namePlace(
+					person,
+					here,
+					(await slackDestination(deps.client, here)).place,
 				)
-					return reply(200, "Already saved; nothing to do.")
-				if (scope !== memory.GLOBAL && scope !== memory.DM)
-					await memory.namePlace(
-						person,
-						scope,
-						(await slackDestination(deps.client, scope)).place,
-					)
-			} else if (body.operation === "replace")
-				await memory.replace(person, scope, find(), text("entry"), {
-					byAgent: true,
-				})
-			else if (body.operation === "remove")
-				await memory.remove(person, scope, find())
-			else return reply(400, "Use show, add, replace or remove.")
+			return reply(200, done.map(outcome).join("\n"))
 		} catch (error) {
 			if (!(error instanceof memory.MemoryProblem)) throw error
+			// Only what's in the memories it asked to change, so it can fix the request.
+			const now = [...saved].map(
+				([scope, entries]) =>
+					`${scope === memory.GLOBAL ? "Global" : "Channel"} entries now:\n${entries.map((entry, index) => `  ${index + 1}. ${entry}`).join("\n") || "  (empty)"}`,
+			)
 			return reply(
 				error.status,
-				`${error.message}\nEntries now:\n${entries.map((entry, index) => `  ${index + 1}. ${entry}`).join("\n") || "  (empty)"}`,
+				[
+					`${error.message}${batch ? " Nothing in the batch was changed." : ""}`,
+					...now,
+				].join("\n"),
 			)
 		}
-		return reply(
-			200,
-			`Saved in ${scope === memory.GLOBAL ? "Global" : "this conversation's"} memory. Don't repeat it.`,
-		)
 	} catch (error) {
 		return failed(error, "Memory")
 	}
