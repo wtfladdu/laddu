@@ -27,7 +27,7 @@ export async function readJson<T>(path: string): Promise<T | null> {
  */
 export async function writePrivate(
 	path: string,
-	contents: string,
+	contents: string | Uint8Array,
 ): Promise<void> {
 	const temp = `${path}.${crypto.randomUUID()}.tmp`
 	try {

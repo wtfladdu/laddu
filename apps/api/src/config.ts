@@ -1,5 +1,6 @@
 import type { ModelReasoningEffort } from "@openai/codex-sdk"
 import type { AgentId } from "./agent/agents"
+import { emailSettings } from "./email/settings"
 
 /** apps/api/, as a directory URL; relative paths in env vars resolve against it. */
 const appRoot = new URL("../", import.meta.url)
@@ -271,6 +272,8 @@ export function loadBotConfig() {
 				cli: optional("AWS_CLI_PATH", "aws"),
 			}
 		})(),
+		/** Email as a way to talk to laddu; see src/email. Unset: off. */
+		email: emailSettings(Bun.env),
 		/** Reacting with this emoji (name without colons) to a message asks laddu to handle it. */
 		triggerEmoji: optional("TRIGGER_EMOJI", "robot_face"),
 		/** Clicks on messages other services post with this bot's token; see slack/forwarding.ts. */

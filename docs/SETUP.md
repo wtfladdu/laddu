@@ -333,6 +333,45 @@ since it has no draft state.
 Repeated publication updates that PR; closed PRs need a fresh task. Azure's `ado checkout` and
 `ado pr` remain aliases for the unified commands.
 
+### Email (optional)
+
+People can forward or write emails to an address you pick, and laddu answers them. It sees only the
+mail sent to that address, never anyone's inbox. Each email runs as its sender's own request, in a
+thread of their DM with laddu, where they follow progress and approve anything risky.
+
+1. Pick an address on a **subdomain** that has no mail yet, like `laddu@mail.example.com`, so your
+   domain's own mail stays where it is.
+2. laddu's web address (`DESKTOP_PUBLIC_URL`, see "laddu's computer") has to be reachable over HTTPS.
+   Mail arrives at `/email/inbound` there. The gateway runs for this even with `DESKTOP="false"`.
+3. Receive the mail, either way:
+   - **Resend**: add the subdomain with sending and receiving on, and its DNS records. Under
+     **Webhooks**, add `https://laddu.example.com/email/inbound` for the `email.received` event and
+     copy its signing secret. Create an API key with full access (reading received mail needs it).
+   - **Cloudflare Email Routing**: create an Email Worker from
+     [`apps/api/scripts/email-worker.js`](../apps/api/scripts/email-worker.js) with the variable
+     `LADDU_URL` and the secret `EMAIL_WEBHOOK_SECRET` (make one with
+     `echo "whsec_$(openssl rand -base64 32)"`), and route the address to it. Set
+     `EMAIL_INBOUND="webhook"`. Answers still go out through Resend, so verify the subdomain there
+     for sending, or set `EMAIL_REPLY="slack"`.
+4. Fill in `.env` and restart:
+
+   ```sh
+   EMAIL_ADDRESS="laddu@mail.example.com"
+   EMAIL_ALLOWED_SENDERS="example.com"
+   EMAIL_WEBHOOK_SECRET="whsec_..."
+   EMAIL_RESEND_API_KEY="re_..."
+   ```
+
+An email is taken only if SPF, DKIM and DMARC all pass, its sender is in `EMAIL_ALLOWED_SENDERS`, and
+that address is the confirmed one of an active Slack member who may use laddu. Your senders' domain
+therefore needs a DMARC record, and laddu's address has to be in To or Cc. Anything else is dropped
+without an answer; the bot's log says why (`[email] not taken: …`).
+
+Another relay works with `EMAIL_INBOUND="webhook"` too: post each raw message, signed as
+[Standard Webhooks](https://www.standardwebhooks.com) describes, and set `EMAIL_AUTHSERV_ID` to the
+name your mail server writes in `Authentication-Results`. That server must always put its own header
+on top, or senders could write their own.
+
 ### Run as a service (Linux, systemd)
 
 So the bot starts at boot and comes back if it crashes. A user service needs no root:
@@ -418,6 +457,13 @@ The service decides who may click: `ALLOWED_SLACK_USERS` doesn't apply.
 | `DESKTOP_TAILNET_PORT`   | viewer port + 1         | The gateway's local port for `tailscale serve`; only it should reach this one                                    |
 | `DESKTOP_TAILNET_USERS`  | nobody                  | `U0123=name@github,…`: Slack member → Tailscale login. Their links point to the tailnet address (much faster than a tunnel), which also opens for them without a link|
 | `DESKTOP_IDLE_MINUTES`   | `10`                    | A desktop with no actions and no viewers this long is stopped (files and logins stay)                            |
+| `EMAIL_ADDRESS` | none | The address people email laddu at; unset: off (see "Email") |
+| `EMAIL_ALLOWED_SENDERS` | required with email | Domains (subdomains not included) or addresses, comma-separated |
+| `EMAIL_INBOUND` | `resend` | `resend`, or `webhook` for a Cloudflare Email Worker or another relay |
+| `EMAIL_WEBHOOK_SECRET` | required with email | Signing secret of the inbound webhook (`whsec_…`) |
+| `EMAIL_RESEND_API_KEY` | none | Reads mail Resend received and sends answers |
+| `EMAIL_REPLY` | `both` | Where answers go: `both`, `email` or `slack`. Progress and approvals are always in Slack |
+| `EMAIL_AUTHSERV_ID` | `mx.cloudflare.net` | With `webhook`: whose `Authentication-Results` count |
 | `DATA_DIR`               | `.data`                 | Credentials, sessions, the bot's `CODEX_HOME`                                                                    |
 | `APP_NAME`               | `slack-codex-bot`       | Name shown on the ChatGPT consent screen at first registration                                                   |
 

@@ -143,13 +143,14 @@ export function turnEnv(
 	}
 }
 
-/** Env for an agent's process (or its docker wrapper): this process's env minus Slack secrets. */
+/** Env for an agent's process (or its docker wrapper): this process's env minus Slack and email secrets. */
 export function childEnv(
 	extra: Record<string, string>,
 ): Record<string, string> {
 	const env: Record<string, string> = {}
 	for (const [key, value] of Object.entries(Bun.env)) {
-		if (value !== undefined && !key.startsWith("SLACK_")) env[key] = value
+		if (value !== undefined && !/^(SLACK|EMAIL)_/.test(key))
+			env[key] = value
 	}
 	return { ...env, ...extra }
 }
