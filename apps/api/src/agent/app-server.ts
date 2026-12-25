@@ -5,6 +5,7 @@
  * the parts laddu uses are typed here.
  */
 import type { ThreadItem } from "@openai/codex-sdk"
+import type { ContainerProcess } from "./exec"
 
 type Incoming = {
 	id?: number | string
@@ -28,7 +29,7 @@ export class AppServer {
 	/** Resolves when the process ends; pending requests fail then. */
 	readonly exited: Promise<number>
 
-	constructor(private child: Bun.Subprocess<"pipe", "pipe", "pipe">) {
+	constructor(private child: ContainerProcess) {
 		void this.readLines()
 		const stderrDone = this.readStderr()
 		this.exited = this.child.exited.then(async code => {

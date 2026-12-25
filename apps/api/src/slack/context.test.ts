@@ -4,6 +4,7 @@ import {
 	buildTurnInput,
 	expectedAudience,
 	justArrived,
+	readThread,
 	slackDestination,
 	steerInput,
 } from "./context"
@@ -1048,4 +1049,50 @@ test("a channel's audience is expected as Slack last gave it, and not once that'
 	channel = null
 	await slackDestination(client, "C_EXPECTED")
 	expect(expectedAudience("C_EXPECTED", false)).toBeUndefined()
+})
+
+test("a thread that was just read isn't read again for the turn, unless it had to wait", async () => {
+	const place = { channel: "C_THREAD", ts: "200.2", threadTs: "200.1" }
+	const messages = [
+		{ ts: "200.1", user: "U0BOB0002", text: "The brief" },
+		{ ts: "200.2", user: "U0ALICE01", text: "<@U0BOT0003> check it" },
+		{ ts: "200.3", user: "U0BOB0002", text: "Said after" },
+	]
+	const slack = baseClient({ replies: async () => ({ messages }) })
+	const client = slack as unknown as App["client"]
+	const build = (read?: Awaited<ReturnType<typeof readThread>>) =>
+		buildTurnInput({
+			client,
+			trigger: {
+				...place,
+				isDm: false,
+				teamId: "T1",
+				userId: "U0ALICE01",
+			},
+			session: undefined,
+			botUserId: "U0BOT0003",
+			contextMessages: 20,
+			read,
+		})
+	const asked = () => [
+		slack.conversations.replies.mock.calls.length,
+		slack.conversations.info.mock.calls.length,
+	]
+	const read = {
+		...(await readThread(client, place.channel, place.threadTs)),
+		destination: slackDestination(client, place.channel, false),
+	}
+	expect(asked()).toEqual([1, 1])
+	const turn = await build(read)
+	expect(asked()).toEqual([1, 1])
+	expect(turn.text).toContain("Bob Patel: The brief")
+	expect(turn.text).not.toContain("Said after")
+	expect(turn).toEqual(await build())
+	expect(asked()).toEqual([2, 2])
+	// It waited for an earlier turn: both the thread and who can see it may have changed.
+	await build({ ...read, at: Date.now() - 60_000 })
+	expect(asked()).toEqual([3, 3])
+	// Slack didn't have the message itself yet.
+	await build({ ...read, messages: read.messages.slice(0, 1) })
+	expect(asked()).toEqual([4, 4])
 })

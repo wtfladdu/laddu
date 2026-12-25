@@ -10,6 +10,7 @@
 import * as acp from "@agentclientprotocol/sdk"
 import type { ThreadItem } from "@openai/codex-sdk"
 import { endInBackground, runEnded } from "./containers"
+import type { ContainerProcess } from "./exec"
 import type { AgentItem } from "./steps"
 
 export type AcpContentBlock = acp.ContentBlock
@@ -17,7 +18,7 @@ export type AcpMcpServer = acp.McpServer
 
 export type AcpProcess = {
 	/** Starts the agent with ACP on stdin and stdout (wherever it runs). */
-	start: () => Bun.Subprocess<"pipe", "pipe", "pipe">
+	start: () => ContainerProcess
 	/** The session's working directory, as the agent sees it. */
 	cwd: string
 	mcpServers: acp.McpServer[]
@@ -27,7 +28,7 @@ export type AcpProcess = {
 	model?: string
 	/** A value of the model's reasoning option (thought_level); left as it is when not offered. */
 	effort?: string
-	/** Ends the run wherever it runs (closing stdin only ends the local end of `docker exec`). */
+	/** Ends the run wherever it runs (closing stdin only lets go of it on this machine). */
 	stop: () => Promise<void>
 }
 

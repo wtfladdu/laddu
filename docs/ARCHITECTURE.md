@@ -62,8 +62,10 @@ apps/
       agent/agy.ts     Antigravity CLI on the person's Google account or Gemini key, over ACP
       agent/containers.ts runtime image + one Docker container per Slack user
       agent/docker.ts  quick questions to the Docker engine over its socket (is it still running?)
+      agent/exec.ts    programs that stay open in a container, over that socket: no `docker` command with each
       agent/inside.ts  small commands in a container through one helper kept open there
-      agent/launch.ts  starts agents in a container, from a process waiting there when there is one
+      agent/launch.ts  starts agents in a container, from a process waiting there when there is one (more
+                       of them for someone who has several turns at once)
       agent/warm.ts    how long those two are kept, and for how many people
       agent/account-cache.ts who's signed in to each agent, shown while it's checked again
       agent/codex-config.ts the containers' Codex config.toml
@@ -87,6 +89,7 @@ apps/
                        slower than 0.3 s are filled in after the rest is shown
       slack/system.ts  the bot's own notices (sign-ins, failures), never in a person's look for laddu
       slack/questions.ts `slack ask`: questions in the thread; question-fields.ts the form fields
+      slack/my-channels.ts the channels the web app offers to share into, shown while Slack is asked again
       slack/messaging.ts `slack find` / `slack dm`: laddu DMs people for the person
       slack/api.ts      Slack Free method catalog + bot/user identity and channel access checks
       slack/transfers.ts user-authorized file downloads and external uploads
@@ -213,11 +216,14 @@ labels and renamed in place when the name changes):
 - **No `docker exec` to wait for.** One takes about 45 ms, more than most of what runs through it. So
   for the 8 people seen last (fewer with `MAX_TURNS`), for up to 10 minutes, two processes stay open in their container
   (`agent/warm.ts`): a helper that runs laddu's commands (`agent/inside.ts`; each is still a process of
-  its own) and a launcher waiting for their next turn (`agent/launch.ts`). The launcher knows nothing
+  its own) and a launcher waiting for their next turn (`agent/launch.ts`; up to four for someone whose
+  turns overlap, while others leave room). A launcher knows nothing
   about a turn until it starts: its caller, audience and keys are handed over then. Both end with the
   container, so a restarted one never has them before its network rules are back, and with the bot. A
   helper that dies is replaced at the next command; one that can't run leaves `docker exec` for each.
-  Together they cost 50 to 65 MB per person, most of it the two `docker` commands on this machine.
+  Together they take about 20 MB per person, in the container. Their input and outputs are a connection
+  to Docker's engine each (`agent/exec.ts`), as an agent's are; a `docker` command for each would be
+  another 20 MB on this machine. That's still what happens where the engine's socket can't be used.
 - **Each container holds only its owner's ChatGPT login.** The bot holds none; a person's login
   is readable only from their own container, by them and by their laddu.
 - **Small servers.** An idle container costs a few MB; an agent at work costs hundreds. So everyone
@@ -293,7 +299,7 @@ computer-use plugin of a Linux build of Codex Desktop) and Bytebot.
 laddu's web address (`DESKTOP_PUBLIC_URL`) serves a small React app (`apps/api/web`), bundled when
 the bot starts (`src/web/app.ts`), so there's no build step. A process of its own does it
 (`src/web/bundle.ts`), as bundling takes some 200 MB for a moment. The files are kept compressed; the
-Markdown editor is one of its own, fetched after the page.
+Markdown editor and the picker for sharing are files of their own, fetched after the page.
 
 - **One permanent address.** Links and Slack buttons never carry a token: Slack keeps a button's
   address for as long as the page it's on, so one that expired would work only sometimes.

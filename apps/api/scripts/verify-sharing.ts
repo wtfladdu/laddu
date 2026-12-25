@@ -4,6 +4,7 @@
  */
 import type { AgentId } from "../src/agent/agents"
 import { runtimeImage } from "../src/agent/containers"
+import { reachContainer } from "../src/agent/exec"
 import { startAgent } from "../src/agent/launch"
 
 const api = Bun.fileURLToPath(new URL("../", import.meta.url))
@@ -112,6 +113,13 @@ try {
 	})
 	await index(false)
 	await Bun.$`docker run --rm -d --network=none --name ${container} -v ${api + "runtime:/opt/laddu/runtime/bin:ro"} -v ${api + "runtime/inside:/opt/laddu/runtime/inside:ro"} -v ${root + "/persona.md:/opt/laddu/runtime/persona.md:ro"} -v ${root + "/persona:/opt/laddu/persona:ro"} -v ${root + "/config.toml:/opt/laddu/runtime/config.toml:ro"} -v ${root + "/shared:/opt/laddu/shared:ro"} ${image} sleep 180`.quiet()
+	// As ensureContainer() does: agents are then started the way a turn's are.
+	await reachContainer(
+		container,
+		(
+			await Bun.$`docker inspect --format ${"{{.Id}}"} ${container}`.text()
+		).trim(),
+	)
 	const personal = "/home/laddu/.codex/skills/example/SKILL.md"
 	await Bun.$`docker exec -i ${container} bash -c ${'mkdir -p "$CODEX_HOME/skills/example"; cat > "$CODEX_HOME/skills/example/SKILL.md"'} < ${new TextEncoder().encode(skill("Personal"))}`.quiet()
 	check(

@@ -23,6 +23,7 @@ import {
 	stopRun,
 } from "./containers"
 import { NotSignedInError, OpenCodeLimitError } from "./errors"
+import { execIn } from "./exec"
 import { startAgent } from "./launch"
 import { ModelCache } from "./model-cache"
 import { stepTracker } from "./steps"
@@ -332,16 +333,14 @@ export async function runOpenCodeTurn(
 	// so); its log does, so the turn ends with that instead of hanging.
 	const limited = new AbortController()
 	let limit: string | null = null
-	const watch = Bun.spawn(
+	const watch = execIn(
+		container,
 		[
-			"docker",
-			"exec",
-			container,
 			"sh",
 			"-c",
 			"tail -n0 -F ~/.local/share/opencode/log/opencode.log 2>/dev/null",
 		],
-		{ stdout: "pipe", stderr: "ignore" },
+		{ stderr: false },
 	)
 	void (async () => {
 		const lines = watch.stdout.pipeThrough(new TextDecoderStream())

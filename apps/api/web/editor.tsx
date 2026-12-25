@@ -37,12 +37,9 @@ const load = () =>
 	)
 const Loaded = lazy(load)
 
-/** Fetches it once the page has settled, so it's there when they open something. */
-export const prepareEditor = () => {
-	const idle =
-		window.requestIdleCallback ?? ((run: () => void) => setTimeout(run, 1))
-	idle(() => void import("./markdown-editor").catch(() => {}))
-}
+/** Fetches it ahead, so it's there when they open something. */
+export const prepareEditor = () =>
+	import("./markdown-editor").then(() => {}).catch(() => {})
 
 export const MarkdownEditor = (props: Props) => (
 	<Suspense

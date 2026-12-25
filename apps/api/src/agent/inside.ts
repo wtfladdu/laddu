@@ -6,7 +6,7 @@
  *
  * Only for containers from ensureContainer(): that's what puts the network rules in place.
  */
-import { dockerEnv } from "./docker"
+import { type ContainerProcess, execIn, joinBytes } from "./exec"
 import { keepWarm } from "./warm"
 
 /** Where prepareDocker() puts runtime/inside for every container. */
@@ -49,7 +49,7 @@ const MAX_STDIN = 1024 * 1024
 const HEAD = 16
 
 class Helper {
-	private proc: Bun.Subprocess<"pipe", "pipe", "ignore">
+	private proc: ContainerProcess
 	private next = 1
 	private waiting = new Map<
 		number,
@@ -60,21 +60,10 @@ class Helper {
 	readonly ended: Promise<void>
 
 	constructor(container: string) {
-		this.proc = Bun.spawn(
-			[
-				"docker",
-				"exec",
-				"-i",
-				container,
-				...CONTAINER_PYTHON,
-				`${CONTAINER_INSIDE}/helper.py`,
-			],
-			{
-				env: dockerEnv(),
-				stdin: "pipe",
-				stdout: "pipe",
-				stderr: "ignore",
-			},
+		this.proc = execIn(
+			container,
+			[...CONTAINER_PYTHON, `${CONTAINER_INSIDE}/helper.py`],
+			{ stderr: false },
 		)
 		this.ended = this.read()
 			.catch(() => {})
@@ -112,7 +101,7 @@ class Helper {
 		head.setUint32(4, json.length)
 		head.setUint32(8, stdin.length)
 		const { stdin: input } = this.proc
-		input.write(head.buffer as ArrayBuffer)
+		input.write(new Uint8Array(head.buffer))
 		input.write(json)
 		if (stdin.length) input.write(stdin)
 		void Promise.resolve(input.flush()).catch(() => {})
@@ -134,7 +123,7 @@ class Helper {
 			chunks.push(chunk)
 			have += chunk.length
 			while (have >= need) {
-				const all = chunks.length === 1 ? chunks[0]! : join(chunks)
+				const all = chunks.length === 1 ? chunks[0]! : joinBytes(chunks)
 				chunks = [all]
 				const head = new DataView(all.buffer, all.byteOffset, HEAD)
 				const [out, err] = [head.getUint32(8), head.getUint32(12)]
@@ -156,16 +145,6 @@ class Helper {
 			}
 		}
 	}
-}
-
-function join(chunks: Uint8Array[]): Uint8Array {
-	const all = new Uint8Array(chunks.reduce((sum, one) => sum + one.length, 0))
-	let at = 0
-	for (const chunk of chunks) {
-		all.set(chunk, at)
-		at += chunk.length
-	}
-	return all
 }
 
 const helpers = keepWarm<Helper>(helper => helper.close())

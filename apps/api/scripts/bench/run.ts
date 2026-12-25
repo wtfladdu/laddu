@@ -536,15 +536,14 @@ async function child() {
 		automations,
 		forms: { register: () => {} } as never,
 	})
-	/**
-	 * Waits until nothing this bot started comes or goes: a turn's history, tabs built ahead. What stays
-	 * is what it keeps ready for the next request.
-	 */
-	const settle = async () => {
-		let before = ""
-		for (let still = 0; still < 4;) {
-			await Bun.sleep(50)
-			const lists = await Promise.all(
+	const names = await Promise.all(
+		people.map(({ teamId, userId }) =>
+			containers.ensureContainer(config, teamId, userId),
+		),
+	)
+	const children = async () =>
+		(
+			await Promise.all(
 				(
 					await Array.fromAsync(
 						new Bun.Glob("*/children").scan("/proc/self/task"),
@@ -555,10 +554,64 @@ async function child() {
 						.catch(() => ""),
 				),
 			)
-			const now = lists.join(" ").trim()
+		)
+			.join(" ")
+			.split(" ")
+			.filter(Boolean)
+	/** Process IDs in the containers, from the engine: asking with `docker` would be a process itself. */
+	const inside = () =>
+		Promise.all(
+			names.map(async name => {
+				const answer = await fetch(
+					`http://docker/containers/${name}/top?ps_args=-eo%20pid`,
+					{ unix: "/var/run/docker.sock" },
+				)
+				return answer.text()
+			}),
+		)
+	/**
+	 * Waits until nothing this bot started comes or goes, here or in the containers: a turn's history,
+	 * tabs built ahead. What stays is what it keeps ready for the next request.
+	 */
+	const settle = async () => {
+		let before = ""
+		for (let still = 0; still < 4;) {
+			await Bun.sleep(50)
+			const now = JSON.stringify(
+				await Promise.all([children(), inside()]),
+			)
 			still = now === before ? still + 1 : 0
 			before = now
 		}
+	}
+	/** What stays open for each person between turns: `docker` commands here, helpers in their container. */
+	const keptReady = async (when: string) => {
+		const pss = (rollup: string) =>
+			[...rollup.matchAll(/^Pss:\s+(\d+)/gm)].reduce(
+				(sum, [, kb]) => sum + (Number(kb) * 1024) / 1e6,
+				0,
+			)
+		const here = await Promise.all(
+			(await children()).map(pid =>
+				Bun.file(`/proc/${pid}/smaps_rollup`)
+					.text()
+					.catch(() => ""),
+			),
+		)
+		const there = await Promise.all(
+			names.map(name =>
+				Bun.$`docker exec ${name} sh -c ${"for p in /proc/[0-9]*; do tr '\\0' ' ' < $p/cmdline | grep -q 'runtime/[i]nside/' && cat $p/smaps_rollup; done 2>/dev/null; true"}`.text(),
+			),
+		)
+		const [onHost, inContainers] = [here, there].map(
+			all => pss(all.join("\n")) / names.length,
+		) as [number, number]
+		record(`Kept ready per person, ${when}: on this machine`, "MB", [
+			onHost,
+		])
+		record(`Kept ready per person, ${when}: in their container`, "MB", [
+			inContainers,
+		])
 	}
 	let asked = 0
 	const finished: number[] = []
@@ -647,11 +700,18 @@ async function child() {
 		() => askIn({ channel: "C1000" }),
 		settle,
 	)
+	await measure(
+		"First mention in someone's thread → first words",
+		10,
+		() => askIn({ channel: "C1000", thread: newTs() }),
+		settle,
+	)
 	const together: number[] = []
 	await Promise.all(
 		people.map(person => askIn({ person, channel: `D${person.userId}` })),
 	)
 	await settle()
+	await keptReady("after a turn")
 	await measure(
 		"12 DMs at once, 3 people → all have first words",
 		5,
@@ -670,6 +730,12 @@ async function child() {
 		settle,
 	)
 	record("12 DMs at once, 3 people → first words, each", "ms", together)
+	record(
+		"12 DMs at once, the first time → first words, each",
+		"ms",
+		together.slice(0, 12),
+	)
+	await keptReady("after 4 turns at once")
 	finished.length = 0
 	await measure(
 		"Answer of 4,000 pieces, written at once → finished",

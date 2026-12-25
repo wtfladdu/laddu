@@ -105,7 +105,7 @@ export async function openCodex(
 		server.notify("initialized")
 	} catch (error) {
 		server.close()
-		// Closing docker exec only ends the host-side process. The app-server inside
+		// Closing it only lets go of it on this machine. The app-server inside
 		// the user's container can otherwise survive a failed initialization and
 		// keep Codex's thread writer lock for the next request.
 		if (env.LADDU_TURN)
@@ -552,7 +552,7 @@ export async function runCodexTurn(options: TurnOptions): Promise<TurnResult> {
 			approval_policy: "never",
 		},
 	)
-	// Closing the app-server only ends `docker exec` on the host; the run inside needs ending too.
+	// Closing the app-server only lets go of it on this machine; the run inside needs ending too.
 	const stop = () => stopRun(container, turnId)
 	let workspace: Awaited<typeof preparing>
 	try {

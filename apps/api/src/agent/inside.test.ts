@@ -7,6 +7,7 @@ import {
 	runInside,
 } from "./inside"
 import { readyAgent, startAgent } from "./launch"
+import { limitWarm } from "./warm"
 
 const root = (await Bun.$`mktemp -d`.text()).trim()
 const { PATH } = Bun.env
@@ -171,9 +172,51 @@ test("an agent that's ready is used once, and learns about the turn only then", 
 	const [first, second] = await Promise.all([run("one"), run("two")])
 	expect(first).toEqual(["for-one \nthe agent's own input", 0])
 	expect(second).toEqual(["for-two \nthe agent's own input", 0])
-	// Both, and one more for the next turn.
+	// Both, and as many again for their next turns.
 	await Bun.sleep(100)
-	expect((await calls()).length).toBe(3)
+	expect((await calls()).length).toBe(4)
+})
+
+test("someone with several turns at once has as many agents ready, but not at others' expense", async () => {
+	const turns = (where: string, many: number) =>
+		Promise.all(
+			Array.from({ length: many }, async (_, i) => {
+				const proc = startAgent(
+					where,
+					"codex",
+					["-c", "read; echo $LADDU_TURN"],
+					{ LADDU_TURN: `${where}-${i}` },
+				)
+				await Bun.sleep(50)
+				proc.stdin.write("\n")
+				expect(await new Response(proc.stdout).text()).toBe(
+					`${where}-${i}\n`,
+				)
+				await proc.exited
+			}),
+		)
+	const started = async (where: string) => {
+		await Bun.sleep(100)
+		return (await calls()).filter(call => call.startsWith(`${where} `))
+			.length
+	}
+	await turns(container, 1)
+	// One by one, one ready is enough.
+	expect(await started(container)).toBe(2)
+	await turns(container, 6)
+	// One was ready, five weren't; then as many as are ever kept for one person.
+	expect(await started(container)).toBe(2 + 5 + 4)
+	await turns(container, 4)
+	expect(await started(container)).toBe(11 + 4)
+	limitWarm(2)
+	try {
+		// Someone else gets one of their own, but no more than that while there's no room.
+		const other = `${container}-other`
+		await turns(other, 3)
+		expect(await started(other)).toBe(3 + 1)
+	} finally {
+		limitWarm(0)
+	}
 })
 
 test("an agent that ended while it waited isn't used", async () => {

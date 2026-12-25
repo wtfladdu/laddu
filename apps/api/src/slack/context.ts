@@ -455,15 +455,31 @@ async function threadMessages(
 	return [...byTs.values()].sort((a, b) => Number(a.ts) - Number(b.ts))
 }
 
-/** Whether laddu is part of a thread (it posted there or was tagged), and the people who wrote in it. */
-export async function threadMembers(
+/** A thread as it was read to see who's in it, just before the turn that needs all of it. */
+export type ThreadRead = {
+	at: number
+	messages: SlackMessage[]
+	/** Asked for at the same time. */
+	destination?: ReturnType<typeof slackDestination>
+}
+
+export async function readThread(
 	client: WebClient,
 	channel: string,
 	threadTs: string,
-): Promise<{ laddu: boolean; people: Set<string> }> {
+): Promise<ThreadRead> {
+	const at = Date.now()
+	return { at, messages: await threadMessages(client, channel, threadTs) }
+}
+
+/** Whether laddu is part of a thread (it posted there or was tagged), and the people who wrote in it. */
+export function threadMembers(messages: SlackMessage[]): {
+	laddu: boolean
+	people: Set<string>
+} {
 	const people = new Set<string>()
 	let laddu = false
-	for (const message of await threadMessages(client, channel, threadTs)) {
+	for (const message of messages) {
 		if (!isConversation(message)) continue
 		if (ownBot && message.user === ownBot.userId) laddu = true
 		else if (message.user && !message.bot_id) {
@@ -486,9 +502,11 @@ async function fetchMessages(
 	limit: number,
 	getToken?: () => Promise<string | null>,
 	arrived?: ArrivedMessage,
+	read?: ThreadRead,
 ) {
 	let all: SlackMessage[]
 	if (arrived && trigger.isDm && !trigger.threadTs) all = [asOwn(arrived)]
+	else if (read) all = read.messages
 	else if (trigger.threadTs) {
 		// Fetch the complete thread and apply the trigger timestamp locally. Slack's cursor
 		// pagination can omit an earlier reply when `latest` is sent alongside a cursor. That
@@ -955,18 +973,25 @@ export async function buildTurnInput(options: {
 	contextMessages: number
 	/** The triggering message, when it's the whole conversation and needn't be read (justArrived). */
 	arrived?: ArrivedMessage
+	/** Its thread, if that was just read; read again if the turn had to wait since. */
+	read?: ThreadRead
 }): Promise<TurnInput> {
 	const { client, trigger, session, botUserId, contextMessages } = options
+	const read =
+		trigger.threadTs &&
+		options.read &&
+		Date.now() - options.read.at < JUST_NOW_S * 1000 &&
+		options.read.messages.some(message => message.ts === trigger.ts)
+			? options.read
+			: undefined
 	// Conversations linked anywhere in the thread that Codex hasn't been given yet (not this thread
 	// itself), read like the thread. Earlier ones are already in its history.
 	const person: Person = { teamId: trigger.teamId, userId: trigger.userId }
 	let tokenPromise: Promise<string | null> | undefined
 	const getToken = () => (tokenPromise ??= userToken(person))
-	const findingDestination = slackDestination(
-		client,
-		trigger.channel,
-		trigger.isDm,
-	)
+	const findingDestination =
+		read?.destination ??
+		slackDestination(client, trigger.channel, trigger.isDm)
 	// It only fails if Slack's client can't be called at all, and then reading the messages fails first.
 	findingDestination.catch(() => {})
 	// Bot replies stay in: in a shared thread some of them answered other people.
@@ -977,6 +1002,7 @@ export async function buildTurnInput(options: {
 		contextMessages,
 		getToken,
 		options.arrived,
+		read,
 	)
 	const source = seen.find(message => message.ts === trigger.ts)
 	const priorReply =

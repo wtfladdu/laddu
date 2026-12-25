@@ -31,6 +31,7 @@ import { toast } from "sonner"
 import "./app.css"
 import { Automations } from "./automations"
 import { Computer } from "./computer"
+import { preparePicker } from "./choose"
 import { prepareEditor } from "./editor"
 import { Groups, type Targets } from "./groups"
 import { Keys } from "./keys"
@@ -307,7 +308,9 @@ function App() {
 	useEffect(() => {
 		if (!me) return
 		for (const page of Object.values(PAGES)) page.reads.forEach(prefetch)
-		prepareEditor()
+		// Once the page has settled.
+		const idle = window.requestIdleCallback ?? (run => setTimeout(run, 1))
+		idle(() => void Promise.all([preparePicker(), prepareEditor()]))
 	}, [me])
 	useEffect(() => {
 		if (!me) return
