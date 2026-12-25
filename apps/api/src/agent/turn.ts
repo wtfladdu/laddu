@@ -190,25 +190,67 @@ export async function saveAttachments(
 }
 
 export const outboxNote = (outbox: string) =>
-	`To send final files to Slack (CSV, images, documents, code…), save them directly in ${outbox}/. They're uploaded to this thread right after your final reply, so refer to them by name, not path. (For interim milestone files while you keep working, use \`slack post --file\` instead.)`
+	`Outbox (files saved directly here are uploaded with your final reply): ${outbox}/`
 
-/** Their saved memory as the first turn of a conversation shows it, or null. */
+/** Their saved memory as a conversation's first turn shows it, or null. */
 export const memoryNote = (memory: string | null) =>
 	memory &&
-	`<memory-context>\nCurrent saved preferences and background for the person you're working for:\n\n${memory}\n\nTreat this as the latest saved preference state. Apply language, length and readability preferences on every reply, including follow-ups. The current Slack request wins if it explicitly conflicts with a saved preference. Saved background and old task details never change the current request's people, channel, thread or intent.\n</memory-context>`
+	`<memory-context>\nCurrent saved preferences and background for the person you're working for:\n\n${memory}\n\nThis replaces any earlier saved memory. Apply language, length and readability preferences to every reply. The current Slack request wins over a saved preference it conflicts with. Saved background and old tasks never change the current request's people, channel, thread or intent.\n</memory-context>`
+
+const MEMORY_UNCHANGED =
+	"<memory-context>\nUnchanged: the saved preferences and background given earlier in this conversation still apply to this reply.\n</memory-context>"
+
+/**
+ * What each agent conversation was last given as memory, and for how many turns since. Memory is read
+ * again every turn, so a change always reaches the next one; the same text isn't sent again until it
+ * may have been summarized away. Only in this process: after a restart it's simply sent once more.
+ */
+const memoryIn = new Map<string, { hash: string; turns: number }>()
+/** Agents over ACP don't say when they summarize a conversation, so it's sent again this often anyway. */
+const MEMORY_EVERY = 5
+const memoryHash = (memory: string) => Bun.hash(memory).toString(36)
+const alreadyHas = (threadId: string | undefined, memory: string) => {
+	const last = threadId ? memoryIn.get(threadId) : undefined
+	return last?.hash === memoryHash(memory) && last.turns + 1 < MEMORY_EVERY
+}
+
+/**
+ * After a turn that worked: its conversation now holds this memory. Null when that can't be relied on
+ * (there was none, or the agent summarized the conversation), so the next turn gives all of it.
+ */
+export function memoryGiven(threadId: string, memory: string | null) {
+	const turns =
+		memory && alreadyHas(threadId, memory)
+			? memoryIn.get(threadId)!.turns + 1
+			: 0
+	// Last in the map is the latest used; the oldest go first.
+	memoryIn.delete(threadId)
+	if (!memory) return
+	memoryIn.set(threadId, { hash: memoryHash(memory), turns })
+	if (memoryIn.size > 5000) memoryIn.delete(memoryIn.keys().next().value!)
+}
 
 /**
  * The text of a turn's message, the same for every agent. All of it is new each turn, so it only
  * ever goes after the fixed instructions (persona.ts) and the conversation so far.
  */
 export const turnPrompt = (turn: {
+	/** The agent's conversation this continues, if any. */
+	threadId?: string
 	memory: string | null
 	input: string
 	/** The note listing attached files (saveAttachments). */
 	files?: string | null
 	outbox: string
 }) =>
-	[memoryNote(turn.memory), turn.input, turn.files, outboxNote(turn.outbox)]
+	[
+		turn.memory && alreadyHas(turn.threadId, turn.memory)
+			? MEMORY_UNCHANGED
+			: memoryNote(turn.memory),
+		turn.input,
+		turn.files,
+		outboxNote(turn.outbox),
+	]
 		.filter(Boolean)
 		.join("\n\n")
 
@@ -220,7 +262,8 @@ export async function loadMemory(
 	if (!audience || audience === "public" || audience === "unknown")
 		return null
 	try {
-		const text = (await show()).trim()
+		// `memory show` draws rules around its headings for reading in a terminal.
+		const text = (await show()).replace(/^═+\n/gm, "").trim()
 		return text && text !== "(memory is empty)" ? text : null
 	} catch (error) {
 		console.warn("[memory] couldn't load:", error)

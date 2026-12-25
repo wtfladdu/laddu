@@ -16,6 +16,8 @@ export type Session = {
 	lastSeenTs: string
 	/** Linked Slack conversations already given to the agent in this thread ("channel:ts"). */
 	linked?: string[]
+	/** Its last answer (answerMark() in slack/context.ts), so the next turn doesn't repeat it. */
+	replied?: string
 }
 
 let sessions: Record<string, Session> | null = null

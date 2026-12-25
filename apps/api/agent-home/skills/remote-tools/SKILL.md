@@ -8,7 +8,7 @@ description: Use an owner's existing CLI, VM manager or desktop helper over SSH,
 Use only a machine the owner has authorized for this request. Check their personal skills
 and the named alias in their SSH config. A reachable device does not imply permission.
 If the target is unclear, ask privately. For a new connection, follow the setup in
-“The person's own computers” in the agent instructions.
+`guide ssh`.
 
 ## Check the tool
 

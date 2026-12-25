@@ -38,6 +38,7 @@ import {
 	collectOutbox,
 	containerWorkspace,
 	loadMemory,
+	memoryGiven,
 	newTurnId,
 	saveAttachments,
 	turnEnv,
@@ -676,6 +677,7 @@ export async function runAgyTurn(options: TurnOptions): Promise<TurnResult> {
 			prompt: [
 				text(
 					turnPrompt({
+						threadId: options.threadId,
 						memory,
 						input: options.input,
 						files: note,
@@ -719,6 +721,7 @@ export async function runAgyTurn(options: TurnOptions): Promise<TurnResult> {
 		if (limit) throw limit
 		throw error
 	})
+	memoryGiven(result.sessionId, memory)
 	const { files, skipped } = await collectOutbox(await listOutbox())
 	assertNotAgyQuotaReply(result.text, files.length)
 	return {

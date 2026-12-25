@@ -40,6 +40,7 @@ import {
 	sessionKey,
 } from "../sessions"
 import {
+	answerMark,
 	buildTurnInput,
 	slackDestination,
 	SKIP,
@@ -1079,6 +1080,7 @@ async function handle(
 							...turn.linked,
 						]),
 					],
+					replied: answerMark(readReaction(result.text).text),
 				})
 			// Untagged and not for laddu: it stays out of it. An explicit mention or
 			// DM must never expose the model's quiet-turn control marker, though. A

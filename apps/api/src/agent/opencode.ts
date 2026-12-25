@@ -31,6 +31,7 @@ import {
 	collectOutbox,
 	containerWorkspace,
 	loadMemory,
+	memoryGiven,
 	newTurnId,
 	saveAttachments,
 	turnEnv,
@@ -398,6 +399,7 @@ export async function runOpenCodeTurn(
 			prompt: [
 				text(
 					turnPrompt({
+						threadId: options.threadId,
 						memory,
 						input: options.input,
 						files: note,
@@ -434,6 +436,7 @@ export async function runOpenCodeTurn(
 			throw error
 		})
 		.finally(() => watch.kill())
+	memoryGiven(result.sessionId, memory)
 	const { files, skipped } = await collectOutbox(await listOutbox())
 	return {
 		threadId: result.sessionId,

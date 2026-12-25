@@ -30,6 +30,7 @@ import {
 	collectOutbox,
 	containerWorkspace,
 	loadMemory,
+	memoryGiven,
 	newTurnId,
 	saveAttachments,
 	turnEnv as makeTurnEnv,
@@ -651,6 +652,7 @@ export async function runCodexTurn(options: TurnOptions): Promise<TurnResult> {
 		let lastError: string | null = null
 		let lastUsageLimit = false
 		let lastAuthError = false
+		let summarized = false
 		// Subscribed before the turn starts, so no event is missed.
 		unlistenStderr = server.listenStderr(line => {
 			if (finished) return
@@ -693,6 +695,7 @@ export async function runCodexTurn(options: TurnOptions): Promise<TurnResult> {
 					case "item/started":
 					case "item/completed": {
 						const raw = params.item as Record<string, unknown>
+						if (raw?.type === "contextCompaction") summarized = true
 						if (raw?.type !== "userMessage") retries.clear()
 						if (
 							method === "item/started" &&
@@ -824,7 +827,15 @@ export async function runCodexTurn(options: TurnOptions): Promise<TurnResult> {
 			{
 				threadId,
 				input: [
-					text(turnPrompt({ memory, input, files: note, outbox })),
+					text(
+						turnPrompt({
+							threadId: options.threadId,
+							memory,
+							input,
+							files: note,
+							outbox,
+						}),
+					),
 					...images,
 				],
 			},
@@ -887,6 +898,7 @@ export async function runCodexTurn(options: TurnOptions): Promise<TurnResult> {
 			throw new Error(
 				ended.error ?? `Codex ended the turn (${ended.status})`,
 			)
+		memoryGiven(threadId, summarized ? null : memory)
 		const { files, skipped } = await collectOutbox(await listOutbox())
 		return {
 			threadId,

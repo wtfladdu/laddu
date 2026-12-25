@@ -1,6 +1,6 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test"
 import type { App } from "@slack/bolt"
-import { buildTurnInput, steerInput } from "./context"
+import { answerMark, buildTurnInput, fitMessages, steerInput } from "./context"
 import * as userTokens from "./user-tokens"
 
 const restores: (() => void)[] = []
@@ -938,4 +938,117 @@ test("thread replies fall back to the requester's Slack token when the bot lacks
 		teamId: "T0TEST001",
 		userId: "U0ALICE01",
 	})
+})
+
+const followUp = async (options: {
+	replied?: string
+	botText: string
+	botTs?: string
+}) => {
+	const thread = "1796740000.000100"
+	const client = baseClient({
+		replies: async () => ({
+			messages: [
+				{ ts: thread, user: "U0ALICE01", text: "<@U0BOT0003> plan?" },
+				{
+					ts: options.botTs ?? "1796740060.000100",
+					user: "U0BOT0003",
+					text: options.botText,
+				},
+				{ ts: "1796740120.000100", user: "U0ALICE01", text: "Shorter" },
+			],
+		}),
+	})
+	return buildTurnInput({
+		client: client as unknown as App["client"],
+		trigger: {
+			channel: "C0PLAN001",
+			ts: "1796740120.000100",
+			threadTs: thread,
+			isDm: false,
+			teamId: "T0TEST001",
+			userId: "U0ALICE01",
+			text: "Shorter",
+		},
+		session: {
+			agent: "codex",
+			threadId: "t",
+			lastSeenTs: thread,
+			replied: options.replied,
+		},
+		botUserId: "U0BOT0003",
+		contextMessages: 20,
+	})
+}
+
+test("a follow-up doesn't repeat the agent's own last answer, in Slack's markup or with a footer", async () => {
+	const answer =
+		"**Plan:** ship *4.18.3* at 16:00 & post in the release channel once it's done."
+	const inSlack =
+		"Done in 1m 04s *Plan:* ship _4.18.3_ at 16:00 &amp; post in the release channel once it's done."
+	for (const botText of [inSlack, `${inSlack}\nCodex · GPT · high`]) {
+		const turn = await followUp({ replied: answerMark(answer), botText })
+		expect(turn.text).toContain("Alice Chen: Shorter")
+		expect(turn.text).not.toContain("release channel")
+		expect(turn.empty).toBe(false)
+	}
+})
+
+test("answers to other people, and anything that only looks similar, stay in", async () => {
+	for (const [answer, botText] of [
+		["Done", "Done sending the invites to everyone"],
+		["Done.", "Done."],
+		["The export is fixed on staging now.", "The export is still failing."],
+		[
+			"The export is fixed on staging and goes to production today.",
+			"The export is fixed on staging and goes to production tomorrow.",
+		],
+	] as const) {
+		const turn = await followUp({ replied: answerMark(answer), botText })
+		expect(turn.text).toContain(botText)
+	}
+	// Sessions from before answers were marked.
+	const old = await followUp({ botText: "The plan is ready." })
+	expect(old.text).toContain("The plan is ready.")
+})
+
+test("messages carry the date only where it changes", async () => {
+	const turn = await followUp({ botText: "The plan is ready." })
+	const times = [...turn.text.matchAll(/^\[[^\]]+\] /gm)].map(([at]) => at)
+	expect(times).toHaveLength(2)
+	expect(times[0]).toMatch(/^\[\d{4}-\d\d-\d\d \d\d:\d\d UTC\] $/)
+	expect(times[1]).toMatch(/^\[\d\d:\d\d\] $/)
+	// The history kept for `recall` is read a line at a time, so it has every date.
+	expect(turn.transcript.match(/\d{4}-\d\d-\d\d/g)).toHaveLength(2)
+})
+
+test("a very long conversation keeps its start, its newest messages and the whole request", () => {
+	const lines = Array.from({ length: 50 }, (_, index) =>
+		`message ${index} `.padEnd(100, "."),
+	)
+	const request = "request ".padEnd(6_000, "!")
+	const more = "`slack thread C1 1.2`"
+	expect(fitMessages(lines, { more, max: 10_000 })).toEqual(lines)
+	const fitted = fitMessages([...lines, request], {
+		more,
+		opener: true,
+		max: 8_000,
+	})
+	expect(fitted[0]).toBe(lines[0]!)
+	expect(fitted.at(-1)).toBe(request)
+	expect(fitted.at(-2)).toBe(lines.at(-1)!)
+	const kept = fitted.length - 3
+	expect(fitted[1]).toBe(
+		`[${lines.length - 1 - kept} messages after it left out for length. If the request needs them: ${more}]`,
+	)
+	expect(fitted.join("\n").length).toBeLessThan(8_300)
+	// One huge pasted log doesn't push everything else out.
+	const [log, next] = fitMessages(
+		["log ".padEnd(90_000, "x"), "after", "ask"],
+		{
+			more,
+		},
+	)
+	expect(log).toEndWith("… [86000 more characters]")
+	expect(next).toBe("after")
 })

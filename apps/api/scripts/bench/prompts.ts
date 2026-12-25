@@ -7,9 +7,18 @@
 import type { App } from "@slack/bolt"
 import { countTokens } from "gpt-tokenizer/encoding/o200k_base"
 import { type Extra, renderPersona } from "../../src/agent/persona"
-import { loadMemory, saveAttachments, turnPrompt } from "../../src/agent/turn"
+import {
+	loadMemory,
+	memoryGiven,
+	saveAttachments,
+	turnPrompt,
+} from "../../src/agent/turn"
 import type { Session } from "../../src/sessions"
-import { buildTurnInput, type Trigger } from "../../src/slack/context"
+import {
+	answerMark,
+	buildTurnInput,
+	type Trigger,
+} from "../../src/slack/context"
 
 const api = Bun.fileURLToPath(new URL("../../", import.meta.url))
 
@@ -216,6 +225,9 @@ const trigger = (channel: string, message: Message, threadTs?: string) =>
 		text: message.text,
 	}) satisfies Trigger
 
+/** laddu's answer each turn, as its Slack message has it after the progress title. */
+const ANSWER =
+	"Here's the note for Northwind. Two things are left before 16:00: the on-call check and the announcement."
 const memory = memoryShown()
 let conversations = 0
 
@@ -263,7 +275,7 @@ export async function conversation(
 				{
 					ts: at(3000 + turn * 10 - 5),
 					user: BOT,
-					text: "Here's the note for Northwind. Two things are left before 16:00: the on-call check and the announcement.",
+					text: `Done in 9s ${ANSWER}`,
 				},
 				{
 					ts: at(3000 + turn * 10),
@@ -283,7 +295,11 @@ export async function conversation(
 			botUserId: BOT,
 			contextMessages: 20,
 		})
-		session = { threadId, lastSeenTs: last.ts } as Session
+		session = {
+			threadId,
+			lastSeenTs: last.ts,
+			replied: answerMark(ANSWER),
+		} as Session
 		const { note } = await saveAttachments(
 			scenario === "file" && turn === 1
 				? [
@@ -298,14 +314,17 @@ export async function conversation(
 			async file => `/home/laddu/workspace/slack-files/${file.fileName}`,
 			true,
 		)
+		const saved = await loadMemory(input.audience, () => memory)
 		sent.push(
 			turnPrompt({
-				memory: await loadMemory(input.audience, () => memory),
+				threadId: turn > 1 ? threadId : undefined,
+				memory: saved,
 				input: input.text,
 				files: note,
 				outbox: `/home/laddu/workspace/slack-outbox/2026-12-14-10-0${turn}-00-ab1${turn}`,
 			}),
 		)
+		memoryGiven(threadId, saved)
 	}
 	return sent
 }

@@ -82,6 +82,14 @@ bun run format        # rewrite files
 bun run format:check  # check without changing anything
 ```
 
+## Prompt size
+
+`bun scripts/bench/tokens.ts`, from `apps/api`, counts the tokens laddu puts in the model's context, by
+section. To compare a change, save main's numbers with `--json before.json`, then run it on your branch
+with `--compare before.json`. `bun scripts/bench/harness.ts` runs the `claude` and `codex` on your machine
+against a stand-in API and shows how much of each request a provider can take from its cache. Neither
+needs an account, Docker or Slack.
+
 ## Code style
 
 - **Bun only.** Use Bun APIs (`Bun.file`, `Bun.write`, `Bun.serve`, `Bun.spawn`, `Bun.env`,
