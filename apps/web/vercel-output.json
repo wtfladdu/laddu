@@ -21,6 +21,7 @@
 			"continue": true
 		},
 		{ "handle": "filesystem" },
-		{ "src": "/setup/?", "dest": "/setup/index.html" }
+		{ "src": "/setup/?", "dest": "/setup/index.html" },
+		{ "src": "/plugins/?", "dest": "/plugins/index.html" }
 	]
 }

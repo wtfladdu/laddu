@@ -21,7 +21,8 @@ or `Co-Authored-By` trailers.
 
 A Turborepo monorepo on Bun workspaces:
 
-- `apps/api`: the bot. Slack, the agents, containers and integrations.
+- `apps/api`: the bot. Slack, the agents and containers. Tools for one product are plugins, in
+  `apps/api/plugins` ([docs/PLUGINS.md](docs/PLUGINS.md)).
 - `apps/cli`: the `laddu` installer and admin CLI, published to npm as `create-laddu` with the bot
   inside. `install.sh` is its one-command bootstrap.
 - `apps/web`: laddu.wtf, a static site. It also serves `install.sh`.
@@ -89,7 +90,7 @@ bun run format:check  # check without changing anything
   `Buffer` when Bun or the web platform covers it.
 - **Env files.** Always quote values: `ABC="xyz"`.
 - **Generic repo.** Nothing is tied to one person, workspace or machine. Deployment settings live
-  in git-ignored files: `.env`, `AGENTS.local.md`, `skills.local/`.
+  in git-ignored files: `.env`, `AGENTS.local.md`, `skills.local/`, `plugins.local/`.
 - **Plain words.** Anything a person sees in Slack says what happened in plain language. No raw
   commands or API names.
 - **Docs follow the code.** If a change makes [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) or

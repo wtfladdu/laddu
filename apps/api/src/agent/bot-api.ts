@@ -1,8 +1,8 @@
 /**
- * A small API for laddu's commands inside a container that need the bot itself: `schedule`, `ado`
- * (Azure DevOps) and `ms` (Microsoft 365), whose tokens stay here, `slack` (find people, DM
- * them as the person or from laddu, ask them questions), `desktop link` and `appearance`
- * (the name and picture they give laddu).
+ * A small API for laddu's commands inside a container that need the bot itself: `schedule`, `slack`
+ * (find people, DM them as the person or from laddu, ask them questions), `desktop link` and
+ * `appearance` (the name and picture they give laddu). Plugins add their own (plugins/registry.ts):
+ * their sign-ins stay here, and the container only asks.
  *
  * Each Codex turn gets a caller credential signed by this process: who the turn runs for and the
  * Slack thread it came from. The command sends it back, so a request can only act as that person,
@@ -24,10 +24,15 @@ import {
 import { formatAttribution, getTurnAttribution } from "../attribution"
 import type { BotConfig } from "../config"
 import { attributionEnabled, configFor } from "../preferences"
-import * as azureDevOps from "../integrations/azure-devops"
-import * as graph from "../integrations/graph"
-import * as codecommit from "../integrations/codecommit"
-import * as microsoft from "../integrations/microsoft"
+import type { Caller, Person } from "../plugins/contract"
+import {
+	apiPlugin,
+	isOn,
+	problemOf,
+	readsBody,
+	serverOf,
+	workspaceOn,
+} from "../plugins/registry"
 import {
 	findPeople,
 	namesFor,
@@ -104,14 +109,7 @@ import {
 	type Job,
 } from "../scheduler"
 
-export type Caller = {
-	teamId: string
-	userId: string
-	channel: string
-	threadTs: string
-	/** Set for scheduled runs, which can't create more scheduled tasks. */
-	scheduled: boolean
-}
+export type { Caller }
 
 const secret = crypto.getRandomValues(new Uint8Array(32))
 const sign = (payload: string) =>
@@ -345,193 +343,67 @@ async function sharedJob(
 	}
 }
 
-const notSetUp = () =>
-	reply(
-		501,
-		"Microsoft integrations aren't set up on this bot (the person running it needs to add MICROSOFT_CLIENT_ID; see docs/SETUP.md).",
-	)
-
-/** connect / disconnect, the same for `ado` and `ms` (one Microsoft connection). */
-async function handleConnection(
-	request: Request,
-	caller: Caller,
-	settings: microsoft.Settings,
-	resource: microsoft.Resource,
-	client: App["client"],
-): Promise<Response | null> {
-	const person = { teamId: caller.teamId, userId: caller.userId }
-	if (request.method === "POST") {
-		if (caller.scheduled)
-			return reply(403, "A scheduled run can't start a sign-in.")
-		const text = await microsoft.connect(
-			settings,
-			client,
-			person,
-			resource,
-			{
-				channel: caller.channel,
-				threadTs: caller.threadTs,
-			},
-		)
-		rememberToolSignIn(
-			"microsoft",
-			caller,
-			`They've connected their Microsoft account (${microsoft.NAMES[resource]}). Carry on with their request.`,
-		)
-		return reply(200, text)
-	}
-	if (request.method === "DELETE")
-		return reply(
-			200,
-			(await microsoft.disconnect(person))
-				? `Disconnected; ${systemName()} no longer keeps their Microsoft sign-in (Azure DevOps and Microsoft 365).`
-				: "They weren't connected.",
-		)
-	return null
-}
-
 function failed(error: unknown, what: string): Response {
 	console.warn(`[${what}]`, error)
 	return reply(
 		502,
-		error instanceof microsoft.SignInError ||
-			error instanceof microsoft.ConsentError
-			? error.message
-			: `${what} request failed: ${error instanceof Error ? error.message : error}`,
+		`${what} request failed: ${error instanceof Error ? error.message : error}`,
 	)
 }
 
-async function handleAzureDevOps(
-	request: Request,
-	caller: Caller,
-	action: string | undefined,
-	deps: Deps,
-): Promise<Response> {
-	const settings = deps.config.microsoft
-	if (!settings) return notSetUp()
-	const person = { teamId: caller.teamId, userId: caller.userId }
-	try {
-		if (action === "git")
-			return await azureDevOps.gitRequest(
-				settings,
-				person,
-				request,
-				(repo, updates) =>
-					confirmGitPush(
-						deps.client,
-						caller,
-						repo,
-						updates,
-						request.signal,
-					),
-			)
-		if (action === "status" && request.method === "GET")
-			return reply(200, await azureDevOps.status(settings, person))
-		if (action === "identity" && request.method === "GET") {
-			if (!(await microsoft.accessToken(settings, person, "devops")))
-				return reply(409, microsoft.notConnected("devops"))
-			const account = await microsoft.account(person)
-			return reply(
-				200,
-				JSON.stringify({ name: account!.name, email: account!.email }),
-			)
-		}
-		if (action === "connect") {
-			const response = await handleConnection(
-				request,
-				caller,
-				settings,
-				"devops",
-				deps.client,
-			)
-			if (response) return response
-		}
-		if (action === "use" && request.method === "POST") {
-			const { organization } = (await request
-				.json()
-				.catch(() => ({}))) as { organization?: string }
-			const used = await azureDevOps.useOrganization(
-				settings,
-				person,
-				organization ?? "",
-			)
-			if (used === null)
-				return reply(409, "Not connected. Run `ado connect`.")
-			return used
-				? reply(200, `Default organization: ${used}.`)
-				: reply(
-						404,
-						`They aren't in an organization called "${organization}".`,
-					)
-		}
-		if (action === "write" && request.method === "POST") {
-			const input = (await request.json().catch(() => null)) as
-				(azureDevOps.AdoRequest & { summary?: string }) | null
-			if (!input?.path) return reply(400, "Give the API path or URL.")
-			const result = await azureDevOps.write(settings, person, input)
-			return reply(result.status < 400 ? 200 : result.status, result.text)
-		}
-		if (action === "request" && request.method === "POST") {
-			const input = (await request
-				.json()
-				.catch(() => null)) as azureDevOps.AdoRequest | null
-			if (!input?.path) return reply(400, "Give the API path or URL.")
-			const result = await azureDevOps.request(settings, person, input)
-			return reply(result.status < 400 ? 200 : result.status, result.text)
-		}
-		return reply(404, "Use status, connect, use, request or write.")
-	} catch (error) {
-		return failed(error, "Azure DevOps")
-	}
+/** Why this person can't use the plugin that answers `resource` now; null when they can. */
+function pluginRefusal(resource: string, person: Person): Response | null {
+	const plugin = apiPlugin(resource)
+	if (!plugin) return null
+	const { id, name } = plugin.manifest
+	if (!isOn(id, person))
+		return reply(
+			403,
+			workspaceOn(plugin)
+				? `They've turned the ${name} plugin off. They can turn it on again on the Plugins page.`
+				: `The ${name} plugin is off on this bot. An admin can turn it on on the Plugins page.`,
+		)
+	const problem =
+		problemOf(plugin) ??
+		(serverOf(id)?.hooks.api ? null : "It isn't running.")
+	return problem
+		? reply(501, `The ${name} plugin can't be used yet. ${problem}`)
+		: null
 }
 
-async function handleGraph(
+async function handlePlugin(
 	request: Request,
 	caller: Caller,
+	resource: string,
 	action: string | undefined,
 	deps: Deps,
 ): Promise<Response> {
-	const settings = deps.config.microsoft
-	if (!settings) return notSetUp()
-	const person = { teamId: caller.teamId, userId: caller.userId }
+	const plugin = apiPlugin(resource)
+	if (!plugin) return reply(404, "Unknown endpoint.")
+	// Again: it may have been turned off while the request waited for their OK.
+	const refused = pluginRefusal(resource, caller)
+	if (refused) return refused
+	const { hooks, settings } = serverOf(plugin.manifest.id)!
 	try {
-		if (action === "status" && request.method === "GET")
-			return reply(200, await microsoft.status(settings, person, "graph"))
-		if (action === "connect") {
-			const response = await handleConnection(
-				request,
-				caller,
-				settings,
-				"graph",
-				deps.client,
-			)
-			if (response) return response
-		}
-		if (action === "request" && request.method === "POST") {
-			const input = (await request
-				.json()
-				.catch(() => null)) as graph.GraphRequest | null
-			if (!input?.path) return reply(400, "Give the Graph path or URL.")
-			const result = await graph.request(settings, person, input)
-			return reply(result.status < 400 ? 200 : result.status, result.text)
-		}
-		const path = new URL(request.url).searchParams.get("path")
-		if (action === "download" && request.method === "GET" && path)
-			return await graph.download(settings, person, path)
-		if (action === "upload" && request.method === "PUT" && path) {
-			const result = await graph.upload(
-				settings,
-				person,
-				path,
-				await request.arrayBuffer(),
-				request.headers.get("content-type") ??
-					"application/octet-stream",
-			)
-			return reply(result.status < 400 ? 200 : result.status, result.text)
-		}
-		return reply(404, "Use status, connect, request, download or upload.")
+		return await hooks.api!({
+			request,
+			resource,
+			action,
+			caller,
+			person: { teamId: caller.teamId, userId: caller.userId },
+			settings,
+			client: deps.client,
+			confirmPush: (repository, updates) =>
+				confirmGitPush(
+					deps.client,
+					caller,
+					repository,
+					updates,
+					request.signal,
+				),
+		})
 	} catch (error) {
-		return failed(error, "Microsoft Graph")
+		return failed(error, plugin.manifest.name)
 	}
 }
 
@@ -1053,69 +925,6 @@ type Deps = {
 	slack?: { automations: SlackAutomations; forms: SlackForms }
 }
 
-async function handleCodeCommit(
-	request: Request,
-	caller: Caller,
-	action: string | undefined,
-	deps: Deps,
-): Promise<Response> {
-	const settings = deps.config.codeCommit
-	if (!settings)
-		return reply(
-			501,
-			"CodeCommit isn't set up. The operator needs to assign host AWS profiles in CODECOMMIT_PROFILES; see docs/SETUP.md.",
-		)
-	const person = { teamId: caller.teamId, userId: caller.userId }
-	try {
-		if (action === "git")
-			return await codecommit.gitRequest(
-				settings,
-				person,
-				request,
-				(repo, updates) =>
-					confirmGitPush(
-						deps.client,
-						caller,
-						repo,
-						updates,
-						request.signal,
-					),
-			)
-		if (request.method !== "POST") return reply(405, "Use POST.")
-		const input = (await request.json()) as codecommit.PullRequest
-		if (action === "repository") {
-			const repo = await codecommit.repository(settings, person, input)
-			const { user } = await deps.client.users.info({
-				user: caller.userId,
-			})
-			return reply(
-				200,
-				JSON.stringify({
-					...repo,
-					identity: {
-						name: user?.real_name || user?.name,
-						email: user?.profile?.email,
-					},
-				}),
-			)
-		}
-		if (action === "check") {
-			await codecommit.check(settings, person, input)
-			return reply(200, "Ready to push this task branch.")
-		}
-		if (action === "pr")
-			return reply(
-				200,
-				JSON.stringify(
-					await codecommit.pullRequest(settings, person, input),
-				),
-			)
-		return reply(404, "Use repository, check or pr.")
-	} catch (error) {
-		return failed(error, "CodeCommit")
-	}
-}
-
 /** Resolves the model attribution label for this caller's turn, or undefined when opted out. */
 async function resolveAttribution(
 	caller: Caller,
@@ -1144,10 +953,6 @@ function dispatch(
 	const [, resource, id] = new URL(request.url).pathname.split("/")
 	if (resource === "schedule")
 		return handleSchedule(request, caller, id, deps)
-	if (resource === "ado") return handleAzureDevOps(request, caller, id, deps)
-	if (resource === "ms") return handleGraph(request, caller, id, deps)
-	if (resource === "codecommit")
-		return handleCodeCommit(request, caller, id, deps)
 	if (resource === "slack")
 		return handleSlack(request, caller, id, deps, attribution)
 	if (resource === "appearance")
@@ -1157,7 +962,7 @@ function dispatch(
 	if (resource === "desktop" && id === "link")
 		return handleDesktopLink(request, caller, deps)
 	if (resource === "share") return handleShareApi(request, caller, id, deps)
-	return reply(404, "Unknown endpoint.")
+	return handlePlugin(request, caller, resource ?? "", id, deps)
 }
 
 /** Requests whose rules in actions.ts read the JSON body (small ones; uploads aren't read twice). */
@@ -1165,8 +970,6 @@ const READS_BODY = new Set([
 	"slack/dm",
 	"slack/api",
 	"slack/automate",
-	"ms/request",
-	"ado/write",
 	"share/skill",
 	"share/key",
 	"share/revoke",
@@ -1184,9 +987,13 @@ async function guarded(
 ): Promise<Response> {
 	const url = new URL(request.url)
 	const [, resource = "", action] = url.pathname.split("/")
+	// Before anything is asked or noted down: a plugin that's off does nothing.
+	const refused = pluginRefusal(resource, caller)
+	if (refused) return refused
 	// Schedule operations too: `schedule history <id>` only reads, so it isn't something done outside.
 	const raw =
 		READS_BODY.has(`${resource}/${action}`) ||
+		readsBody(resource, action) ||
 		(resource === "schedule" && request.method === "POST")
 			? await request.text()
 			: undefined
@@ -1417,7 +1224,7 @@ export function startBotApi(hostname: string, deps: Deps): BotApi {
 	const server = Bun.serve({
 		hostname,
 		port: 0,
-		// Repository transfers can be quiet while Azure prepares a pack.
+		// Repository transfers can be quiet while the other side prepares a pack.
 		idleTimeout: 255,
 		maxRequestBodySize: 52 * 1024 * 1024,
 		async fetch(request) {

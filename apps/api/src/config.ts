@@ -213,29 +213,6 @@ export function loadBotConfig() {
 		/** Every this many turns per person, a background Codex run updates their memory; 0 turns it off. */
 		memoryReviewEvery: Number(optional("MEMORY_REVIEW_EVERY", "3")),
 		/**
-		 * Microsoft (Azure DevOps and Microsoft 365), per person: an Entra app registration's client
-		 * ID, with public client flows on. Unset: those integrations are off. The AZURE_DEVOPS_*
-		 * names are read too, from before Microsoft 365 was added.
-		 */
-		microsoft: (() => {
-			const clientId = (
-				Bun.env.MICROSOFT_CLIENT_ID || Bun.env.AZURE_DEVOPS_CLIENT_ID
-			)?.trim()
-			if (!clientId) return null
-			const tenant =
-				(
-					Bun.env.MICROSOFT_TENANT || Bun.env.AZURE_DEVOPS_TENANT
-				)?.trim() || "organizations"
-			/** Graph permissions asked for at sign-in (space or comma separated); see microsoft.ts. */
-			const graphScopes = (
-				Bun.env.MICROSOFT_GRAPH_SCOPES?.trim() ||
-				"User.Read User.ReadBasic.All Mail.ReadWrite Mail.Send Calendars.ReadWrite Files.ReadWrite.All Sites.ReadWrite.All Chat.ReadWrite ChannelMessage.Send Team.ReadBasic.All Channel.ReadBasic.All Tasks.ReadWrite"
-			)
-				.split(/[\s,]+/)
-				.filter(Boolean)
-			return { clientId, tenant, graphScopes }
-		})(),
-		/**
 		 * Sending Slack DMs as people: the Slack app's client ID and secret (Basic Information), for
 		 * each person's own sign-in. Slack sends them back to /slack/oauth on DESKTOP_PUBLIC_URL,
 		 * which must be listed as a Redirect URL. Unset: DMs only come from laddu.
@@ -248,27 +225,6 @@ export function loadBotConfig() {
 				clientId,
 				clientSecret,
 				redirectUrl: `${desktopViewer.publicUrl}/slack/oauth`,
-			}
-		})(),
-		/** Host AWS CLI profiles explicitly assigned to Slack users; no shared default credentials. */
-		codeCommit: (() => {
-			const raw = Bun.env.CODECOMMIT_PROFILES?.trim()
-			if (!raw) return null
-			const pairs = raw.split(",").map(pair => pair.trim().split("="))
-			if (
-				pairs.some(
-					pair =>
-						pair.length !== 2 ||
-						!/^[UW][A-Z0-9]+$/.test(pair[0]!) ||
-						!pair[1]?.trim(),
-				)
-			)
-				throw new Error(
-					"CODECOMMIT_PROFILES must map Slack user IDs to host AWS CLI profile names.",
-				)
-			return {
-				profiles: Object.fromEntries(pairs) as Record<string, string>,
-				cli: optional("AWS_CLI_PATH", "aws"),
 			}
 		})(),
 		/** Reacting with this emoji (name without colons) to a message asks laddu to handle it. */

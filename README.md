@@ -28,8 +28,8 @@ host your team trusts.
 - Use its own desktop with a browser. You can watch it work and take over.
 - Run reminders and recurring tasks ("every Monday at 9, summarize #sales").
 - DM people for you, as you or from laddu.
-- Work with Microsoft 365 (mail, calendar, OneDrive, SharePoint, Teams, Planner) and Azure DevOps.
-- Make code changes in Azure Repos or AWS CodeCommit and open a pull request.
+- Use other services through [plugins](docs/PLUGINS.md): Microsoft 365, Azure DevOps, AWS CodeCommit,
+  or ones you make.
 
 It asks first before it does something as you that you didn't ask for, like sending a message or
 deleting something.
@@ -47,8 +47,7 @@ starts laddu as a service. laddu DMs you when it's ready. Setup asks who can use
 `laddu configure` to change that later.
 
 - Commands after install: [apps/cli/README.md](apps/cli/README.md)
-- Manual setup and optional integrations (Microsoft, coding tasks, desktop links):
-  [docs/SETUP.md](docs/SETUP.md)
+- Manual setup and optional settings: [docs/SETUP.md](docs/SETUP.md)
 
 ## Using it in Slack
 

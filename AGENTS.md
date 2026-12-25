@@ -5,6 +5,10 @@
 - Forward `LADDU_AUDIENCE` through every provider's Docker wrapper. Missing Slack metadata must stay `unknown`. Treating it as public exposes private history across conversations, and matching unknown audiences together exposes unrelated threads.
 - Treat interrupted-turn checkpoints as context only. Restoring the original request into approval words would let a bare tag authorize a write. Record outside actions before dispatch so a crash cannot replay them.
 - Change an agent's skills folder only through `share link-skills`. One person's turns share the folder and can start together, so clearing and relinking it makes another start fail or run without its skills.
+- Code for one product goes in `apps/api/plugins/<id>`, never in `src`. Core must start with no plugins, and one that fails to load or throws must not stop the bot.
+- A plugin is on without anyone deciding when its required settings are in the environment. Dropping that, or renaming a variable without an `aliases` entry, takes Microsoft and AWS away from bots that had them.
+- Settings that reach into the host (a program's path, whose AWS profile is whose) stay `hostOnly`. Letting the Plugins page set them would turn a Slack admin into someone who runs commands on the machine.
+- People agree to a version of a plugin someone else made (`version` in `plugins/registry.ts`). Anything that changes where their keys go or what their agent is told must change that fingerprint.
 - Keep consecutive Slack answer chunks together, including the final suffix. A plan or task update between them makes Slack start a new rich-text block and can turn half a URL into a clickable link.
 - Never put text in front of an answer when finishing it (use the footer). It may already be on screen, and `finish` sends only what follows the streamed part, so an answer that starts differently is posted a second time.
 - Turborepo monorepo (Bun workspaces): deployables in `apps/*`, shared code in `packages/*`. Architecture docs live in `docs/`; contributor guide in `CONTRIBUTING.md`.

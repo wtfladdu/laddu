@@ -1,6 +1,6 @@
 /**
  * Pending sign-in continuations: when laddu asks someone to sign in mid-request (ChatGPT, Claude,
- * Antigravity, Microsoft, or Slack), it remembers the person, thread and request in memory so
+ * Antigravity, Slack, or a plugin's service), it remembers the person, thread and request in memory so
  * finishing sign-in picks up automatically instead of making them send their message again.
  *
  * Each entry is bound to one (person, provider), expires after 15 minutes (matching the sign-in
@@ -10,7 +10,8 @@ import { sessionKey as makeSessionKey } from "../sessions"
 import type { Trigger } from "./context"
 
 export type TriggerSignInProvider = "codex" | "claude" | "agy"
-export type ToolSignInProvider = "microsoft" | "slack"
+/** "slack", or a name of the plugin's own. */
+export type ToolSignInProvider = string
 export type SignInProvider = TriggerSignInProvider | ToolSignInProvider
 
 export type Person = { teamId: string; userId: string }
@@ -104,7 +105,7 @@ export function rememberAnyAgentSignIn(
 		rememberTriggerSignIn(provider, sessionKey, trigger, ttlMs, true)
 }
 
-/** Remembers a mid-turn integration sign-in (`ms connect`, `ado connect`, `slack connect`/`dm`). */
+/** Remembers a mid-turn integration sign-in (`slack connect`/`dm`, a plugin's `connect`). */
 export function rememberToolSignIn(
 	provider: ToolSignInProvider,
 	asker: Asker,

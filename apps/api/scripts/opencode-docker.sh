@@ -10,14 +10,17 @@
 # environment) are added. The process is named
 # opencode[turn=$LADDU_TURN] so a cancelled turn can end exactly this run.
 # Keys shared with them are exported as in scripts/codex-docker.sh (`share key-env`, worked out for each turn).
+# `plugins link` puts the commands and MCP servers of the plugins they have on in place, first.
 exec docker exec -i -e LADDU_CALLER -e LADDU_KEY_CHOICE -e LADDU_API -e LADDU_TIMEZONE -e LADDU_AUDIENCE -e LADDU_TURN -e OPENCODE_CONFIG_CONTENT "$LADDU_CONTAINER" bash -c '
   config="$HOME/.config/opencode" &&
   mkdir -p "$config" "$CODEX_HOME/skills" &&
   { cat /opt/laddu/runtime/persona.md
+    if [ -s /opt/laddu/shared/plugins/instructions.md ]; then printf "\n\n"; cat /opt/laddu/shared/plugins/instructions.md; fi
     notes=/opt/laddu/persona-local; [ -d "$notes" ] || notes=/opt/laddu/persona
     if [ -f "$notes/AGENTS.local.md" ]; then printf "\n\n"; cat "$notes/AGENTS.local.md"; fi
   } > "$config/AGENTS.md" &&
   mkdir -p "$HOME/.local/bin" && ln -sfn /opt/laddu/runtime/bin/* "$HOME/.local/bin/" &&
+  /opt/laddu/runtime/bin/plugins link &&
   mkdir -p "$HOME/.agents/skills" &&
   for pair in laddu:/opt/laddu/persona/skills team:$notes/skills.local; do
     link="$HOME/.agents/skills/${pair%%:*}" source="${pair#*:}"

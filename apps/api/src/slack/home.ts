@@ -3,7 +3,7 @@
  * own, so these are buttons that switch what the page shows). Overview: what laddu is working on,
  * scheduled tasks and automations. Skills: the how-to guides laddu keeps for them. Memory: what
  * laddu remembers. Settings: agent and model, name and picture, connected accounts (ChatGPT,
- * Claude, Slack, Microsoft), and everything else it can use for them (keys, MCP servers, accounts
+ * Claude, Slack, plugins' sign-ins), and everything else it can use for them (keys, MCP servers, accounts
  * on its computer). Redrawn whenever they open it and after every change made here; only they can
  * see it, and every control acts only on their own things.
  */
@@ -40,7 +40,7 @@ import {
 import type { ModelOption } from "../agent/turn"
 import { computerUrl, sendDesktopLink } from "../agent/desktop"
 import { runTool } from "../agent/tools"
-import * as microsoft from "../integrations/microsoft"
+import { accountsFor, accountStates } from "../plugins/registry"
 import {
 	agentFor,
 	effective,
@@ -711,41 +711,27 @@ async function connectionsSection(
 			),
 		)
 	}
-	if (config.microsoft) {
-		const account = await microsoft.account(person)
-		const as = account ? ` as ${escape(account.name || account.email)}` : ""
-		const disconnect = button(
-			"Disconnect",
-			"home_disconnect",
-			"microsoft",
-			{
-				confirm: {
-					title: "Disconnect Microsoft?",
-					text: `This signs ${systemName()} out of Microsoft 365 *and* Azure DevOps; they share one sign-in.`,
-					yes: "Disconnect",
-				},
-			},
-		)
-		// One sign-in for both; a service it doesn't cover yet gets its own approve button.
-		const { ready, missing } = account
-			? await microsoft.reach(config.microsoft, person)
-			: { ready: [], missing: [] }
-		const services = (ready.length ? ready : (["graph", "devops"] as const))
-			.map(resource => microsoft.NAMES[resource])
-			.join(" and ")
+	// Ones set up by whoever runs the bot are listed with what's signed in on its computer.
+	for (const { account, connected, note } of await accountStates(
+		person,
+		account => !!account.connect,
+	)) {
 		rows.push(
 			row(
-				`*Microsoft*\n${ready.length ? `${ON}  Connected${as}` : `${OFF}  Not connected`}  ·  ${services}`,
-				ready.length ? disconnect : connect("graph"),
+				`*${escape(account.name)}*\n${connected ? `${ON}  Connected as ${escape(connected)}` : `${OFF}  ${escape(note ?? "Not connected")}`}`,
+				connected
+					? button("Disconnect", "home_disconnect", account.id, {
+							confirm: {
+								title: `Disconnect ${clip(account.name, 25)}?`,
+								text: escape(
+									account.warning ??
+										`${systemName()} won't be able to use it for you until you connect it again.`,
+								),
+								yes: "Disconnect",
+							},
+						})
+					: connect(account.id),
 			),
-			...(ready.length
-				? missing.map(({ resource }) =>
-						row(
-							`${OFF}  ${microsoft.NAMES[resource]} isn't approved for ${systemName()} yet`,
-							button("Approve", "home_connect", resource),
-						),
-					)
-				: []),
 		)
 	}
 	return [
@@ -816,13 +802,13 @@ async function toolsSection(
 			)
 		}),
 	]
-	const profile = config.codeCommit?.profiles[person.userId]
 	const accounts = [
-		...(profile
-			? [
-					`*AWS CodeCommit*: profile \`${escape(profile)}\`, set up by whoever runs ${systemName()}`,
-				]
-			: []),
+		...(await accountStates(person, account => !account.connect))
+			.filter(({ connected }) => connected)
+			.map(
+				({ account, connected }) =>
+					`*${escape(account.name)}*: ${escape(connected!)}, set up by whoever runs ${systemName()}`,
+			),
 		...found.accounts.map(
 			account => `*${escape(account.name)}*: ${escape(account.detail)}`,
 		),
@@ -1977,15 +1963,16 @@ export function registerHome(app: App, given: Deps) {
 	control("home_connect", async ({ person, client, value }) => {
 		if (value === "slack" && config.slackSignIn)
 			await slackSignIn.connect(config.slackSignIn, client, person, null)
-		else if ((value === "graph" || value === "devops") && config.microsoft)
-			await microsoft.connect(
-				config.microsoft,
-				client,
+		else {
+			const account = accountsFor(person).find(({ id }) => id === value)
+			if (!account?.connect) return
+			await account.connect({
 				person,
-				value,
-				null,
-			)
-		else return
+				settings: account.settings,
+				client,
+				where: null,
+			})
+		}
 		return `:envelope_with_arrow:  Sign-in link sent to your DM with ${systemName()}. Press Refresh here once you're done.`
 	})
 	control(
@@ -2218,8 +2205,14 @@ export function registerHome(app: App, given: Deps) {
 		})
 	})
 	control("home_disconnect", async ({ person, client, value }) => {
-		if (value === "slack") await slackSignIn.disconnect(client, person)
-		if (value === "microsoft") await microsoft.disconnect(person)
+		if (value === "slack")
+			return void (await slackSignIn.disconnect(client, person))
+		const account = accountsFor(person).find(({ id }) => id === value)
+		await account?.disconnect?.({
+			person,
+			settings: account.settings,
+			client,
+		})
 	})
 
 	control("home_stop", async ({ person, value }) => {

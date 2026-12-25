@@ -1,9 +1,33 @@
 /** AWS CodeCommit via explicitly assigned host AWS CLI profiles; no AWS credentials in containers. */
-import type { BotConfig } from "../config"
-import { relayGit, type ConfirmPush } from "./git-http"
+import { PluginProblem, type Person } from "../../src/plugins/sdk"
+import { relayGit, type ConfirmPush } from "../lib/git-http"
 
-type Settings = NonNullable<BotConfig["codeCommit"]>
-type Person = { teamId: string; userId: string }
+export type Settings = {
+	/** Slack user ID → the host AWS CLI profile that's theirs. */
+	profiles: Record<string, string>
+	cli: string
+}
+
+export function configure(values: Record<string, string>): Settings {
+	const pairs = (values.CODECOMMIT_PROFILES ?? "")
+		.split(",")
+		.map(pair => pair.trim().split("="))
+	if (
+		pairs.some(
+			pair =>
+				pair.length !== 2 ||
+				!/^[UW][A-Z0-9]+$/.test(pair[0]!) ||
+				!pair[1]?.trim(),
+		)
+	)
+		throw new PluginProblem(
+			"CODECOMMIT_PROFILES must map Slack user IDs to host AWS CLI profile names.",
+		)
+	return {
+		profiles: Object.fromEntries(pairs) as Record<string, string>,
+		cli: values.AWS_CLI_PATH || "aws",
+	}
+}
 export type Repo = { region: string; repository: string }
 export type PullRequest = Repo & {
 	source: string

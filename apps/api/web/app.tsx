@@ -10,6 +10,7 @@ import {
 	MenuIcon,
 	MonitorIcon,
 	MonitorSmartphoneIcon,
+	PuzzleIcon,
 	SettingsIcon,
 	SparklesIcon,
 	UsersIcon,
@@ -36,6 +37,7 @@ import { Keys } from "./keys"
 import { go, prefetch, signIn, useData } from "./lib"
 import { Memory } from "./memory"
 import { Empty, Initials, Pictures } from "./parts"
+import { Plugins } from "./plugins"
 import { Settings } from "./settings"
 import { Skills } from "./skills"
 import { Button } from "./ui/button"
@@ -65,6 +67,7 @@ type Me = {
 const PAGES = {
 	"/computer": { label: "Computer", icon: MonitorIcon, reads: [] },
 	"/skills": { label: "Skills", icon: SparklesIcon, reads: ["/api/skills"] },
+	"/plugins": { label: "Plugins", icon: PuzzleIcon, reads: ["/api/plugins"] },
 	"/automations": {
 		label: "Automations",
 		icon: ZapIcon,
@@ -353,6 +356,7 @@ function App() {
 							{
 								"/computer": null,
 								"/skills": <Skills bot={me.bot} name={rest} />,
+								"/plugins": <Plugins bot={me.bot} id={rest} />,
 								"/automations": (
 									<Automations bot={me.bot} id={rest} />
 								),

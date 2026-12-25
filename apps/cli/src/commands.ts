@@ -1,6 +1,7 @@
 /** Everything after setup: change settings, sign in again, check, update, run and remove. */
 import { Instance } from "./instance"
 import { bun, fromPackage, instanceNames } from "./paths"
+import { askSettings, configurablePlugins, isSetUp } from "./plugins"
 import {
 	control,
 	followLogs,
@@ -43,10 +44,9 @@ export async function configure(instance: Instance): Promise<boolean> {
 		{ label: "Model, reasoning effort and fast mode", value: "model" },
 		{ label: "Who can use it", value: "access" },
 		{
-			label: "Microsoft (Azure DevOps and Microsoft 365)",
-			value: "microsoft",
+			label: "Plugins (Microsoft 365, Azure DevOps, AWS CodeCommit…)",
+			value: "plugins",
 		},
-		{ label: "AWS CodeCommit profiles", value: "codecommit" },
 		{ label: "Private instructions (AGENTS.local.md)", value: "notes" },
 		{ label: "Edit the .env file", value: "env" },
 		{
@@ -114,43 +114,17 @@ export async function configure(instance: Instance): Promise<boolean> {
 			await instance.setEnv({ ALLOWED_SLACK_USERS: value })
 			break
 		}
-		case "microsoft": {
-			say(
-				dim(
-					'  One Entra app registration (public client flows on); see docs/SETUP.md, "Microsoft". Blank turns it off.',
-				),
+		case "plugins": {
+			const plugins = await configurablePlugins()
+			const plugin = await choose(
+				"Which plugin?",
+				plugins.map(plugin => ({
+					label: plugin.name,
+					value: plugin,
+					hint: isSetUp(plugin, env) ? "set up" : undefined,
+				})),
 			)
-			const clientId = await ask("Application (client) ID", {
-				default: env.MICROSOFT_CLIENT_ID,
-			})
-			const tenant = clientId
-				? await ask("Directory (tenant) ID", {
-						default: env.MICROSOFT_TENANT || "organizations",
-					})
-				: ""
-			await instance.setEnv({
-				MICROSOFT_CLIENT_ID: clientId || null,
-				MICROSOFT_TENANT: tenant || null,
-			})
-			break
-		}
-		case "codecommit": {
-			say(
-				dim(
-					"  Pairs of Slack member ID = AWS CLI profile on this machine, e.g. U0123456789=default. Blank turns it off.",
-				),
-			)
-			const profiles = await ask("Profiles", {
-				default: env.CODECOMMIT_PROFILES,
-				check: value =>
-					!value ||
-					value
-						.split(",")
-						.every(pair => /^[UW][A-Z0-9]+=\S+$/.test(pair.trim()))
-						? undefined
-						: "Like U0123456789=default,U0987654321=teammate",
-			})
-			await instance.setEnv({ CODECOMMIT_PROFILES: profiles || null })
+			await instance.setEnv(await askSettings(plugin, env))
 			break
 		}
 		case "notes":

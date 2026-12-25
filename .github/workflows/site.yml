@@ -1,7 +1,8 @@
 # laddu.wtf on Vercel: built on every PR that touches it, published when it lands on main. The build
 # is uploaded because Vercel's free plan won't connect to an organisation's repository. The token is
 # in the laddu.wtf environment, which only main can use, and never in a job that installs packages.
-# install.sh is part of the site (apps/web/build.ts), so a change to it publishes too.
+# install.sh and the plugin catalog (apps/api/plugins) are part of the site, so a change to them
+# publishes too.
 name: Site
 
 on:
@@ -10,6 +11,8 @@ on:
     paths: &paths
       - apps/web/**
       - apps/cli/install.sh
+      - apps/api/plugins/**
+      - apps/api/src/plugins/manifest.ts
       - packages/typescript-config/**
       - bun.lock
       - .github/workflows/site.yml

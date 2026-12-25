@@ -32,6 +32,8 @@ SOFTWARE.
 
 The files in `public/icons/` come from [svgl](https://svgl.app), unchanged. Its MIT license is in `public/icons/NOTICE.txt`. Each mark belongs to its owner, and showing one here doesn't mean its owner endorses laddu.
 
+The icons on `/plugins` come from `apps/api/plugins/*/icon*.svg`: svgl's too, except KDE's, which is from [kde.org](https://kde.org/stuff/clipart/) under the LGPL. KDE is a registered trademark of KDE e.V.
+
 ## Fonts
 
 Quicksand, Inter and a subset of Caveat, under the SIL Open Font License 1.1. Caveat's copy of the license is `src/assets/fonts/caveat-OFL.txt`; the other two come from their Fontsource packages, which include theirs.

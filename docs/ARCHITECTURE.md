@@ -65,15 +65,15 @@ apps/
       agent/errors.ts  failure classes → message + recovery (retry, fresh thread, per-person quota pause)
       agent/learning.ts turn log + background review (memory, personal skills)
       agent/tools.ts   runs runtime/ commands in a user's container
-      agent/bot-api.ts API for container commands that need the bot (`schedule`, `ado`, `ms`,
-                       `slack`, `desktop link`, `appearance`, `share`), signed per turn
+      agent/bot-api.ts API for container commands that need the bot (`schedule`, `slack`,
+                       `desktop link`, `appearance`, `share`, and plugins'), signed per turn
       agent/desktop.ts laddu's computer, bot side: signed watch/control links, viewer gateway, idle stop
       scheduler.ts     scheduled tasks: store, cron/time-zone maths, 30-second check
-      integrations/microsoft.ts one Microsoft sign-in per person: device code, tokens per API
-      integrations/azure-devops.ts Azure DevOps requests as the person
-      integrations/codecommit.ts CodeCommit Git + PRs using each person's assigned host AWS profile
-      integrations/git-http.ts shared Git smart HTTP relay and task branch validation
-      integrations/graph.ts Microsoft 365 (Graph) requests, downloads and uploads as the person
+      plugins/manifest.ts what a plugin.json may say, checked; the website reads the same files
+      plugins/contract.ts what a plugin's server.ts gives the bot; sdk.ts what it can use of it
+      plugins/registry.ts which plugins there are, who has which on, their settings (`plugins.json`)
+      plugins/layout.ts each person's plugin commands, MCP servers and instructions, as files in
+                       their container
       slack/context.ts Slack messages → transcript for the agent
       slack/attachments.ts Slack files in (downloads) and out (outbox uploads)
       slack/handlers.ts mention/DM handling
@@ -106,12 +106,16 @@ apps/
     agent-home/        AGENTS.md = bot persona (mounted read-only into containers); an optional,
                        git-ignored AGENTS.local.md holds per-deployment private instructions,
                        appended to the persona every turn. skills/ = built-in skills;
-                       skills.local/ (git-ignored) = the deployment's team skills
+                       skills.local/ (git-ignored) = the deployment's team skills;
+                       plugins.local/ (git-ignored) = its own plugins
+    plugins/           the plugins that ship with laddu, one folder each: microsoft-365 (`ms`),
+                       azure-devops (`ado`, `code`), aws-codecommit (`code`), kde-desktop; lib/ is
+                       what several share (the Microsoft sign-in, the Git relay, `code`)
     runtime/           commands for Codex (Python, stdlib): `memory` (per-user memory),
                        `skills` (the Home tab's view of personal skills), `recall` (search past conversations), `schedule` (scheduled tasks),
-                       `ado` (Azure DevOps), `code` (Azure Repos / CodeCommit coding tasks), `connections` (the person's keys,
+                       `plugins` (what plugins add), `connections` (the person's keys,
                        their own MCP servers and accounts signed in on the container; the Home tab lists them),
-                       `ms` (Microsoft 365), `share` (sharing skills and keys), `slack` (Slack Free tools and event rules), `desktop` (laddu's computer:
+                       `share` (sharing skills and keys), `slack` (Slack Free tools and event rules), `desktop` (laddu's computer:
                        starts it, and serves Codex the tools that drive it, over MCP), `tailnet`
                        (the container on the person's Tailscale network)
     docker/Dockerfile  per-user runtime image (Debian + the SDK's own codex build)
@@ -121,7 +125,7 @@ packages/
   typescript-config/   shared tsconfig
 ```
 
-Expected later: `packages/integrations-*` (MCP servers) and a dashboard app for running tasks.
+Expected later: a dashboard app for running tasks.
 
 ## Request flow (V0)
 
@@ -306,7 +310,8 @@ memory when it's first opened (`src/web/app.ts`), so there's no build step.
   Home tab offers, through the same functions, so the same rules decide who may do what. Sharing an
   automation means sharing editing: it keeps running as one person, who approves new instructions
   from anyone else, here or on the card in Slack. Claude and Antigravity are connected by pasting a
-  code on the page and ChatGPT by entering one on theirs; Slack and Microsoft send a link by DM.
+  code on the page and ChatGPT by entering one on theirs; Slack and plugins' services send a link by DM.
+- **Plugins** (`src/web/plugins.ts`, `web/plugins.tsx`): see [Plugins](#plugins).
 - **Other sites** can't act through someone's session: anything but a read, and every websocket,
   must come from this address, and no other site may frame it.
 
@@ -314,7 +319,7 @@ memory when it's first opened (`src/web/app.ts`), so there's no build step.
 
 An agent reaches the person's own computers over SSH, for commands and files. Seeing or using their
 screens is a separate tool's job, connected like any other (an MCP server or a skill): for KDE Plasma
-there's [desktop-kde](https://github.com/wtfladdu/desktop-kde), which used to be part of laddu.
+there's a plugin, which runs [desktop-kde](https://github.com/wtfladdu/desktop-kde).
 
 - **Reach.** `runtime/tailnet` runs Tailscale in userspace in the container (state on the volume,
   the person signs it in once), since the network rules close the tailnet's addresses to the
@@ -327,19 +332,40 @@ there's [desktop-kde](https://github.com/wtfladdu/desktop-kde), which used to be
   container after a restart restores the listener after network isolation. `tailnet ssh-off`
   removes the grant and forwarding. Docker publishes no ports.
 
-## Integrations
+## Plugins
 
-Laddu's core is Slack, agents, isolation, and generic ways to extend them: skills, keys and MCP
-servers. The integrations below predate that and stay for those who use them, but new services belong
-in a skill or an MCP server. A bot that isn't set up with one has none of its commands, and its agents
-aren't told about it: `agent/persona.ts` leaves out those parts of `agent-home/AGENTS.md`.
+Laddu's core is Slack, agents, isolation, and generic ways to extend them. Anything for one product is
+a plugin: a folder with a `plugin.json`, or one someone made on the Plugins page. How to use and write
+them: [PLUGINS.md](PLUGINS.md).
+
+- **Loading** (`plugins/registry.ts`). At start the bot reads every `plugin.json` and imports the
+  `server.ts` of the ones that are on. Each on its own: a bad file, a clashing name or a crash is kept
+  as that plugin's problem. Turning one on or off, or changing its settings, starts or stops only it,
+  one change at a time.
+- **On or off.** `plugins.json` (mode 600) in the data folder holds admins' decisions, settings, each
+  person's choices and the plugins people made. With no decision, a plugin is on when its required
+  settings are in the environment, which is how bots from before plugins keep theirs.
+- **In the container** (`plugins/layout.ts`). Before a turn the person's folder at
+  `/opt/laddu/shared/plugins` gets what their plugins add, each file swapped in whole since another
+  turn may be reading it. The wrappers add `instructions.md` to the persona and run `plugins link`,
+  which links the commands, removes links that lead nowhere, and has `connections` rewrite each
+  agent's MCP config when the servers changed. A server of the person's own wins over one of the same
+  name.
+- **Requests.** A path that isn't core's goes to the plugin that answers it, if this person has it on;
+  that's checked before anything is asked or noted, and again after an OK. Its `rules` say what needs
+  one (agent/actions.ts).
+- **Made on the page.** Only instructions, MCP servers (https or a command in the container) and named
+  keys. Someone turning on another person's agrees to that version of it; a change turns it off for
+  them.
+
+### What the plugins that ship with laddu do
 
 Per person, never shared: each person connects their own account, and laddu only sees what that
-account can. Tokens stay on the host; containers reach an integration through the bot API with the
+account can. Tokens stay on the host; containers reach a plugin through the bot API with the
 turn's signed caller credential, so a command can only act as the person asking.
 
-**One Microsoft connection** (`integrations/microsoft.ts`), on when `MICROSOFT_CLIENT_ID` is set
-(an Entra app registration, public client), shared by Azure DevOps and Microsoft 365:
+**One Microsoft connection** (`plugins/lib/microsoft.ts`; `MICROSOFT_CLIENT_ID` is an Entra app
+registration, public client), shared by Azure DevOps and Microsoft 365:
 
 - **Connecting.** Asking laddu about Azure DevOps or Microsoft 365 while not connected makes Codex
   run `ado connect` or `ms connect`. The bot starts Microsoft Entra's device code flow for that API
@@ -348,9 +374,9 @@ turn's signed caller credential, so a command can only act as the person asking.
   accepts the account only if one of its emails (token claims, the Graph or Azure DevOps profile)
   matches their Slack email. Otherwise anyone could link someone else's account to their own laddu
   by getting them to enter a code. Right after, it mints a token for the other API from the same
-  refresh token (and lists their Azure DevOps organizations), so one sign-in connects both. Home
-  shows one Microsoft row; an API the app isn't approved for yet gets its own Approve button, which
-  signs in for that API.
+  refresh token (and lists their Azure DevOps organizations), so one sign-in connects both, when
+  both plugins are on. Each has its own row on Home and in Settings; one the app isn't approved for yet
+  says so, and its Connect signs in for that API.
 - **Tokens.** `.data/microsoft.json` (mode 600): one refresh token per person and an access token
   per API, minted from it on demand (Entra refresh tokens work for every API the app has consent
   for), refreshed 5 minutes before expiry, one refresh at a time per person since each rotates the
@@ -358,7 +384,7 @@ turn's signed caller credential, so a command can only act as the person asking.
   a rejected refresh (`invalid_grant`) disconnects them. Connections from before Microsoft 365
   (`azure-devops.json`) are moved over on first load.
 
-**Azure DevOps** (`integrations/azure-devops.ts`, `runtime/ado`); organizations come from the
+**Azure DevOps** (`plugins/azure-devops`); organizations come from the
 Azure DevOps profile API at sign-in (or at first use, for someone who signed in for Microsoft 365
 first).
 
@@ -429,7 +455,7 @@ the host. CodeCommit authentication uses the [AWS CLI credential helper](https:/
 Protocol and authentication: [Git smart HTTP](https://git-scm.com/docs/http-protocol),
 [Microsoft Entra authentication for Azure Repos](https://learn.microsoft.com/en-us/azure/devops/repos/git/auth-overview?view=azure-devops).
 
-**Microsoft 365** (`integrations/graph.ts`, `runtime/ms`), through Microsoft Graph v1.0:
+**Microsoft 365** (`plugins/microsoft-365`), through Microsoft Graph v1.0:
 
 - **Requests.** `ms` posts to `/ms/request` (any method; only `graph.microsoft.com` over https;
   `Prefer`, `ConsistencyLevel` and `If-Match` headers pass through). Changes are logged. A 403 is
@@ -572,7 +598,7 @@ STOP withdraws open questions. Questions are persisted in `.data/pending-questio
 
 **Their OK first.** Tools are approved automatically (the container is the boundary for the
 machine), but the container can't protect the accounts the person connected. So a few bot API
-requests aren't sent straight away (src/agent/actions.ts): a Slack DM or Slack change others see
+requests aren't sent straight away (src/agent/actions.ts, and each plugin's `rules`): a Slack DM or Slack change others see
 as them, sending, replying, sharing or deleting in Microsoft 365, and deleting or merging in Azure
 DevOps. Not when the person asked for exactly that themselves, and the bot decides that, not the
 container: anything in it (a prompt-injected agent, generated code) can send the command's

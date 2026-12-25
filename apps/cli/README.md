@@ -24,7 +24,7 @@ they're that user's services (`systemctl --user`), with state in `~/.laddu/<name
 | Command                           | What it does                                            |
 | --------------------------------- | ------------------------------------------------------- |
 | `laddu setup [--name <bot>]`      | Set up a bot, or run again to fix or change one         |
-| `laddu configure`                 | Model, access, Microsoft, CodeCommit, private notes     |
+| `laddu configure`                 | Model, access, plugins, private notes                   |
 | `laddu doctor`                    | Check settings, service, Docker and Slack               |
 | `laddu update`                    | Update the CLI and bot, push Slack app changes, restart |
 | `laddu list`                      | Bots on this machine                                    |

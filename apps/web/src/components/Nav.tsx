@@ -11,6 +11,7 @@ import { Laddu } from "./Laddu"
 
 const LINKS = [
 	{ href: "/#how", label: "How it works" },
+	{ href: "/plugins", label: "Plugins" },
 	{ href: DOCS_URL, label: "Docs" },
 	{ href: "/setup", label: "Setup" },
 ]
@@ -416,13 +417,13 @@ function Brand({ home }: { home: boolean }) {
 	)
 }
 
-export function Nav({ page }: { page: "home" | "setup" }) {
+export function Nav({ page }: { page: "home" | "plugins" | "setup" }) {
 	const home = page === "home"
 	const nav = useRef<HTMLElement>(null)
 	const toggle = useRef<HTMLButtonElement>(null)
 	const [open, setOpen] = useState(false)
 	const [scrolled, setScrolled] = useState(false)
-	const active = home ? "/" : "/setup"
+	const active = home ? "/" : `/${page}`
 
 	useEffect(() => {
 		const read = () => setScrolled(window.scrollY > 40)

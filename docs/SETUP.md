@@ -105,7 +105,7 @@ References: [agent development](https://docs.slack.dev/ai/developing-agents/),
 ## 3. ChatGPT: everyone signs in themselves
 
 Nothing to do here. Codex runs on each person's own ChatGPT plan: the first time someone asks
-laddu (or picks *Sign in* under Settings on its Home tab), laddu DMs them a link and a code. Their
+laddu (or picks _Sign in_ under Settings on its Home tab), laddu DMs them a link and a code. Their
 login stays in their own container. If OpenAI says device codes are off for their account, they
 turn on device code sign-in for Codex in ChatGPT's security settings.
 
@@ -137,7 +137,13 @@ Skills are how-to guides laddu follows when a task matches. Put your organizatio
 `agent-home/skills/README.md`. laddu also writes personal skills for each person on its own. New
 or edited skills apply from the next message.
 
-### Microsoft: Azure DevOps and Microsoft 365 (optional)
+### Plugins (optional)
+
+Microsoft 365, Azure DevOps, AWS CodeCommit and KDE desktop come with laddu, all off. An admin turns
+them on on the web app's **Plugins** page, where people also make their own:
+[docs/PLUGINS.md](PLUGINS.md). Setting one's variables in `.env` turns it on too.
+
+### Microsoft 365 and Azure DevOps
 
 Each person connects their own account by asking laddu something that needs it; laddu DMs them a
 Microsoft sign-in code. One app registration in your Microsoft Entra tenant serves both (for Azure
@@ -158,7 +164,8 @@ Entra):
    tenant doesn't let people approve apps themselves). Without it, each person approves the
    permissions at their own sign-in.
 
-4. From **Overview**, copy the IDs into `.env` and restart:
+4. From **Overview**, copy the IDs into either plugin on the **Plugins** page (they share them), and
+   turn on the ones you want. Or put them in `.env` and restart, which turns on both:
 
    ```sh
    MICROSOFT_CLIENT_ID="<Application (client) ID>"
@@ -284,7 +291,7 @@ buttons and modals, and event rules run in our service rather than paid Workflow
 
 ### Azure Repos coding tasks
 
-Uses the existing per-person Microsoft connection above; no PAT or new env settings. The person
+Part of the Azure DevOps plugin. Uses the per-person Microsoft connection above; no PAT or new env settings. The person
 needs permission to read the repository, create a branch, contribute code and create PRs.
 
 Ask laddu: "In `https://dev.azure.com/<org>/<project>/_git/<repo>`, fix <specific bug> and open a PR."
@@ -307,14 +314,15 @@ Tasks needing macOS/Xcode, a physical device or unavailable private services rep
 couldn't run. Private submodules and Git LFS need additional support. Restart the bot after
 updating its backend and runtime commands, once no turns are in progress.
 
-### AWS CodeCommit coding tasks
+### AWS CodeCommit
 
 Install AWS CLI v2 on the bot host and sign each person into their own named profile (`aws login
 --profile <name>` or `aws sso login --profile <name>` for an IAM Identity Center profile). Keep its
 AWS configuration and credentials on the host. The profile needs repository read, Git push,
 repository metadata, PR list/read/create and PR title/description update permissions.
 
-Assign profiles explicitly in the same `.env` (comma-separated `SlackID=profile` pairs):
+Assign profiles explicitly in `.env` (comma-separated `SlackID=profile` pairs) and restart; that turns
+the plugin on:
 
 ```sh
 CODECOMMIT_PROFILES="U0123456789=default,U0987654321=teammate"
@@ -387,38 +395,38 @@ The service decides who may click: `ALLOWED_SLACK_USERS` doesn't apply.
 
 ## Configuration
 
-| Var                      | Default                 | Notes                                                                                                            |
-| ------------------------ | ----------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `SLACK_BOT_TOKEN`        | required                | `xoxb-…`, from installing the app                                                                                |
-| `SLACK_APP_TOKEN`        | required                | `xapp-…`, app-level token with `connections:write` (Socket Mode)                                                 |
-| `CODEX_MODEL`            | Codex's default         | Default model slug; people pick their own on the Home tab                                                         |
-| `OWNER_SLACK_USER_ID`    | required                | You; see step 2.4. Only the default for `ALLOWED_SLACK_USERS`, no special treatment                              |
-| `ALLOWED_SLACK_USERS`    | the owner               | `"*"` for everyone, or comma-separated member IDs                                                                |
-| `ADMIN_SLACK_USER_IDS`   | none                    | Comma-separated member IDs who, with the owner, may share skills and keys with everyone                          |
-| `CODEX_REASONING_EFFORT` | `medium`                | `minimal` … `xhigh`                                                                                              |
-| `CODEX_FAST`             | `false`                 | `true`: fast mode, quicker answers that use more of each plan's limits                                           |
-| `ISOLATE_NETWORK`           | `true`                  | Docker: every container (yours too) gets internet only, not this machine's services, the LAN or other containers |
-| `UNLIMITED_CONTAINER_USERS` | nobody                  | Docker: `"*"` for everyone, or comma-separated member IDs whose containers run without CPU, memory or PID caps   |
-| `CODEX_WORKDIR`          | `agent-home`            | Codex's working directory; its `AGENTS.md` is the persona                                                        |
-| `CONTEXT_MESSAGES`       | `20`                    | Channel messages read before a top-level tag                                                                     |
-| `MEMORY_REVIEW_EVERY`    | `3`                     | Turns per person between background memory reviews; `"0"` turns them off                                         |
-| `TRIGGER_EMOJI`          | `robot_face`            | Reacting with this emoji to a message asks laddu to handle it                                                      |
-| `INTERACTION_FORWARDS` | none | `prefix=url,…`: clicks and forms whose action or callback ID starts with the prefix go to that service; see above |
-| `INTERACTION_FORWARD_SECRET` | none | Signs those requests; required with `INTERACTION_FORWARDS` |
-| `MICROSOFT_CLIENT_ID`    | unset (off)             | Entra app for Azure DevOps and Microsoft 365 sign-in; see "Microsoft" above                                      |
-| `MICROSOFT_TENANT`       | `organizations`         | Directory (tenant) ID of that app                                                                                |
-| `MICROSOFT_GRAPH_SCOPES` | all of them             | Graph permissions asked for at sign-in; trim when the tenant needs admin approval for some                       |
-| `SLACK_CLIENT_ID`        | unset (off)             | With `SLACK_CLIENT_SECRET`: per-person Slack Free tools and sending messages as them; see above                  |
-| `SLACK_CLIENT_SECRET`    | unset                   | The Slack app's Client Secret                                                                                    |
-| `DESKTOP`                | `true`                  | Docker: a desktop per person that Codex drives and they can watch (see ARCHITECTURE.md, "laddu's computer")        |
-| `DESKTOP_VIEWER_HOST`    | `127.0.0.1`             | Where the viewer gateway listens                                                                                 |
-| `DESKTOP_VIEWER_PORT`    | `6900`                  |                                                                                                                  |
-| `DESKTOP_PUBLIC_URL`     | `http://localhost:6900` | The web app's address: a tunnel or an HTTPS domain when people open it from elsewhere                            |
-| `DESKTOP_TAILNET_URL`    | none                    | This machine on Tailscale: `tailscale serve --bg --https=443 http://127.0.0.1:6901`                              |
-| `DESKTOP_TAILNET_PORT`   | viewer port + 1         | The gateway's local port for `tailscale serve`; only it should reach this one                                    |
-| `DESKTOP_TAILNET_USERS`  | nobody                  | `U0123=name@github,…`: Slack member → Tailscale login. Their links point to the tailnet address (much faster than a tunnel), which also opens for them without a link|
-| `DESKTOP_IDLE_MINUTES`   | `10`                    | A desktop with no actions and no viewers this long is stopped (files and logins stay)                            |
-| `DATA_DIR`               | `.data`                 | Credentials, sessions, the bot's `CODEX_HOME`                                                                    |
-| `APP_NAME`               | `slack-codex-bot`       | Name shown on the ChatGPT consent screen at first registration                                                   |
+| Var                          | Default                 | Notes                                                                                                                                                                 |
+| ---------------------------- | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SLACK_BOT_TOKEN`            | required                | `xoxb-…`, from installing the app                                                                                                                                     |
+| `SLACK_APP_TOKEN`            | required                | `xapp-…`, app-level token with `connections:write` (Socket Mode)                                                                                                      |
+| `CODEX_MODEL`                | Codex's default         | Default model slug; people pick their own on the Home tab                                                                                                             |
+| `OWNER_SLACK_USER_ID`        | required                | You; see step 2.4. Only the default for `ALLOWED_SLACK_USERS`, no special treatment                                                                                   |
+| `ALLOWED_SLACK_USERS`        | the owner               | `"*"` for everyone, or comma-separated member IDs                                                                                                                     |
+| `ADMIN_SLACK_USER_IDS`       | none                    | Comma-separated member IDs who, with the owner, may share skills and keys with everyone                                                                               |
+| `CODEX_REASONING_EFFORT`     | `medium`                | `minimal` … `xhigh`                                                                                                                                                   |
+| `CODEX_FAST`                 | `false`                 | `true`: fast mode, quicker answers that use more of each plan's limits                                                                                                |
+| `ISOLATE_NETWORK`            | `true`                  | Docker: every container (yours too) gets internet only, not this machine's services, the LAN or other containers                                                      |
+| `UNLIMITED_CONTAINER_USERS`  | nobody                  | Docker: `"*"` for everyone, or comma-separated member IDs whose containers run without CPU, memory or PID caps                                                        |
+| `CODEX_WORKDIR`              | `agent-home`            | Codex's working directory; its `AGENTS.md` is the persona                                                                                                             |
+| `CONTEXT_MESSAGES`           | `20`                    | Channel messages read before a top-level tag                                                                                                                          |
+| `MEMORY_REVIEW_EVERY`        | `3`                     | Turns per person between background memory reviews; `"0"` turns them off                                                                                              |
+| `TRIGGER_EMOJI`              | `robot_face`            | Reacting with this emoji to a message asks laddu to handle it                                                                                                         |
+| `INTERACTION_FORWARDS`       | none                    | `prefix=url,…`: clicks and forms whose action or callback ID starts with the prefix go to that service; see above                                                     |
+| `INTERACTION_FORWARD_SECRET` | none                    | Signs those requests; required with `INTERACTION_FORWARDS`                                                                                                            |
+| `MICROSOFT_CLIENT_ID`        | unset (off)             | Entra app for Azure DevOps and Microsoft 365 sign-in; see "Microsoft 365" above                                                                                       |
+| `MICROSOFT_TENANT`           | `organizations`         | Directory (tenant) ID of that app                                                                                                                                     |
+| `MICROSOFT_GRAPH_SCOPES`     | all of them             | Graph permissions asked for at sign-in; trim when the tenant needs admin approval for some                                                                            |
+| `SLACK_CLIENT_ID`            | unset (off)             | With `SLACK_CLIENT_SECRET`: per-person Slack Free tools and sending messages as them; see above                                                                       |
+| `SLACK_CLIENT_SECRET`        | unset                   | The Slack app's Client Secret                                                                                                                                         |
+| `DESKTOP`                    | `true`                  | Docker: a desktop per person that Codex drives and they can watch (see ARCHITECTURE.md, "laddu's computer")                                                           |
+| `DESKTOP_VIEWER_HOST`        | `127.0.0.1`             | Where the viewer gateway listens                                                                                                                                      |
+| `DESKTOP_VIEWER_PORT`        | `6900`                  |                                                                                                                                                                       |
+| `DESKTOP_PUBLIC_URL`         | `http://localhost:6900` | The web app's address: a tunnel or an HTTPS domain when people open it from elsewhere                                                                                 |
+| `DESKTOP_TAILNET_URL`        | none                    | This machine on Tailscale: `tailscale serve --bg --https=443 http://127.0.0.1:6901`                                                                                   |
+| `DESKTOP_TAILNET_PORT`       | viewer port + 1         | The gateway's local port for `tailscale serve`; only it should reach this one                                                                                         |
+| `DESKTOP_TAILNET_USERS`      | nobody                  | `U0123=name@github,…`: Slack member → Tailscale login. Their links point to the tailnet address (much faster than a tunnel), which also opens for them without a link |
+| `DESKTOP_IDLE_MINUTES`       | `10`                    | A desktop with no actions and no viewers this long is stopped (files and logins stay)                                                                                 |
+| `DATA_DIR`                   | `.data`                 | Credentials, sessions, the bot's `CODEX_HOME`                                                                                                                         |
+| `APP_NAME`                   | `slack-codex-bot`       | Name shown on the ChatGPT consent screen at first registration                                                                                                        |
 
 Relative paths resolve against `apps/api`.
