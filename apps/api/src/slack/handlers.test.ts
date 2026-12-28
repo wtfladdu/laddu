@@ -168,6 +168,7 @@ test.each([undefined, "file_share", "thread_broadcast"])(
 
 test.each([
 	"success",
+	"native reply",
 	"reaction with file",
 	"tool with file",
 	"tool with answer",
@@ -191,14 +192,27 @@ test.each([
 			streaming: true,
 			step: mock(() => {}),
 			todos: mock(() => {}),
-			finish: mock(async (_text: string, _footer?: string) => {}),
+			finish: mock(
+				async (
+					_text: string,
+					_footer?: string,
+					_view?: import("./presentation").Presentation,
+				) => {},
+			),
 			fail: mock(async () => {}),
 			cancel: mock(async () => {}),
 			discard: mock(async () => {}),
 		}
 		const withReaction =
 			outcome === "reaction with file" || outcome === "tool with file"
-		const written = outcome === "success" || outcome === "tool with answer"
+		const written =
+			outcome === "success" ||
+			outcome === "tool with answer" ||
+			outcome === "native reply"
+		const view = {
+			blocks: [{ type: "data_table" }],
+			fallback: "Sample results",
+		}
 		const files = [{ name: "Report.xlsx", data: new Uint8Array([1]) }]
 		const uploaded = spyOn(attachments, "uploadFiles").mockResolvedValue(
 			undefined,
@@ -219,6 +233,7 @@ test.each([
 				if (outcome === "failure") throw new Error("Example failure")
 				return {
 					threadId: "codex-thread",
+					...(outcome === "native reply" ? { view } : {}),
 					text:
 						outcome === "reaction with file"
 							? "[REACT:speech_balloon]"
@@ -377,6 +392,8 @@ test.each([
 				)
 			}
 			expect(reply.finish).toHaveBeenCalledTimes(written ? 1 : 0)
+			if (outcome === "native reply")
+				expect(reply.finish.mock.calls[0]?.[2]).toEqual(view)
 			expect(reply.fail).toHaveBeenCalledTimes(
 				outcome === "failure" ? 1 : 0,
 			)

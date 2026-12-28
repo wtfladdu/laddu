@@ -665,7 +665,9 @@ function onlyReads(request: ApiRequest): boolean {
 				return ["list", "history"].includes(operation)
 			if (action === "api") return request.slackRead === true
 			// The agent's own to-do list for the turn, and looking someone up.
-			return action === "todo" || action === "find"
+			return (
+				action === "todo" || action === "find" || action === "present"
+			)
 	}
 	return rulesOf(resource)?.onlyReads?.(request) ?? false
 }

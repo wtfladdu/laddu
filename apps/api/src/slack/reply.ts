@@ -5,6 +5,7 @@
  * Once the agent writes a to-do list, that goes above the steps: one plain message, edited as it
  * goes, with the steps (and the answer) moved below it whenever it's posted anew.
  */
+import type { Presentation } from "./presentation"
 import type { App } from "@slack/bolt"
 import { postAs } from "../appearance"
 import {
@@ -62,7 +63,7 @@ export type Reply = {
 	/** Latest to-do list shown for this reply (from `slack todo` or agent plan), if any. */
 	latestTodos?: () => Todos | undefined
 	/** Posts the answer; an empty answer (files only) just closes the progress. */
-	finish(text: string, footer?: string): Promise<void>
+	finish(text: string, footer?: string, view?: Presentation): Promise<void>
 	fail(message: string): Promise<void>
 	/** Confirms native Stop, including when Slack already stopped the stream. */
 	cancel(): Promise<void>
@@ -186,10 +187,19 @@ export function showTodos(
 /** Slack's fallback `text` limit when `blocks` carries the full Markdown (up to 12,000 chars). */
 const MAX_FALLBACK_TEXT = 3_500
 
-/**
- * Posts a Markdown message, appending a small muted Slack context block when a footer is given.
- * Falls back to `markdown_text` if Slack rejects the markdown/context block payload.
- */
+function accessible(text: string, view?: Presentation) {
+	return view
+		? [text, escapeMrkdwn(view.fallback)].filter(Boolean).join("\n\n")
+		: text
+}
+function rejectedBlocks(error: unknown) {
+	const code = (error as { data?: { error?: string } })?.data?.error
+	return (
+		code === "invalid_blocks" ||
+		code === "msg_too_long" ||
+		code === "invalid_blocks_format"
+	)
+}
 export async function postMarkdownMessage(
 	client: WebClient,
 	args: {
@@ -197,6 +207,7 @@ export async function postMarkdownMessage(
 		thread_ts?: string
 		text: string
 		footer?: string
+		view?: Presentation
 		/** Footer already formatted as Slack mrkdwn (e.g. containing `<@U123>` mentions). */
 		rawFooter?: string
 		token?: string
@@ -204,22 +215,37 @@ export async function postMarkdownMessage(
 		icon_url?: string
 	},
 ) {
-	const { text, footer, rawFooter, ...base } = args
+	const { text, footer, rawFooter, view, ...base } = args
 	const block = rawFooter
 		? rawContextFooterBlock(rawFooter)
 		: footer
 			? contextFooterBlock(footer)
 			: null
-	if (!block) return client.chat.postMessage({ ...base, markdown_text: text })
+	if (!block && !view)
+		return client.chat.postMessage({ ...base, markdown_text: text })
 	try {
 		return await client.chat.postMessage({
 			...base,
-			text: clip(text, MAX_FALLBACK_TEXT),
-			blocks: [{ type: "markdown", text }, block],
+			text: clip(accessible(text, view), MAX_FALLBACK_TEXT),
+			blocks: [
+				{ type: "markdown", text },
+				...(view?.blocks ?? []),
+				...(block ? [block] : []),
+			],
 		})
 	} catch (error) {
-		const code = (error as { data?: { error?: string } })?.data?.error
-		if (code !== "invalid_blocks" && code !== "msg_too_long") throw error
+		if (!rejectedBlocks(error)) throw error
+		if (view) {
+			const parts = chunkMarkdown(accessible(text, view))
+			for (const part of parts.slice(0, -1))
+				await client.chat.postMessage({ ...base, markdown_text: part })
+			return postMarkdownMessage(client, {
+				...base,
+				text: parts.at(-1)!,
+				footer,
+				rawFooter,
+			})
+		}
 		const note = rawFooter ?? escapeMrkdwn(footer!)
 		return client.chat.postMessage({
 			...base,
@@ -272,6 +298,7 @@ export async function openReply(
 		text: string,
 		footer?: string,
 		as: ReplyTarget["as"] = target.as,
+		view?: Presentation,
 	) => {
 		const parts = text ? chunkMarkdown(text) : []
 		for (let i = 0; i < parts.length; i++) {
@@ -280,6 +307,7 @@ export async function openReply(
 				thread_ts: target.threadTs,
 				text: parts[i]!,
 				footer: i === parts.length - 1 ? footer : undefined,
+				view: i === parts.length - 1 ? view : undefined,
 				...as,
 			})
 			if (i === 0 && message.ts)
@@ -367,20 +395,21 @@ export async function openReply(
 				console.warn("[reply] progress unavailable:", error),
 			)
 		},
-		async finish(text, footer) {
+		async finish(text, footer, view) {
+			if (view && !text) text = "Results"
 			const reply = await settle()
 			const latestAs = await resolveAs().catch(() => target.as)
 			if (
 				reply &&
 				(!text || sameAs(target.as, latestAs) || hasStreamedText)
 			) {
-				await reply.finish(text, footer)
+				await reply.finish(text, footer, view)
 				return
 			}
 			// Slack locks username/icon_url on message creation, so a mid-turn appearance change
 			// closes the existing progress stream/placeholder cleanly and posts the answer fresh.
 			if (reply) await reply.finish("")
-			await postText(text, footer, latestAs)
+			await postText(text, footer, latestAs, view)
 		},
 		async fail(message) {
 			const reply = await settle()
@@ -974,7 +1003,7 @@ async function openStream(
 		text(delta) {
 			addText(delta)
 		},
-		async finish(text, footer) {
+		async finish(text, footer, view) {
 			const tasks = await settle("complete")
 			let inline: string | undefined
 			let rest: string[] = []
@@ -1036,19 +1065,63 @@ async function openStream(
 				if (streamedSegment) stopChunks.unshift(tail)
 				else stopChunks.push(tail)
 			}
-			const inlineFooter =
-				footer && rest.length === 0
-					? [contextFooterBlock(footer)]
-					: undefined
+			const inlineFooter = rest.length
+				? []
+				: [
+						...(view?.blocks ?? []),
+						...(footer ? [contextFooterBlock(footer)] : []),
+					]
 			if (!streamBroken) {
 				try {
 					await client.chat.stopStream({
 						channel,
 						ts,
 						...(stopChunks.length ? { chunks: stopChunks } : {}),
-						...(inlineFooter ? { blocks: inlineFooter } : {}),
+						...(inlineFooter.length
+							? { blocks: inlineFooter }
+							: {}),
 					})
 				} catch (error) {
+					if (view && !rest.length) {
+						// Only a definitive rejection is safe to retry. Leave acknowledged text alone.
+						if (!rejectedBlocks(error)) throw error
+						const fallback = accessible(inline ?? "", view)
+						const retry: Chunk[] = stopChunks.filter(
+							c => c.type !== "markdown_text",
+						)
+						const tail: Chunk = {
+							type: "markdown_text",
+							text: (streamedSegment ? "\n\n" : "") + fallback,
+						}
+						if (streamedSegment) retry.unshift(tail)
+						else retry.push(tail)
+						if (
+							streamedChars + tail.text.length <=
+							MAX_STREAM_MARKDOWN
+						) {
+							try {
+								await client.chat.stopStream({
+									channel,
+									ts,
+									chunks: retry,
+									...(footer
+										? {
+												blocks: [
+													contextFooterBlock(footer),
+												],
+											}
+										: {}),
+								})
+								return
+							} catch (retryError) {
+								if (!rejectedBlocks(retryError))
+									throw retryError
+							}
+						}
+						inline = undefined
+						rest = chunkMarkdown(tail.text)
+						view = undefined
+					}
 					// Some Markdown (e.g. tables) or large plans (msg_too_long) may not stream: close the progress, post the answer on its own.
 					console.warn(
 						"[reply] answer didn't fit the stream, posting separately:",
@@ -1068,6 +1141,7 @@ async function openStream(
 					thread_ts: target.threadTs,
 					text: rest[i]!,
 					footer: i === rest.length - 1 ? footer : undefined,
+					view: i === rest.length - 1 ? view : undefined,
 					...target.as,
 				})
 		},
@@ -1260,7 +1334,7 @@ async function openPlaceholder(
 				Math.max(0, lastSent + PLACEHOLDER_INTERVAL_MS - Date.now()),
 			)
 		},
-		async finish(text, footer) {
+		async finish(text, footer, view) {
 			await close()
 			if (!text) {
 				await client.chat.delete({ channel, ts }).catch(() => {})
@@ -1269,14 +1343,23 @@ async function openPlaceholder(
 			const [first, ...rest] = chunkMarkdown(text)
 			const firstFooter = rest.length === 0 ? footer : undefined
 			await (
-				firstFooter
+				firstFooter || (view && !rest.length)
 					? client.chat.update({
 							channel,
 							ts,
-							text: clip(first!, MAX_FALLBACK_TEXT),
+							text: clip(
+								accessible(
+									first!,
+									rest.length ? undefined : view,
+								),
+								MAX_FALLBACK_TEXT,
+							),
 							blocks: [
 								{ type: "markdown", text: first! },
-								contextFooterBlock(firstFooter),
+								...(!rest.length && view ? view.blocks : []),
+								...(firstFooter
+									? [contextFooterBlock(firstFooter)]
+									: []),
 							],
 						})
 					: client.chat.update({
@@ -1299,6 +1382,7 @@ async function openPlaceholder(
 					thread_ts: threadTs,
 					text: first!,
 					footer: firstFooter,
+					view: rest.length ? undefined : view,
 					...target.as,
 				})
 				await client.chat.delete({ channel, ts }).catch(() => {})
@@ -1309,6 +1393,7 @@ async function openPlaceholder(
 					thread_ts: threadTs,
 					text: rest[i]!,
 					footer: i === rest.length - 1 ? footer : undefined,
+					view: i === rest.length - 1 ? view : undefined,
 					...target.as,
 				})
 		},

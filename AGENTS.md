@@ -31,6 +31,8 @@
 - A plugin is on without anyone deciding when its required settings are in the environment. Dropping that, or renaming a variable without an `aliases` entry, takes Microsoft and AWS away from bots that had them.
 - Settings that reach into the host (a program's path, whose AWS profile is whose) stay `hostOnly`. Letting the Plugins page set them would turn a Slack admin into someone who runs commands on the machine.
 - People agree to a version of a plugin someone else made (`version` in `plugins/registry.ts`). Anything that changes where their keys go or what their agent is told must change that fingerprint.
+- Queue Slack visuals on the signed attempt only. Publish them in the final reply after key masking.
+  Posting from the tool or saving them by thread leaks failed attempts into retries and duplicates answers.
 - Keep consecutive Slack answer chunks together, including the final suffix. A plan or task update between them makes Slack start a new rich-text block and can turn half a URL into a clickable link.
 - Antigravity gives some errors (a refused key, a quota, an overloaded model) as ordinary reply text with `end_turn`, and accepts any API key until it runs a prompt. Keep `agyReplyError` and `holdErrors` in its turns: without them Google's raw error is posted as the answer and never retried.
 - Save and remove keys through `saveKey` and `removeKey`. Agents sign in with some of them, so running `connections key` directly leaves Home and turns on the old key for minutes.

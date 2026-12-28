@@ -190,7 +190,7 @@ later apply within minutes after admin consent; otherwise people run the sign-in
 On by default, at `http://localhost:6900`, so it opens only on this machine. For people on other
 machines, put a tunnel or an HTTPS reverse proxy in front of it.
 
-With an HTTPS address and the Slack app's client ID and secret (steps 1–3 under "Slack Free tools"
+With an HTTPS address and the Slack app's client ID and secret (steps 1–3 under "Slack tools"
 below), people sign in with Slack and stay signed in. Without them, laddu sends one-time sign-in
 links by DM.
 
@@ -309,7 +309,7 @@ Give it a 20 GB disk: the image takes about 4.5 GB, and older ones stay after an
 `docker images laddu-runtime` lists them and `docker rmi laddu-runtime:<tag>` removes one; Docker
 refuses if someone's container still uses it.
 
-### Slack Free tools and sending as people (optional)
+### Slack tools and sending as people (optional)
 
 Without this, DMs laddu sends for someone come from laddu ("<them> asked me to send you this:"). With
 it, each person can connect their own Slack account to search and manage Slack, and their DMs go out as them.
@@ -328,7 +328,7 @@ it, each person can connect their own Slack account to search and manage Slack, 
    ```
 
 People connect by asking laddu to DM someone (or "connect my Slack"): laddu DMs them a link, they
-allow the Free-tool scopes listed in `slack/user-tokens.ts` as themselves, and laddu keeps the token in
+allow the base scopes listed in `slack/user-tokens.ts` as themselves, and laddu keeps the token in
 `.data/slack-users.json`. It's only accepted from the Slack account that asked. "Disconnect my
 Slack" revokes it.
 
@@ -336,9 +336,10 @@ Existing DM-only connections must reconnect to grant search, history, channel/fi
 profiles/status, reminders and channel canvas access. The manifest already declares these scopes;
 an installer may need to reinstall laddu if the installed app has an older grant. No Slack Pro
 subscription is needed for these core tools. Free history is limited to 90 days and laddu counts
-as one of the workspace's ten apps. Lists, Workflow Builder, standalone canvases, custom user
-groups and Enterprise APIs are excluded from these tools. The optional Slack agent surfaces above
-have their own plan requirements.
+as one of the workspace's ten apps. Use `slack capabilities` to check available operations.
+For Lists or user groups, use `slack connect --lists` or `slack connect --groups` to request
+additional user scopes. Existing sign-ins still work for their granted scopes. A missing
+billing response leaves paid features conditional. Slack checks actual access on each call.
 
 Enable the saved event-rule subscriptions on an existing app without overwriting its OAuth URLs:
 
@@ -531,7 +532,7 @@ The service decides who may click: `ALLOWED_SLACK_USERS` doesn't apply.
 | `MICROSOFT_CLIENT_ID`    | unset (off)             | Entra app for Azure DevOps and Microsoft 365 sign-in; see "Microsoft" above                                      |
 | `MICROSOFT_TENANT`       | `organizations`         | Directory (tenant) ID of that app                                                                                |
 | `MICROSOFT_GRAPH_SCOPES` | all of them             | Graph permissions asked for at sign-in; trim when the tenant needs admin approval for some                       |
-| `SLACK_CLIENT_ID`        | unset (off)             | With `SLACK_CLIENT_SECRET`: per-person Slack Free tools and sending messages as them; see above                  |
+| `SLACK_CLIENT_ID`        | unset (off)             | With `SLACK_CLIENT_SECRET`: per-person Slack tools and sending messages as them; see above                  |
 | `SLACK_CLIENT_SECRET`    | unset                   | The Slack app's Client Secret                                                                                    |
 | `DESKTOP`                | `true`                  | Docker: a desktop per person that Codex drives and they can watch (see ARCHITECTURE.md, "laddu's computer")        |
 | `DESKTOP_VIEWER_HOST`    | `127.0.0.1`             | Where the viewer gateway listens                                                                                 |

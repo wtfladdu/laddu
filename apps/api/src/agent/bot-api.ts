@@ -10,6 +10,7 @@
  * LADDU_CALLER (no KEY/TOKEN/SECRET) so Codex passes it to the commands it runs. Listens on the
  * Docker bridge address, where containers can reach it.
  */
+import { presentation, type Presentation } from "../slack/presentation"
 import type { App } from "@slack/bolt"
 import {
 	appearance,
@@ -163,6 +164,7 @@ export function callerCredential(caller: Caller, nonce?: string): string {
 }
 
 export type Reaction = { name: string; only: boolean }
+const displays = new Map<string, (view: Presentation) => void>()
 const responses = new Map<string, (reaction: Reaction) => void>()
 
 type PostListener = (
@@ -179,14 +181,23 @@ export async function withReaction<T>(
 ) {
 	const credential = callerCredential(caller, crypto.randomUUID())
 	let reaction: Reaction | undefined
+	let view: Presentation | undefined
+	displays.set(credential, value => {
+		view = value
+	})
 	if (onPost) postListeners.set(credential, onPost)
 	responses.set(credential, value => {
 		reaction = value
 	})
 	try {
 		const result = await run(credential)
-		return reaction ? { ...result, reaction } : result
+		return {
+			...result,
+			...(reaction ? { reaction } : {}),
+			...(view ? { view } : {}),
+		}
 	} finally {
+		displays.delete(credential)
 		responses.delete(credential)
 		postListeners.delete(credential)
 	}
@@ -585,6 +596,27 @@ async function handleSlack(
 	attribution?: string,
 ): Promise<Response> {
 	const person = { teamId: caller.teamId, userId: caller.userId }
+	if (action === "present") {
+		const record = displays.get(request.headers.get("x-laddu-caller") ?? "")
+		if (!record || caller.scheduled)
+			return reply(
+				403,
+				"Only a live Slack reply can include a presentation.",
+			)
+		if (request.method !== "POST") return reply(405, "Use POST.")
+		try {
+			record(presentation(await request.json()))
+			return reply(
+				200,
+				"Queued for this answer. Finish with a short summary. Do not post separately.",
+			)
+		} catch (error) {
+			return reply(
+				400,
+				error instanceof SyntaxError ? "Invalid JSON." : String(error),
+			)
+		}
+	}
 	if (action === "react") {
 		const record = responses.get(
 			request.headers.get("x-laddu-caller") ?? "",
@@ -775,6 +807,8 @@ async function handleSlack(
 	if (request.method !== "POST") return reply(405, "Use POST.")
 	const body = (await request.json().catch(() => ({}))) as {
 		query?: string
+		lists?: boolean
+		groups?: boolean
 		to?: string
 		text?: string
 		fromLaddu?: boolean
@@ -793,6 +827,14 @@ async function handleSlack(
 				deps.client,
 				person,
 				{ channel: caller.channel, threadTs: caller.threadTs },
+				[
+					...(body?.lists === true
+						? (["lists:read", "lists:write"] as const)
+						: []),
+					...(body?.groups === true
+						? (["usergroups:read", "usergroups:write"] as const)
+						: []),
+				],
 			)
 			rememberToolSignIn(
 				"slack",

@@ -61,6 +61,7 @@ export type TurnResult = {
 	/** The harness, model, effort and speed that actually ran this turn. */
 	attribution?: Attribution
 	reaction?: Reaction
+	view?: import("../slack/presentation").Presentation
 }
 
 /**

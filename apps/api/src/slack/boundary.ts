@@ -161,7 +161,7 @@ export async function checkRead(
 		if (!(await mayRead(client, reader, id, ABOUT.has(method))))
 			throw refuse()
 	}
-	const file = args.canvas_id ?? args.file
+	const file = args.canvas_id ?? args.list_id ?? args.file
 	if (typeof file === "string" && file) {
 		const token = await userToken(reader.person).catch(() => null)
 		const found = await client.files

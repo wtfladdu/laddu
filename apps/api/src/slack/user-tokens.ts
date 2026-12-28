@@ -1,5 +1,5 @@
 /**
- * Each person's own Slack sign-in for Free tools and sending DMs as them. Slack's OAuth flow,
+ * Each person's own Slack sign-in for Slack tools and sending DMs as them. Slack's OAuth flow,
  * user scopes only: laddu DMs a link, they allow it on slack.com, and Slack sends them back to
  * /slack/oauth on laddu's web address (the gateway), where the code becomes a user token kept here,
  * on the host (never in a container). Accepted only when the account that allowed it is the person
@@ -17,7 +17,7 @@ type WebClient = App["client"]
 export type Settings = NonNullable<BotConfig["slackSignIn"]>
 type Person = { teamId: string; userId: string }
 
-/** Only scopes used by laddu's Slack Free tools. Existing connections must consent again. */
+/** Only scopes used by laddu's Slack tools. Existing connections must consent again. */
 const USER_SCOPES = [
 	"chat:write",
 	"im:write",
@@ -93,7 +93,7 @@ export async function forget(person: Person): Promise<void> {
 export async function status(person: Person): Promise<string> {
 	const connection = (await load())[key(person)]
 	return connection
-		? `Connected since ${connection.connectedAt.slice(0, 10)}: DMs go out as them. Granted scopes: ${connection.scopes.join(", ")}. Run slack connect to grant the expanded Slack Free tools.`
+		? `Connected since ${connection.connectedAt.slice(0, 10)}: DMs go out as them. Granted scopes: ${connection.scopes.join(", ")}. Run slack connect to grant the expanded Slack tools.`
 		: `Not connected: DMs can only come from ${systemName()} (\`slack dm --from-laddu\`). \`slack connect\` sends them a link to connect.`
 }
 
@@ -112,6 +112,9 @@ export async function connect(
 	client: WebClient,
 	person: Person,
 	where: Where,
+	extras: (
+		"lists:read" | "lists:write" | "usergroups:read" | "usergroups:write"
+	)[] = [],
 ): Promise<string> {
 	for (const [state, waiting] of pending)
 		if (waiting.expires < Date.now() || key(waiting.person) === key(person))
@@ -132,7 +135,7 @@ export async function connect(
 	pending.set(state, waiting)
 	const link = `https://slack.com/oauth/v2/authorize?${new URLSearchParams({
 		client_id: settings.clientId,
-		user_scope: USER_SCOPES.join(","),
+		user_scope: [...USER_SCOPES, ...extras].join(","),
 		redirect_uri: settings.redirectUrl,
 		state,
 		team: person.teamId,
@@ -140,7 +143,13 @@ export async function connect(
 	waiting.sent = await sendNotice(client, person, where, {
 		icon: ":key:",
 		title: "Connect your Slack account",
-		text: `${systemName()} needs it to search Slack and send messages as you.`,
+		text:
+			`${systemName()} needs it to search Slack and send messages as you.` +
+			(extras.length
+				? " Additional permissions requested for " +
+					extras.join(", ") +
+					"."
+				: ""),
 		steps: ["Open the link.", "Press *Allow*."],
 		link: { label: "Connect Slack", url: link },
 		footer: `Works for ${LINK_MINUTES} minutes. Didn't ask for this? Ignore it.`,
