@@ -31,6 +31,11 @@ import { ClaudeLimitError, formatRetryDelay, NotSignedInError } from "./errors"
 import type { ContainerProcess } from "./exec"
 import { startAgent } from "./launch"
 import { ModelCache } from "./model-cache"
+import {
+	ensureAgentReady,
+	isProviderInstalled,
+	isProvidersConfigured,
+} from "./providers"
 import { stepTracker, type AgentItem, type Todos } from "./steps"
 import { runTool } from "./tools"
 import {
@@ -62,7 +67,10 @@ async function startClaude(
 	args: string[],
 	env: Record<string, string>,
 ) {
-	const container = await ensureContainer(config, user.teamId, user.userId)
+	const [container] = await Promise.all([
+		ensureContainer(config, user.teamId, user.userId),
+		ensureAgentReady("claude"),
+	])
 	const proc = startAgent(container, "claude", args, env)
 	let stderr = ""
 	void (async () => {
@@ -119,6 +127,8 @@ export function claudeAccount(
 	lastKnown?: boolean,
 ): Promise<ClaudeAccount | null> {
 	const check = async () => {
+		if (isProvidersConfigured() && !(await isProviderInstalled("claude")))
+			return null
 		const deadline = signal ?? AbortSignal.timeout(20_000)
 		const turnId = `ask-${crypto.randomUUID().slice(0, 8)}`
 		const { proc, container } = await startClaude(
@@ -380,6 +390,7 @@ export function listClaudeModels(
 ): Promise<ModelOption[]> {
 	return models
 		.get(key(user), async () => {
+			await ensureAgentReady("claude")
 			if (!(await claudeAccount(config, user))) return []
 			const turnId = `ask-${crypto.randomUUID().slice(0, 8)}`
 			const { proc, container } = await startClaude(

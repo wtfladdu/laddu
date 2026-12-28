@@ -1,12 +1,17 @@
 import { expect, test } from "bun:test"
+import {
+	ALL_PROVIDERS,
+	PROVIDER_MANIFEST,
+	resolvedCodexSdkVersion,
+} from "./providers"
 import { runtimeTag } from "./runtime-image"
 
-test("the two images have their own tags, valid for Docker and stable between runs", async () => {
+test("the two slim base images have their own tags, valid for Docker and stable between runs", async () => {
 	const [desktop, light] = [
 		await runtimeTag("desktop"),
 		await runtimeTag("light"),
 	]
-	expect(desktop).toMatch(/^\d+\.\d+\.\d+-[0-9a-f]{8}$/)
+	expect(desktop).toMatch(/^base-[0-9a-f]{8}$/)
 	expect(light).toBe(`${desktop}-light`)
 	expect(await runtimeTag("desktop")).toBe(desktop)
 })
@@ -27,12 +32,51 @@ test("the computer is only in the desktop image", async () => {
 	expect(stage("desktop")).toStartWith("FROM desktop-base ")
 })
 
-test("OpenCode's plugin package is OpenCode's version, so it never installs its own", async () => {
+test("Dockerfile does not bake agent providers or heavy specialist packages", async () => {
 	const dockerfile = await Bun.file(
 		new URL("../../docker/Dockerfile", import.meta.url),
 	).text()
-	// One version, set once, for the program and the package.
-	expect(dockerfile.match(/^ARG OPENCODE=.+$/gm)).toHaveLength(1)
-	expect(dockerfile).toContain("@opencode-ai/plugin@${OPENCODE}")
-	expect(dockerfile).toContain("opencode-linux-${platform}-${OPENCODE}.tgz")
+	const commands = dockerfile.replace(/^#.*$/gm, "")
+	for (const removed of [
+		"faster-whisper",
+		"python3-matplotlib",
+		"python3-pandas",
+		"python3-numpy",
+		"python3-openpyxl",
+		"python3-docx",
+		"python3-reportlab",
+		"python3-pypdf",
+		"python3-bs4",
+		"python3-requests",
+		"python3-yaml",
+		"poppler-utils",
+		"ghostscript",
+		"imagemagick",
+		"ffmpeg",
+		"pandoc",
+		"@anthropic-ai/claude-code",
+		"opencode-linux",
+		"antigravity-cli",
+	])
+		expect(commands).not.toContain(removed)
+})
+
+test("provider manifest pins all four providers with digests and matching SDK/plugin versions", async () => {
+	const sdkVersion = await resolvedCodexSdkVersion()
+	expect(PROVIDER_MANIFEST.codex.version).toBe(sdkVersion)
+	expect(PROVIDER_MANIFEST.opencode.plugin.version).toBe(
+		PROVIDER_MANIFEST.opencode.version,
+	)
+	for (const provider of ALL_PROVIDERS) {
+		const spec = PROVIDER_MANIFEST[provider]
+		for (const arch of ["amd64", "arm64"] as const) {
+			const artifact = spec[arch]
+			expect(artifact.url).toStartWith("https://")
+			expect(
+				Boolean(artifact.integrity?.startsWith("sha512-")) ||
+					/^[0-9a-f]{64}$/.test(artifact.sha256 ?? ""),
+			).toBe(true)
+		}
+	}
+	expect(PROVIDER_MANIFEST.opencode.plugin.integrity).toStartWith("sha512-")
 })

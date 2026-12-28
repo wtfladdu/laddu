@@ -5,6 +5,7 @@
  */
 import { codexAccount, signIn, signOut, useCodexKey } from "../agent/account"
 import { AGENTS, isAgent } from "../agent/agents"
+import { ensureAgentReady } from "../agent/providers"
 import {
 	AGY_KEY,
 	agyAccount,
@@ -255,6 +256,7 @@ export const settingsApi = answering("settings", {
 			if (input.reset === true) return resetPreferences(person)
 			if (input.agent !== undefined) {
 				if (!isAgent(input.agent)) throw new Problem("No such agent.")
+				await ensureAgentReady(input.agent)
 				return switchAgent(config, person, input.agent)
 			}
 			await setPreferences(person, {

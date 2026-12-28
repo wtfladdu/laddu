@@ -9,6 +9,7 @@ test("answers given up front are checked before anything is set up", () => {
 				["computer", "no"],
 				["for", "everyone"],
 				["url", "https://bot.example.com/"],
+				["providers", "codex,claude"],
 			]),
 		),
 	).toEqual({
@@ -16,6 +17,10 @@ test("answers given up front are checked before anything is set up", () => {
 		computer: false,
 		access: "all",
 		url: "https://bot.example.com",
+		providers: ["codex", "claude"],
+	})
+	expect(readGiven(new Map([["providers", "all"]]))).toEqual({
+		providers: ["codex", "claude", "agy", "opencode"],
 	})
 	expect(readGiven(new Map())).toEqual({})
 	for (const [name, value] of [
@@ -24,6 +29,7 @@ test("answers given up front are checked before anything is set up", () => {
 		["for", "team"],
 		["url", "bot.example.com"],
 		["url", true],
+		["providers", "unknown"],
 	] as const)
 		expect(() => readGiven(new Map([[name, value]]))).toThrow(`--${name}`)
 })

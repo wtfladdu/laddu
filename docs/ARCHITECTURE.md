@@ -271,22 +271,31 @@ labels and renamed in place when the name changes):
   keeps their own container, and `MAX_TURNS` limits how many turns run at once (`agent/slots.ts`).
   The rest wait in line and see their place in it, with people's messages ahead of scheduled tasks
   and memory reviews. `CONTAINER_MEMORY` lowers the 3 GB (2 GB without the desktop) each may use.
-- There are two images from one Dockerfile: `desktop`, and `light`, headless, for `DESKTOP="false"`:
-  no display server, window manager or browser, and about 0.9 GB smaller. Without the computer, agents
+- There are two slim base images from one Dockerfile: `desktop`, and `light`, headless, for
+  `DESKTOP="false"` (no display server, window manager or browser). Without the computer, agents
   aren't told about it and the `desktop` command and its tools aren't there. The choice changes disk
   and download, not idle memory: a desktop only starts when it's first used. `docker/smoke.sh` checks
-  an image does everything the persona promises; CI runs it on both, and publishes both for x64 and arm64
-  (`.github/workflows/runtime.yml`), named by Codex's version and a hash of the Dockerfile
+  the slim base image; CI runs it on both, and publishes both for x64 and arm64
+  (`.github/workflows/runtime.yml`), tagged by a content hash of the Dockerfile
   (`agent/runtime-image.ts`). The bot downloads the one it needs, and builds it when that exact one
   isn't published (a changed Dockerfile, say).
-- The image carries tools for files people send and ask for: pandas, matplotlib,
-  python-docx, openpyxl, reportlab, pypdf, Pillow, pandoc, poppler, qpdf, ImageMagick, ffmpeg; and
-  laddu's computer (below, about 1 GB of it). Local speech-to-text uses faster-whisper in
-  `/opt/laddu/audio`, with compatible pinned PyAV and CTranslate2 versions and a bundled multilingual
-  base model. Audio attachments (including Slack recorder `.m4a` files) need no per-turn installs
-  or model downloads; the persona gives the exact transcription recipe.
-- The image bundles the exact codex build the SDK ships (`node_modules/@openai/codex-linux-*`),
-  and is rebuilt (containers recreated, volumes kept) when that version or the Dockerfile changes.
+- **Modular agent providers (`agent/providers.ts`).** Codex, Claude Code, OpenCode (with its
+  matching `@opencode-ai/plugin`) and Antigravity are not baked into the base image. Versions and
+  cryptographic digests (`sha512`/`sha256`) are pinned in `agent/provider-manifest.json` and
+  installed on the host into `LADDU_CACHE_DIR/providers/<provider>/<arch>/<version>`, mounted
+  read-only into every user container at `/opt/laddu/providers`. Only selected providers
+  (`LADDU_PROVIDERS`, default `LADDU_AGENT`, plus every existing user's saved selection) install at
+  startup; switching to another provider installs it on demand without rebuilding images or
+  recreating containers. User credentials, sessions and writable state stay isolated in each
+  person's own home volume.
+- **On-demand specialist tools (`agent/tool-bundles.ts`).** Heavy libraries and media/PDF utilities
+  (Matplotlib, pandas, NumPy, openpyxl, python-docx, ReportLab, pypdf, Pandoc, Poppler, qpdf,
+  Ghostscript, ImageMagick, FFmpeg, BeautifulSoup, Requests, PyYAML, and local `faster-whisper`
+  speech-to-text) are also kept out of the base image. On first use (`tools`, `transcribe`, or a
+  direct command shim like `ffmpeg`/`pandoc`/`pdftotext`), the host builds the versioned bundle in a
+  throwaway `laddu-runtime` container (no user volumes, no root in user containers) and mounts it
+  read-only at `/opt/laddu/tools` for instant reuse afterwards. Both providers and specialist tools
+  can be preinstalled for offline deployments (`laddu preinstall` + `LADDU_OFFLINE="true"`).
 
 ## laddu's computer
 
@@ -845,6 +854,7 @@ laddu after checking they're in the conversation, else with their own Slack acco
 answer, a one-off tries again on the usual retries. If it can't be read at all they're reminded
 anyway and told why. It's tried once when it's set up, so a condition that can't work is refused
 then.
+
 ### Channels with a repository
 
 `/laddu code` in a channel opens a form that sets it up for one GitHub repository
@@ -877,6 +887,7 @@ change is announced in the channel. Channels shared with another organization ar
   the thread it belongs to.
 - **Without a tag.** A new message starts a turn only for someone who has allowed the repository. Their
   agent decides whether it's work and otherwise shows nothing, as in shared threads.
+
 ### Email
 
 laddu never reads an inbox. A mail provider hands over only what was sent to laddu's own address,

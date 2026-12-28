@@ -11,6 +11,7 @@ import { resumeAfterSignIn } from "../slack/continuations"
 import { AccountCache } from "./account-cache"
 import { askCodex, forgetCodexModels, openCodex } from "./codex"
 import { stopRun } from "./containers"
+import { isProviderInstalled, isProvidersConfigured } from "./providers"
 import type { AppServer } from "./app-server"
 import type { TurnUser } from "./turn"
 
@@ -34,12 +35,14 @@ export function codexAccount(
 	return signal ? check() : accounts.get(user, check, lastKnown)
 }
 
-const readAccount = (
+const readAccount = async (
 	config: BotConfig,
 	user: TurnUser,
 	signal?: AbortSignal,
-): Promise<Account | null> =>
-	askCodex(
+): Promise<Account | null> => {
+	if (isProvidersConfigured() && !(await isProviderInstalled("codex")))
+		return null
+	return askCodex(
 		config,
 		user,
 		async server => {
@@ -61,6 +64,7 @@ const readAccount = (
 		},
 		signal,
 	)
+}
 
 function forget(user: TurnUser) {
 	accounts.forget(user)

@@ -18,6 +18,7 @@ import {
 import { AppServer, asThreadItem } from "./app-server"
 import { startAgent } from "./launch"
 import { ModelCache } from "./model-cache"
+import { ensureAgentReady } from "./providers"
 import {
 	CODEX_AUTH_ERROR_PATTERN,
 	CodexLimitError,
@@ -72,7 +73,10 @@ export async function openCodex(
 	overrides: Record<string, unknown> = {},
 	signal?: AbortSignal,
 ): Promise<{ server: AppServer; container: string }> {
-	const container = await ensureContainer(config, user.teamId, user.userId)
+	const [container] = await Promise.all([
+		ensureContainer(config, user.teamId, user.userId),
+		ensureAgentReady("codex"),
+	])
 	signal?.throwIfAborted()
 	const server = new AppServer(
 		startAgent(

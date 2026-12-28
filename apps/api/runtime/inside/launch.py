@@ -177,11 +177,27 @@ def own_path():
     os.environ["PATH"] = f"{HOME}/.local/bin:{os.environ['PATH']}"
 
 
+def provider_dir():
+    raw = os.environ.get("LADDU_PROVIDER_DIR", "")
+    if raw:
+        path = Path(raw)
+        if path.is_dir():
+            return path
+    return None
+
+
+def prepend_path(*folders):
+    parts = [str(folder) for folder in folders if folder.is_dir()]
+    if parts:
+        os.environ["PATH"] = f"{':'.join(parts)}:{os.environ['PATH']}"
+
+
 def codex(args):
     home = Path(os.environ["CODEX_HOME"])
     write_whole(home / "AGENTS.md", persona())
     export_keys()
     link_commands()
+    own_path()
     link_skill_folders()
     config = text_of(RUNTIME / "config.toml")
     with contextlib.suppress(OSError):
@@ -195,6 +211,10 @@ def codex(args):
     write_whole(home / "config.toml", config)
     if not os.environ.get("RUST_LOG"):
         os.environ["RUST_LOG"] = "error,codex_core::responses_retry=warn"
+    pdir = provider_dir()
+    if pdir:
+        prepend_path(pdir / "bin", pdir / "codex-path")
+        become("codex", args, str(pdir / "bin" / "codex"))
     become("codex", args)
 
 
@@ -220,6 +240,10 @@ def claude(args):
     # laddu has a memory of its own.
     os.environ["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
     os.environ["DISABLE_AUTOUPDATER"] = "1"
+    pdir = provider_dir()
+    if pdir:
+        prepend_path(pdir / "bin")
+        become("claude", args, str(pdir / "bin" / "claude"))
     become("claude", args)
 
 
@@ -240,12 +264,17 @@ def agy(args):
     old.unlink(missing_ok=True)
     in_workspace()
     os.environ["BROWSER"] = "true"
+    pdir = provider_dir()
+    if pdir:
+        prepend_path(pdir / "bin")
     if args[:1] == ["acp"] and args[1:2] != ["--login"] and os.environ.get("LADDU_CALLER") and has_mcp():
         # Gives this turn a private MCP configuration with the keys chosen for it.
         command = str(RUNTIME / "bin" / "connections")
         run(command, [command, "agy-run", *(part for name in names for part in ("--key", name)), *args])
     if "LADDU_GEMINI_DIR" in os.environ:
         args = [*args, "--gemini-dir", str(config)]
+    if pdir:
+        become("agy", args, str(pdir / "bin" / "agy"))
     become("agy", args)
 
 
@@ -267,7 +296,8 @@ def opencode(args):
     link_skill_folders()
     link_skills(config / "skills", own="personal")
     export_keys()
-    link_opencode_plugin(config)
+    pdir = provider_dir()
+    link_opencode_plugin(config, (pdir / "plugin") if pdir and (pdir / "plugin").is_dir() else OPENCODE_PLUGIN)
     servers = HOME / ".laddu" / "opencode.json"
     if servers.is_file():
         os.environ["OPENCODE_CONFIG"] = str(servers)
@@ -276,16 +306,19 @@ def opencode(args):
     for name in ("OPENCODE_ENABLE_EXA", "OPENCODE_DISABLE_AUTOUPDATE", "OPENCODE_DISABLE_CLAUDE_CODE",
                  "OPENCODE_DISABLE_LSP_DOWNLOAD"):
         os.environ[name] = "1"
+    if pdir:
+        prepend_path(pdir / "bin")
+        become("opencode", args, str(pdir / "bin" / "opencode"))
     become("opencode", args)
 
 
-def link_opencode_plugin(config):
+def link_opencode_plugin(config, plugin_dir=OPENCODE_PLUGIN):
     """
     OpenCode installs this package for itself when it's missing or another version, which takes
-    minutes and gigabytes of memory, so the copy in the image is linked in. Left alone if they have
-    packages of their own there, or an image from before it was included.
+    minutes and gigabytes of memory, so the preinstalled copy is linked in. Left alone if they have
+    packages of their own there, or when unavailable.
     """
-    if not OPENCODE_PLUGIN.is_dir():
+    if not plugin_dir.is_dir():
         return
 
     def packages(folder):
@@ -295,7 +328,7 @@ def link_opencode_plugin(config):
             return {}
 
     name = "@opencode-ai/plugin"
-    has, ours = packages(config), packages(OPENCODE_PLUGIN)
+    has, ours = packages(config), packages(plugin_dir)
     if (config / "package.json").is_file() and len(has) != 1:
         return
     modules = config / "node_modules"
@@ -305,13 +338,15 @@ def link_opencode_plugin(config):
         modules.unlink(missing_ok=True)
     else:
         shutil.rmtree(modules)
-    for file in ("package.json", "package-lock.json"):
-        shutil.copyfile(OPENCODE_PLUGIN / file, config / file)
-    link(OPENCODE_PLUGIN / "node_modules", modules)
+    for file in ("package.json", "package-lock.json", "bun.lock"):
+        src = plugin_dir / file
+        if src.is_file():
+            shutil.copyfile(src, config / file)
+    link(plugin_dir / "node_modules", modules)
 
 
-def become(agent, args):
-    run(agent, [f"{agent}[turn={os.environ.get('LADDU_TURN', '')}]", *args])
+def become(agent, args, binary=None):
+    run(binary or agent, [f"{agent}[turn={os.environ.get('LADDU_TURN', '')}]", *args])
 
 
 def run(file, command):

@@ -2,116 +2,54 @@
 # Their agent (Codex, Claude Code, Antigravity or OpenCode) runs inside it, so whatever it executes
 # only sees this container, never the host.
 # Two images from one base: `light`, headless, for DESKTOP="false"; and `desktop` with a computer to
-# use, which adds about 1 GB. CI publishes both (.github/workflows/runtime.yml); src/agent/runtime-image.ts downloads
-# the one the bot needs, or builds it here. The build context also holds `codex/`, the platform folder
-# of the @openai/codex npm package (same version the SDK expects), layout intact. It's copied last,
-# as it changes most often.
-ARG OPENCODE=1.19.6
-
-# The plugin package OpenCode installs for itself the first time each person uses it, with an npm of its
-# own that takes minutes and several GB of memory. Made here once instead, and linked into each home
-# (scripts/opencode-docker.sh). Its version has to be OpenCode's.
-FROM node:22-trixie-slim AS opencode-plugin
-ARG OPENCODE
-WORKDIR /opt/opencode-plugin
-RUN npm install --no-audit --no-fund --save-exact "@opencode-ai/plugin@${OPENCODE}"
-
-# Codex without its voice host (about 50 MB), which needs a microphone and speakers.
-FROM debian:trixie-slim AS codex
-COPY codex /opt/codex
-RUN rm -rf /opt/codex/codex-resources/voice
+# use. CI publishes both (.github/workflows/runtime.yml); src/agent/runtime-image.ts downloads the
+# one the bot needs, or builds it here.
+# Agent provider binaries and specialist tool bundles (charts, data, documents, PDF, media, local
+# speech-to-text) are installed on the host on demand and mounted read-only at /opt/laddu/providers
+# and /opt/laddu/tools (src/agent/providers.ts, src/agent/tool-bundles.ts).
 
 # Slim: no manuals or translations, for everything installed below as well.
 FROM debian:trixie-slim AS base
 
-# Shell basics, then what Codex needs to read and make files people send and ask for: data and
-# charts (pandas, matplotlib), documents (pandoc: Markdown ⇄ docx/pptx/html; python-docx,
-# openpyxl, reportlab, pypdf; poppler/qpdf for PDFs), images and media (Pillow, ImageMagick, ffmpeg).
-# ffmpeg's playback window brings a GPU driver and its compiler (Mesa, LLVM, Z3: about 200 MB), loaded
-# only to draw on a screen. Their files go in the same layer; `desktop-base` puts them back.
+# Core shell, git/GitHub CLI, Python + venv + Pillow (for appearance), network isolation (iptables),
+# and remote machine access (SSH client + Dropbear). Specialist packages (plotting, Office/PDF,
+# media, Whisper) are installed on demand into /opt/laddu/tools instead of bundled here.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       bash ca-certificates curl git jq less procps file ripgrep sqlite3 unzip zip xz-utils \
-      python3 python3-numpy python3-pandas python3-matplotlib python3-openpyxl python3-docx \
-      python3-reportlab python3-pypdf python3-pil python3-bs4 python3-requests python3-yaml \
-      pandoc poppler-utils qpdf ghostscript imagemagick ffmpeg \
+      python3 python3-venv python3-pil \
       fonts-dejavu-core fonts-noto-color-emoji \
- && dpkg -L libllvm19 mesa-libgallium libz3-4 | grep '\.so' | xargs rm -f \
+      iptables \
+      openssh-client dropbear-bin \
+      gh \
  && rm -rf /usr/share/unicode /var/lib/apt/lists/*
 
 RUN useradd --create-home --uid 1000 --shell /bin/bash laddu \
  && mkdir -p /home/laddu/workspace /home/laddu/.codex /home/laddu/.claude /home/laddu/.gemini \
+      /opt/laddu/providers /opt/laddu/tools \
  && chown -R laddu:laddu /home/laddu
 
-# For the bot's network rules (src/agent/containers.ts): applied from a short-lived root helper
-# with NET_ADMIN; the user's own container has no capabilities, so it can't run or undo them.
-RUN apt-get update \
- && apt-get install -y --no-install-recommends iptables \
- && rm -rf /var/lib/apt/lists/*
-
-# Speech-to-text is ready before the first voice message. Pin PyAV: faster-whisper 1.2.1
-# passes metadata_errors to av.open(), which PyAV 19 removed. Keep the model outside the
-# per-user home volume and load it locally, without downloads or installs during a turn.
-RUN apt-get update \
- && apt-get install -y --no-install-recommends python3-venv \
- && rm -rf /var/lib/apt/lists/* \
- && python3 -m venv /opt/laddu/audio \
- && /opt/laddu/audio/bin/pip install --no-cache-dir \
-      faster-whisper==1.2.1 av==16.1.0 ctranslate2==4.8.3 \
- && /opt/laddu/audio/bin/python -c 'from faster_whisper.utils import download_model; download_model("base", output_dir="/opt/laddu/audio/model", revision="ebe41f70d5b6dfa9166e2c581c45c9c0cfc57b66")' \
- && /opt/laddu/audio/bin/pip check \
- && rm -rf /opt/laddu/audio/lib/python3*/site-packages/pip /opt/laddu/audio/lib/python3*/site-packages/hf_xet*
-
-# OpenCode, laddu's other agent (src/agent/opencode.ts): one binary from its npm platform package.
-ARG OPENCODE
-RUN case "$(dpkg --print-architecture)" in amd64) platform=x64 ;; arm64) platform=arm64 ;; esac \
- && curl -fsSL "https://registry.npmjs.org/opencode-linux-${platform}/-/opencode-linux-${platform}-${OPENCODE}.tgz" \
-      | tar -xz -C /tmp \
- && install -m 755 /tmp/package/bin/opencode /usr/local/bin/opencode \
- && rm -rf /tmp/package
-COPY --from=opencode-plugin /opt/opencode-plugin /opt/opencode-plugin
-
-# Claude Code, the third agent (src/agent/claude.ts): Anthropic's own build, as published (the
-# platform package of @anthropic-ai/claude-code), run headless. People sign in with their own
-# Claude plan in the browser on their laddu computer, or bring an API key. Managed settings: no
-# permission prompts (nobody is there to answer; the container is the boundary), no auto-update,
-# and no suggested follow-ups (nobody would see them).
-ARG CLAUDE_CODE=2.1.358
-RUN case "$(dpkg --print-architecture)" in amd64) platform=x64 ;; arm64) platform=arm64 ;; esac \
- && curl -fsSL "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-${platform}/-/claude-code-linux-${platform}-${CLAUDE_CODE}.tgz" \
-      | tar -xz -C /tmp \
- && install -m 755 /tmp/package/claude /usr/local/bin/claude \
- && rm -rf /tmp/package \
- && mkdir -p /etc/claude-code \
+# Managed settings for Claude Code when enabled: no permission prompts (nobody is there to answer;
+# the container is the boundary), no auto-update, and no suggested follow-ups. Kept root-owned here
+# so a turn cannot edit it.
+RUN mkdir -p /etc/claude-code \
  && printf '%s\n' '{"permissions":{"defaultMode":"bypassPermissions"},"promptSuggestionEnabled":false,"env":{"DISABLE_AUTOUPDATER":"1","CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION":"false"}}' \
       > /etc/claude-code/managed-settings.json
 
-# Antigravity CLI, the fourth agent (src/agent/agy.ts): Google's own build, run over ACP. People
-# sign in with their own Google account (paste-code flow), or bring a Gemini API key.
-ARG AGY=1.5.15-5514532022517760
-RUN case "$(dpkg --print-architecture)" in amd64) dir=linux-x64 file=cli_linux_x64.tar.gz ;; arm64) dir=linux-arm file=cli_linux_arm64.tar.gz ;; esac \
- && curl -fsSL "https://storage.googleapis.com/antigravity-public/antigravity-cli/${AGY}/${dir}/${file}" \
-      | tar -xz -C /tmp \
- && install -m 755 /tmp/antigravity /usr/local/bin/agy \
- && rm -f /tmp/antigravity
-
-# The person's own computers (runtime/desktop with `machine`): an SSH client, and Tailscale to
-# reach them on their tailnet. It runs in userspace (state on the user's volume), since the
-# network rules close private ranges, the tailnet's included, to the container itself.
+# The person's own computers (runtime/desktop with `machine`): Tailscale to reach them on their
+# tailnet. It runs in userspace (state on the user's volume), since the network rules close private
+# ranges, the tailnet's included, to the container itself.
 ARG TAILSCALE=1.104.2
-RUN apt-get update \
- && apt-get install -y --no-install-recommends openssh-client dropbear-bin \
- && rm -rf /var/lib/apt/lists/* \
- && arch="$(dpkg --print-architecture)" \
+RUN arch="$(dpkg --print-architecture)" \
  && curl -fsSL "https://pkgs.tailscale.com/stable/tailscale_${TAILSCALE}_${arch}.tgz" | tar -xz -C /tmp \
  && install -m 755 /tmp/tailscale_${TAILSCALE}_${arch}/tailscale /tmp/tailscale_${TAILSCALE}_${arch}/tailscaled /usr/local/bin/ \
  && rm -rf /tmp/tailscale_*
 
-# GitHub's CLI: signs git in as the person and opens their pull requests in channels that work on a
-# repository (runtime/code).
-RUN apt-get update \
- && apt-get install -y --no-install-recommends gh \
- && rm -rf /var/lib/apt/lists/*
+FROM base AS light
+USER laddu
+WORKDIR /home/laddu/workspace
+ENV HOME=/home/laddu CODEX_HOME=/home/laddu/.codex MPLBACKEND=Agg
+CMD ["sleep", "infinity"]
 
 FROM base AS desktop-base
 
@@ -130,7 +68,6 @@ RUN arch="$(dpkg --print-architecture)" \
       dbus dbus-x11 at-spi2-core libatk-adaptor python3-gi gir1.2-atspi-2.0 python3-pyatspi \
       xdotool wmctrl xclip x11-utils x11-xserver-utils \
       chromium fonts-liberation \
- && apt-get install -y --reinstall --no-install-recommends libllvm19 mesa-libgallium libz3-4 \
  && rm -rf /var/lib/apt/lists/* /tmp/kasmvnc.deb
 # For every Chromium launch (from laddu, the menu, or someone who took control): the container is
 # the sandbox (Chromium's own needs namespaces the container doesn't grant), pages appear in the
@@ -224,19 +161,9 @@ RUN apt-get update \
       '<property name="plugin-10" type="string" value="clock"><property name="digital-layout" type="uint" value="3"/><property name="digital-time-format" type="string" value="%a %d %b  %H:%M"/></property>' \
       '</property></channel>' > /etc/xdg/xfce4/panel/default.xml
 
-FROM base AS light
-COPY --from=codex /opt/codex /opt/codex
-USER laddu
-WORKDIR /home/laddu/workspace
-ENV HOME=/home/laddu CODEX_HOME=/home/laddu/.codex PATH=/opt/codex/bin:/opt/codex/codex-path:$PATH \
-    MPLBACKEND=Agg
-CMD ["sleep", "infinity"]
-
 # Last, so a plain `docker build` makes the full one.
 FROM desktop-base AS desktop
-COPY --from=codex /opt/codex /opt/codex
 USER laddu
 WORKDIR /home/laddu/workspace
-ENV HOME=/home/laddu CODEX_HOME=/home/laddu/.codex PATH=/opt/codex/bin:/opt/codex/codex-path:$PATH \
-    MPLBACKEND=Agg
+ENV HOME=/home/laddu CODEX_HOME=/home/laddu/.codex MPLBACKEND=Agg
 CMD ["sleep", "infinity"]

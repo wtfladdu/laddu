@@ -45,7 +45,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -B "$branch"
-          git add apps/api/docker/Dockerfile apps/api/package.json bun.lock
+          git add apps/api/src/agent/provider-manifest.json apps/api/package.json bun.lock
           git commit -m "chore(api): bump agent CLIs for latest model catalogs"
           # This is an automation-owned branch. A force-with-lease based on checkout's stale
           # remote-tracking ref can reject an otherwise valid update when another scheduled run
@@ -54,16 +54,16 @@ jobs:
 
           body="$(cat <<EOF
           ## Problem
-          Agent CLIs in the runtime image are behind the latest published releases, which can hide newly released models or effort levels.
+          Agent CLIs pinned in the provider manifest are behind the latest published releases, which can hide newly released models or effort levels.
 
           ## Change
           $SUMMARY
 
           ## Scope
-          Automated version bump only. Merging triggers the Runtime images workflow to publish the updated container image.
+          Automated version and checksum bump in `provider-manifest.json` only (no runtime image rebuild needed).
 
           ## Verification
-          - CI and runtime image build checks run on this PR.
+          - CI tests verify manifest integrity and Codex SDK / OpenCode plugin version compatibility.
           Not checked: live Slack turn against each newly bumped CLI.
           EOF
           )"

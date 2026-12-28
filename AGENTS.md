@@ -1,4 +1,5 @@
 # AGENTS.md
+
 - Mount only AGENTS.local.md and skills.local from an instance directory. Mounting the whole directory gives every agent access to private bot state. Recreate containers after atomically replacing the instructions file.
 - Import old profile entries into the personal DM. They lack audience metadata, so promoting them to Global can disclose them in channels.
 
@@ -43,6 +44,7 @@
 - Keep `laddu/<channel>-<thread>` as the branch name of a thread's task (`runtime/code`). Follow-ups find the branch and its pull request by that name, so changing it strands every open one.
 - Email (`src/email`): take SPF/DKIM/DMARC results only from the provider's API or the first `Authentication-Results` header. Searching later headers lets a sender write their own pass and run as anyone. Forwarded text and attachments stay data, and an email's words never reach `hearWords`, or a forwarded "approved" could authorize a write.
 - Never add `allow-same-origin` to the sandbox on published pages (`src/web/artifact-policy.ts`), or serve one without those headers. They share the web app's address by default, so any page an agent publishes could then act as whoever opens it.
+- Keep agent providers (`/opt/laddu/providers`) and on-demand specialist tool bundles (`/opt/laddu/tools`) in host-managed caches mounted read-only into user containers (`src/agent/providers.ts`, `src/agent/tool-bundles.ts`). Never grant user containers root/apt or bake providers into `Dockerfile`, and always verify pinned digests from `src/agent/provider-manifest.json` before moving an install into place.
 - Turborepo monorepo (Bun workspaces): deployables in `apps/*`, shared code in `packages/*`. Architecture docs live in `docs/`; contributor guide in `CONTRIBUTING.md`.
 - Issues first: every feature or fix belongs to a GitHub issue on `wtfladdu/laddu`. Search open issues first (`gh issue list --search`); if one covers the work, reference it and ask once whether to also do the rest it lists. If none does, create one (ask once first, unless the person asked for the work).
 - Land work on a short-lived branch through a PR that says `Fixes #N` or `Part of #N`; merge once CI passes. Never commit straight to main.

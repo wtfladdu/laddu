@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""
+Install and run specialist tools on demand without root or apt.
+
+  tools list                                 list available bundles and status
+  tools ensure <bundle> [bundle...]          install bundle(s) if not cached
+  tools python <bundle[,bundle...]> [args]   run python3 with bundle(s) on PYTHONPATH
+  tools run <bundle> <cmd> [args...]         run a native CLI from a bundle
+
+Bundles: charts, data, documents, pdf, media, audio, web.
+Native commands (pandoc, pdftotext, pdftoppm, pdfinfo, qpdf, gs, ffmpeg, ffprobe, magick,
+convert) and `transcribe` install their bundle automatically on first use.
+"""
+import glob
+import json
+import os
+import platform
+import sys
+import urllib.error
+import urllib.request
+
+TOOLS_ROOT = "/opt/laddu/tools"
+
+
+def fail(message: str) -> None:
+    print(f"error: {message}", file=sys.stderr)
+    sys.exit(1)
+
+
+def host_arch() -> str:
+    machine = platform.machine().lower()
+    if machine in ("aarch64", "arm64"):
+        return "arm64"
+    return "amd64"
+
+
+def cached_dir(bundle: str) -> str | None:
+    arch = host_arch()
+    active = os.path.join(TOOLS_ROOT, bundle, arch, "active")
+    marker = os.path.join(active, ".laddu-ready.json")
+    if os.path.isfile(marker):
+        return os.path.realpath(active)
+    for path in glob.glob(os.path.join(TOOLS_ROOT, bundle, "*", "active")):
+        if os.path.isfile(os.path.join(path, ".laddu-ready.json")):
+            return os.path.realpath(path)
+    return None
+
+
+def api_request(method: str, path: str, body: dict | None = None, timeout: int = 600) -> dict:
+    api, caller = os.environ.get("LADDU_API"), os.environ.get("LADDU_CALLER")
+    if not api or not caller:
+        fail("specialist tool installation isn't available here (no connection to the bot in this turn).")
+    data = json.dumps(body).encode() if body is not None else None
+    headers = {"x-laddu-caller": caller}
+    if data is not None:
+        headers["content-type"] = "application/json"
+    req = urllib.request.Request(f"{api}{path}", method=method, data=data, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.load(resp)
+    except urllib.error.HTTPError as error:
+        try:
+            message = json.load(error).get("text") or f"HTTP {error.code}"
+        except Exception:
+            message = f"HTTP {error.code}"
+        fail(message)
+    except urllib.error.URLError as error:
+        fail(f"couldn't reach the bot ({error.reason}). You can retry this command.")
+
+
+def ensure_bundles(names: list[str]) -> dict[str, str]:
+    resolved: dict[str, str] = {}
+    missing: list[str] = []
+    for name in names:
+        hit = cached_dir(name)
+        if hit:
+            resolved[name] = hit
+        else:
+            missing.append(name)
+    if missing:
+        print(f"Installing specialist tools ({', '.join(missing)})...", file=sys.stderr, flush=True)
+        resp = api_request("POST", "/tools/ensure", {"bundles": missing}, timeout=600)
+        for item in resp.get("bundles", []):
+            resolved[item["id"]] = item["containerDir"]
+        for name in missing:
+            if name not in resolved:
+                hit = cached_dir(name)
+                if not hit:
+                    fail(f"bundle '{name}' did not appear at {TOOLS_ROOT} after installation.")
+                resolved[name] = hit
+    return resolved
+
+
+def split_bundles(raw: str) -> list[str]:
+    names = [part.strip() for part in raw.split(",") if part.strip()]
+    if not names:
+        fail("give at least one bundle name (e.g. charts, data, documents, pdf, media, audio, web).")
+    return names
+
+
+def cmd_list() -> None:
+    data = api_request("GET", "/tools", timeout=30)
+    for item in data.get("bundles", []):
+        status = "installed" if item.get("installed") else "on-demand"
+        cmds = ", ".join(item.get("commands") or [])
+        extra = f" [{cmds}]" if cmds else ""
+        print(f"{item['id']:10s}  {status:9s}  {item['description']}{extra}")
+
+
+def cmd_ensure(args: list[str]) -> None:
+    quiet = False
+    names: list[str] = []
+    for arg in args:
+        if arg in ("-q", "--quiet"):
+            quiet = True
+        else:
+            names.extend(split_bundles(arg))
+    if not names:
+        fail("usage: tools ensure <bundle> [bundle...]")
+    resolved = ensure_bundles(names)
+    if not quiet:
+        for name in names:
+            print(f"{name}\t{resolved[name]}")
+
+
+def cmd_python(args: list[str]) -> None:
+    if not args:
+        fail("usage: tools python <bundle[,bundle...]> [python args...]")
+    names = split_bundles(args[0])
+    python_args = args[1:]
+    resolved = ensure_bundles(names)
+
+    site_paths: list[str] = []
+    bin_paths: list[str] = []
+    for name in names:
+        root = resolved[name]
+        for site in sorted(glob.glob(os.path.join(root, "venv", "lib", "python*", "site-packages"))):
+            if os.path.isdir(site):
+                site_paths.append(site)
+        bin_dir = os.path.join(root, "bin")
+        if os.path.isdir(bin_dir):
+            bin_paths.append(bin_dir)
+
+    env = os.environ.copy()
+    if site_paths:
+        existing = env.get("PYTHONPATH", "")
+        env["PYTHONPATH"] = ":".join(site_paths + ([existing] if existing else []))
+    if bin_paths:
+        existing_path = env.get("PATH", "")
+        env["PATH"] = ":".join(bin_paths + ([existing_path] if existing_path else []))
+
+    os.execve("/usr/bin/python3", ["/usr/bin/python3", *python_args], env)
+
+
+def cmd_run(args: list[str]) -> None:
+    if len(args) < 2:
+        fail("usage: tools run <bundle> <command> [args...]")
+    bundle, command, rest = args[0], args[1], args[2:]
+    resolved = ensure_bundles([bundle])
+    binary = os.path.join(resolved[bundle], "bin", command)
+    if not os.path.isfile(binary) or not os.access(binary, os.X_OK):
+        fail(f"command '{command}' was not found in bundle '{bundle}' ({binary}).")
+    os.execv(binary, [binary, *rest])
+
+
+def main(args: list[str]) -> None:
+    if not args or args[0] in ("-h", "--help", "help"):
+        print(__doc__.strip())
+        return
+    sub = args[0]
+    if sub == "list":
+        cmd_list()
+    elif sub == "ensure":
+        cmd_ensure(args[1:])
+    elif sub == "python":
+        cmd_python(args[1:])
+    elif sub == "run":
+        cmd_run(args[1:])
+    else:
+        fail(f"unknown subcommand '{sub}'. Run `tools --help`.")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

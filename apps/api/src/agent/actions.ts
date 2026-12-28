@@ -654,9 +654,10 @@ function onlyReads(request: ApiRequest): boolean {
 	if (method === "GET" || method === "HEAD") return true
 	const operation = text(body?.operation)
 	switch (resource) {
-		// laddu's own notes; saving one again changes nothing.
+		// laddu's own notes and host-cached specialist tool bundles; repeating changes nothing outside.
 		case "memory":
 		case "recall":
+		case "tools":
 			return true
 		case "schedule":
 			return method === "POST" && ["history", "list"].includes(operation)

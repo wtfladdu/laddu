@@ -6,6 +6,7 @@ import {
 	list,
 	logs,
 	power,
+	preinstall,
 	uninstall,
 	update,
 } from "./commands"
@@ -20,8 +21,10 @@ ${bold("Usage")}  laddu <command> [--name <bot>]
 
   setup        Set up a bot (or fix one): Slack app, service
                Answers up front: --bot-name NAME, --computer yes|no,
-               --for me|everyone, --url https://…
+               --for me|everyone, --url https://…, --providers codex,claude|all
   configure    Change a bot's settings
+  preinstall   Preinstall, inspect (--status), or roll back (--rollback <id>)
+               cached providers (--providers) and specialist tools (--tools)
   doctor       Check that everything a bot needs works
   update       Update laddu and restart every bot
   list         The bots on this machine
@@ -32,6 +35,8 @@ ${bold("Usage")}  laddu <command> [--name <bot>]
 ${dim("--name picks the bot; with just one, it's that one. setup's default name is \"laddu\".")}
 `
 
+const VALUE_FLAGS = [...SETUP_FLAGS, "tools", "rollback", "arch"] as const
+
 function parse(argv: string[]) {
 	const flags = new Map<string, string | true>()
 	const rest: string[] = []
@@ -40,9 +45,12 @@ function parse(argv: string[]) {
 		if (arg === "--name" || arg === "-n")
 			flags.set("name", argv[++index] ?? "")
 		else if (arg.startsWith("--name=")) flags.set("name", arg.slice(7))
-		else if (SETUP_FLAGS.some(flag => arg === `--${flag}`))
+		else if (VALUE_FLAGS.some(flag => arg === `--${flag}`))
 			flags.set(arg.slice(2), argv[++index] ?? "")
-		else if (arg.startsWith("-")) flags.set(arg.replace(/^-+/, ""), true)
+		else if (VALUE_FLAGS.some(flag => arg.startsWith(`--${flag}=`))) {
+			const eq = arg.indexOf("=")
+			flags.set(arg.slice(2, eq), arg.slice(eq + 1))
+		} else if (arg.startsWith("-")) flags.set(arg.replace(/^-+/, ""), true)
 		else rest.push(arg)
 	}
 	const name = flags.get("name")
@@ -84,6 +92,8 @@ async function main(): Promise<boolean> {
 	switch (command) {
 		case "configure":
 			return configure(instance)
+		case "preinstall":
+			return preinstall(instance, flags)
 		case "doctor":
 			return doctor(instance)
 		case "logs":
