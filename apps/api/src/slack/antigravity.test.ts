@@ -37,7 +37,6 @@ shift
 [ "$1" = /opt/laddu/runtime/bin/confine ] && shift
 if [[ "$*" == *launch.py ]]; then
   export CODEX_HOME="$HOME/.codex"
-  mkdir -p "$CODEX_HOME"
   exec python3 -I "$box/launch.py"
 fi
 if [ "$1" = bash ]; then
@@ -321,8 +320,10 @@ afterAll(async () => {
 })
 beforeEach(async () => {
 	await Bun.$`rm -rf ${box}/home ${box}/shared ${box}/replies ${box}/down`
-	await Bun.$`mkdir -p ${box}/home/workspace ${box}/shared`
+	// A spare launcher can start during cleanup. Only setup may create the test home.
+	await Bun.$`mkdir -p ${box}/home/.codex ${box}/home/workspace ${box}/shared`
 	person = { teamId: "TAGY", userId: `UAGY${++count}` }
+	forgetAgy(person)
 	page = modal = null
 	ephemeral = []
 	notices = []
@@ -347,7 +348,7 @@ beforeEach(async () => {
 			new Headers(init.headers).get("x-goog-api-key") ?? "",
 		)) as unknown as typeof fetch
 	spies.push(
-		spyOn(containers, "ensureContainer").mockResolvedValue("box"),
+		spyOn(containers, "ensureContainer").mockResolvedValue(box),
 		spyOn(codex, "codexAccount").mockResolvedValue(null),
 		spyOn(claude, "claudeAccount").mockResolvedValue(null),
 		spyOn(opencode, "openCodeAccount").mockResolvedValue(null),
