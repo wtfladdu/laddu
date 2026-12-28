@@ -172,6 +172,14 @@
 	letter-spacing: calc(6.4px - 1ch);
 }
 
+/* Scrollable without showing a scrollbar track (for instance, a revealed key in a fixed-width row). */
+@utility no-scrollbar {
+	scrollbar-width: none;
+	&::-webkit-scrollbar {
+		display: none;
+	}
+}
+
 /* ui-sdk parts are unstyled; these give the combobox the same look as the rest. */
 @layer components {
 	[data-slot="combobox-content"] {
