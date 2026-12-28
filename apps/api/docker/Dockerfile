@@ -6,7 +6,7 @@
 # the one the bot needs, or builds it here. The build context also holds `codex/`, the platform folder
 # of the @openai/codex npm package (same version the SDK expects), layout intact. It's copied last,
 # as it changes most often.
-ARG OPENCODE=1.19.3
+ARG OPENCODE=1.19.6
 
 # The plugin package OpenCode installs for itself the first time each person uses it, with an npm of its
 # own that takes minutes and several GB of memory. Made here once instead, and linked into each home
@@ -66,7 +66,7 @@ COPY --from=opencode-plugin /opt/opencode-plugin /opt/opencode-plugin
 # Claude plan in the browser on their laddu computer, or bring an API key. Managed settings: no
 # permission prompts (nobody is there to answer; the container is the boundary), no auto-update,
 # and no suggested follow-ups (nobody would see them).
-ARG CLAUDE_CODE=2.1.318
+ARG CLAUDE_CODE=2.1.358
 RUN case "$(dpkg --print-architecture)" in amd64) platform=x64 ;; arm64) platform=arm64 ;; esac \
  && curl -fsSL "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-${platform}/-/claude-code-linux-${platform}-${CLAUDE_CODE}.tgz" \
       | tar -xz -C /tmp \
