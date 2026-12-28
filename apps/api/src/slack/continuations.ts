@@ -1,6 +1,6 @@
 /**
  * Pending sign-in continuations: when laddu asks someone to sign in mid-request (ChatGPT, Claude,
- * Antigravity, Microsoft, or Slack), it remembers the person, thread and request in memory so
+ * Antigravity, Slack, or a plugin's service), it remembers the person, thread and request in memory so
  * finishing sign-in picks up automatically instead of making them send their message again.
  *
  * Each entry is bound to one (person, provider), expires after 15 minutes (matching the sign-in
@@ -10,7 +10,8 @@ import { sessionKey as makeSessionKey } from "../sessions"
 import type { Trigger } from "./context"
 
 export type TriggerSignInProvider = "codex" | "claude" | "agy"
-export type ToolSignInProvider = "microsoft" | "slack"
+/** "slack", or a name of the plugin's own. */
+export type ToolSignInProvider = string
 export type SignInProvider = TriggerSignInProvider | ToolSignInProvider
 
 export type Person = { teamId: string; userId: string }
@@ -35,6 +36,8 @@ export type AnswerContinuation = {
 	sessionKey: string
 	asker: Asker
 	prompt: string
+	/** It was the first job they picked (onboarding.ts) that needed the account. */
+	firstJob?: boolean
 	createdAt: number
 	expiresAt: number
 }
@@ -104,12 +107,15 @@ export function rememberAnyAgentSignIn(
 		rememberTriggerSignIn(provider, sessionKey, trigger, ttlMs, true)
 }
 
-/** Remembers a mid-turn integration sign-in (`ms connect`, `ado connect`, `slack connect`/`dm`). */
+/** Remembers a mid-turn integration sign-in (`slack connect`/`dm`, a plugin's `connect`). */
 export function rememberToolSignIn(
 	provider: ToolSignInProvider,
 	asker: Asker,
 	prompt: string,
-	ttlMs = SIGN_IN_CONTINUATION_TTL_MS,
+	{
+		ttlMs = SIGN_IN_CONTINUATION_TTL_MS,
+		firstJob = false,
+	}: { ttlMs?: number; firstJob?: boolean } = {},
 ): void {
 	const now = Date.now()
 	prune(now)
@@ -131,6 +137,7 @@ export function rememberToolSignIn(
 			threadTs: asker.threadTs,
 		},
 		prompt,
+		...(firstJob ? { firstJob } : {}),
 		createdAt: now,
 		expiresAt: now + ttlMs,
 	})

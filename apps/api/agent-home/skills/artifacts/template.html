@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>Sample report</title>
+		<style>
+			:root {
+				color-scheme: light dark;
+				--page: light-dark(#fbfbfa, #111113);
+				--card: light-dark(#ffffff, #19191c);
+				--line: light-dark(#e6e5e2, #2c2c31);
+				--text: light-dark(#1c1b19, #ededee);
+				--quiet: light-dark(#6a6863, #a0a0a8);
+				--accent: light-dark(#b4540a, #f0a04b);
+			}
+			* {
+				box-sizing: border-box;
+			}
+			body {
+				margin: 0;
+				background: var(--page);
+				color: var(--text);
+				font:
+					16px/1.55 system-ui,
+					sans-serif;
+			}
+			main {
+				max-width: 60rem;
+				margin: 0 auto;
+				padding: clamp(1.5rem, 5vw, 4rem) 1rem;
+				display: grid;
+				gap: 2.5rem;
+			}
+			main > * {
+				min-width: 0;
+			}
+			h1 {
+				margin: 0;
+				font-size: clamp(1.6rem, 4vw, 2.25rem);
+				line-height: 1.2;
+				letter-spacing: -0.02em;
+				text-wrap: balance;
+			}
+			h2 {
+				margin: 0 0 0.75rem;
+				font-size: 1.1rem;
+				text-wrap: balance;
+			}
+			p {
+				margin: 0;
+				max-width: 42rem;
+			}
+			header p {
+				margin-top: 0.75rem;
+				font-size: 1.1rem;
+				color: var(--quiet);
+			}
+			.figures {
+				display: grid;
+				grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+				gap: 1.5rem;
+				margin: 0;
+				padding: 1.5rem 0;
+				border-block: 1px solid var(--line);
+			}
+			.figures dt {
+				color: var(--quiet);
+				font-size: 0.875rem;
+			}
+			.figures dd {
+				margin: 0;
+				font-size: 1.75rem;
+				font-weight: 600;
+				letter-spacing: -0.02em;
+				font-variant-numeric: tabular-nums;
+			}
+			.chart {
+				position: relative;
+				height: 20rem;
+				padding: 1rem;
+				background: var(--card);
+				border: 1px solid var(--line);
+				border-radius: 0.75rem;
+			}
+			.scroll {
+				overflow-x: auto;
+			}
+			table {
+				width: 100%;
+				border-collapse: collapse;
+				font-variant-numeric: tabular-nums;
+			}
+			th,
+			td {
+				padding: 0.6rem 0.75rem;
+				border-bottom: 1px solid var(--line);
+				text-align: right;
+				white-space: nowrap;
+			}
+			th:first-child,
+			td:first-child {
+				text-align: left;
+				padding-left: 0;
+			}
+			th {
+				color: var(--quiet);
+				font-size: 0.875rem;
+				font-weight: 500;
+			}
+			footer {
+				color: var(--quiet);
+				font-size: 0.875rem;
+			}
+		</style>
+	</head>
+	<body>
+		<main>
+			<header>
+				<h1>The main finding, as a sentence</h1>
+				<p>
+					One or two sentences of context: what was looked at, and
+					what to do about it.
+				</p>
+			</header>
+
+			<dl class="figures">
+				<div>
+					<dt>First figure</dt>
+					<dd>128</dd>
+				</div>
+				<div>
+					<dt>Second figure</dt>
+					<dd>42%</dd>
+				</div>
+				<div>
+					<dt>Third figure</dt>
+					<dd>3.1 days</dd>
+				</div>
+			</dl>
+
+			<section>
+				<h2>What the chart shows, as a sentence</h2>
+				<div class="chart">
+					<canvas
+						id="chart"
+						role="img"
+						aria-label="The numbers are in the table below"
+					></canvas>
+				</div>
+			</section>
+
+			<section>
+				<h2>The numbers</h2>
+				<div class="scroll"><table id="table"></table></div>
+			</section>
+
+			<footer>
+				Source: where the data came from, and the date it was read.
+			</footer>
+		</main>
+
+		<script type="application/json" id="data">
+			{
+				"columns": ["Month", "Orders"],
+				"rows": [
+					["January", 80],
+					["February", 95],
+					["March", 128]
+				]
+			}
+		</script>
+		<script src="https://cdn.jsdelivr.net/npm/chart.js@4.5.1/dist/chart.umd.min.js"></script>
+		<script>
+			const { columns, rows } = JSON.parse(
+				document.getElementById("data").textContent,
+			)
+
+			const line = (tag, cells) => {
+				const row = document.createElement("tr")
+				for (const cell of cells) {
+					const made = document.createElement(tag)
+					made.textContent =
+						typeof cell === "number" ? cell.toLocaleString() : cell
+					row.append(made)
+				}
+				return row
+			}
+			const table = document.getElementById("table")
+			table.createTHead().append(line("th", columns))
+			table.createTBody().append(...rows.map(row => line("td", row)))
+
+			// Canvas can't read CSS variables, so resolve them, again when light or dark changes.
+			const probe = document.body.appendChild(document.createElement("i"))
+			const colour = name => {
+				probe.style.color = `var(${name})`
+				return getComputedStyle(probe).color
+			}
+			let chart
+			const draw = () => {
+				chart?.destroy()
+				chart = new Chart("chart", {
+					type: "bar",
+					data: {
+						labels: rows.map(row => row[0]),
+						datasets: [
+							{
+								label: columns[1],
+								data: rows.map(row => row[1]),
+								backgroundColor: colour("--accent"),
+								borderRadius: 4,
+								maxBarThickness: 56,
+							},
+						],
+					},
+					options: {
+						maintainAspectRatio: false,
+						plugins: { legend: { display: false } },
+						scales: {
+							x: {
+								grid: { display: false },
+								border: { color: colour("--line") },
+								ticks: { color: colour("--quiet") },
+							},
+							y: {
+								beginAtZero: true,
+								border: { display: false },
+								grid: { color: colour("--line") },
+								ticks: {
+									color: colour("--quiet"),
+									precision: 0,
+								},
+							},
+						},
+					},
+				})
+			}
+			draw()
+			matchMedia("(prefers-color-scheme: dark)").addEventListener(
+				"change",
+				draw,
+			)
+		</script>
+	</body>
+</html>

@@ -3,19 +3,22 @@
  * own, so these are buttons that switch what the page shows). Overview: what laddu is working on,
  * scheduled tasks and automations. Skills: the how-to guides laddu keeps for them. Memory: what
  * laddu remembers. Settings: agent and model, name and picture, connected accounts (ChatGPT,
- * Claude, Slack, Microsoft), and everything else it can use for them (keys, MCP servers, accounts
+ * Claude, Slack, plugins' sign-ins), and everything else it can use for them (keys, MCP servers, accounts
  * on its computer). Redrawn whenever they open it and after every change made here; only they can
  * see it, and every control acts only on their own things.
  */
 import type { App, types } from "@slack/bolt"
 import type { BotConfig } from "../config"
 import { codexAccount, signIn, signOut, useCodexKey } from "../agent/account"
+import { onAccountChange } from "../agent/account-cache"
 import { AGENTS, isAgent } from "../agent/agents"
+import { warmUp } from "../agent/containers"
 import {
 	AGY_KEY,
 	agyAccount,
 	agySignIn,
 	connectedAgy,
+	geminiKeyProblem,
 	signOutAgy,
 } from "../agent/agy"
 import {
@@ -24,6 +27,7 @@ import {
 	connectedClaude,
 	claudeSignIn,
 	signOutClaude,
+	wholeClaudeCode,
 } from "../agent/claude"
 import {
 	appearance,
@@ -39,8 +43,10 @@ import {
 } from "../appearance"
 import type { ModelOption } from "../agent/turn"
 import { computerUrl, sendDesktopLink } from "../agent/desktop"
+import { adoptLegacy } from "../agent/legacy-memory"
 import { runTool } from "../agent/tools"
-import * as microsoft from "../integrations/microsoft"
+import * as memory from "../memory"
+import { accountsFor, accountStates } from "../plugins/registry"
 import {
 	agentFor,
 	effective,
@@ -49,7 +55,16 @@ import {
 	setPreferences,
 	switchAgent,
 } from "../preferences"
-import { listJobs, nextRun, removeJob, type Job } from "../scheduler"
+import { controls, offNow, quietOf, runsToday, setQuiet } from "../proactive"
+import {
+	editJob,
+	listJobs,
+	nextRun,
+	removeJob,
+	snoozed,
+	snoozeEnd,
+	type Job,
+} from "../scheduler"
 import { sessionKey } from "../sessions"
 import type { AgentSessions } from "./agent-sessions"
 import {
@@ -57,11 +72,28 @@ import {
 	type AutomationRule,
 	type SlackAutomations,
 } from "./automations"
-import { userFirstName } from "./context"
+import { SlackToolError } from "./api"
+import { userFirstName, userTimezone } from "./context"
+import {
+	describeProactive,
+	inboxJob,
+	switchBackground,
+	turnOnInbox,
+} from "./proactive"
+import {
+	cronAt,
+	DAYS,
+	existingReady,
+	READY_MADE,
+	readyMade,
+	setUpReady,
+	timeAndDays,
+	type ReadyMade,
+} from "./ready-made"
 import { cancelSignInContinuations, resumeAfterSignIn } from "./continuations"
 import { noticeClicked, systemName, type Where } from "./system"
 import * as slackSignIn from "./user-tokens"
-import { keyView, readKeyForm, saveKey } from "./keys"
+import { keyView, readKeyForm, removeKey, saveKey } from "./keys"
 import {
 	isAdmin,
 	shareKeyView,
@@ -73,6 +105,7 @@ import { canMaintain, runnerOf } from "./channel-sharing"
 import {
 	jobRevision,
 	manageJob,
+	mayRun,
 	runnerCheck,
 	visibleSharedJobs,
 } from "./shared-schedules"
@@ -115,6 +148,9 @@ const plain = (text: string) => ({
 const md = (text: string) => ({ type: "mrkdwn" as const, text })
 const escape = (text: string) =>
 	text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+/** Escaped, with channels still shown by name. */
+const readable = (text: string) =>
+	escape(text).replace(/&lt;#(\w+)&gt;/g, "<#$1>")
 const clip = (text: string, max: number) =>
 	text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text
 const header = (text: string): Block => ({ type: "header", text: plain(text) })
@@ -384,6 +420,13 @@ export const CLAUDE_PLANS: Record<string, string> = {
 
 const ON = ":large_green_circle:"
 const OFF = ":white_circle:"
+/** An account whose status couldn't be read: it may well be connected, so don't say it isn't. */
+const UNKNOWN =
+	":warning:  Couldn't check this right now. Press Refresh to try again."
+const unknown = (name: string) => (error: unknown) => {
+	console.warn(`[home] couldn't check ${name}`, error)
+	return undefined
+}
 const hint = (text: string) => context(text)
 
 export async function agentSection(
@@ -619,10 +662,14 @@ async function connectionsSection(
 ): Promise<Block[]> {
 	const connect = (value: string) =>
 		button("Connect", "home_connect", value, { style: "primary" })
-	const account = await codexAccount(config, person).catch(() => null)
+	const [account, claude, agy] = await Promise.all([
+		codexAccount(config, person).catch(unknown("ChatGPT")),
+		claudeAccount(config, person).catch(unknown("Claude")),
+		agyAccount(config, person).catch(unknown("Antigravity")),
+	])
 	const rows: Block[] = [
 		row(
-			`*ChatGPT*\n${account ? `${ON}  Connected${account.email ? ` as ${escape(account.email)}` : ""}${account.plan === "apiKey" ? "  ·  API key" : PLANS[account.plan] ? `  ·  ${PLANS[account.plan]}` : ""}` : `${OFF}  Not connected`}`,
+			`*ChatGPT*\n${account === undefined ? UNKNOWN : account ? `${ON}  Connected${account.email ? ` as ${escape(account.email)}` : ""}${account.plan === "apiKey" ? "  ·  API key" : PLANS[account.plan] ? `  ·  ${PLANS[account.plan]}` : ""}` : `${OFF}  Not connected`}`,
 			account
 				? button("Disconnect", "home_chatgpt", "signout", {
 						confirm: {
@@ -634,7 +681,7 @@ async function connectionsSection(
 				: undefined,
 		),
 	]
-	if (!account)
+	if (account === null)
 		rows.push({
 			type: "actions",
 			elements: [
@@ -644,10 +691,9 @@ async function connectionsSection(
 				button("Use an API key", "home_chatgpt_key", "key"),
 			],
 		} as Block)
-	const claude = await claudeAccount(config, person).catch(() => null)
 	rows.push(
 		row(
-			`*Claude*\n${claude ? `${ON}  Connected${claude.email ? ` as ${escape(claude.email)}` : ""}  ·  ${claude.method === "key" ? "API key" : (CLAUDE_PLANS[claude.plan ?? ""] ?? "Claude plan")}` : `${OFF}  Not connected`}`,
+			`*Claude*\n${claude === undefined ? UNKNOWN : claude ? `${ON}  Connected${claude.email ? ` as ${escape(claude.email)}` : ""}  ·  ${claude.method === "key" ? "API key" : (CLAUDE_PLANS[claude.plan ?? ""] ?? "Claude plan")}` : `${OFF}  Not connected`}`,
 			claude
 				? button("Disconnect", "home_claude", "signout", {
 						confirm: {
@@ -659,7 +705,7 @@ async function connectionsSection(
 				: undefined,
 		),
 	)
-	if (!claude)
+	if (claude === null)
 		rows.push({
 			type: "actions",
 			elements: [
@@ -669,11 +715,24 @@ async function connectionsSection(
 				button("Use an API key", "home_claude_key", "key"),
 			],
 		} as Block)
-	const agy = await agyAccount(config, person).catch(() => null)
+	const agyStatus = () => {
+		if (agy === undefined) return UNKNOWN
+		if (!agy) return `${OFF}  Not connected`
+		if (agy.rejected)
+			return `:warning:  Google didn't accept the ${agy.shared ? "shared API key" : "API key"}. Add a new one, or sign in with Google.`
+		const how =
+			agy.method === "plan"
+				? "Google account"
+				: agy.shared
+					? "API key shared with you"
+					: "API key"
+		return `${ON}  Connected${agy.email ? ` as ${escape(agy.email)}` : ""}  ·  ${how}`
+	}
 	rows.push(
 		row(
-			`*Antigravity*\n${agy ? `${ON}  Connected${agy.email ? ` as ${escape(agy.email)}` : ""}  ·  ${agy.method === "key" ? "API key" : "Google account"}` : `${OFF}  Not connected`}`,
-			agy
+			`*Antigravity*\n${agyStatus()}`,
+			// A shared key isn't theirs to remove.
+			agy && !agy.shared
 				? button("Disconnect", "home_agy", "signout", {
 						confirm: {
 							title: "Disconnect Antigravity?",
@@ -684,7 +743,7 @@ async function connectionsSection(
 				: undefined,
 		),
 	)
-	if (!agy)
+	if (agy === null || agy?.shared || agy?.rejected)
 		rows.push({
 			type: "actions",
 			elements: [
@@ -711,41 +770,27 @@ async function connectionsSection(
 			),
 		)
 	}
-	if (config.microsoft) {
-		const account = await microsoft.account(person)
-		const as = account ? ` as ${escape(account.name || account.email)}` : ""
-		const disconnect = button(
-			"Disconnect",
-			"home_disconnect",
-			"microsoft",
-			{
-				confirm: {
-					title: "Disconnect Microsoft?",
-					text: `This signs ${systemName()} out of Microsoft 365 *and* Azure DevOps; they share one sign-in.`,
-					yes: "Disconnect",
-				},
-			},
-		)
-		// One sign-in for both; a service it doesn't cover yet gets its own approve button.
-		const { ready, missing } = account
-			? await microsoft.reach(config.microsoft, person)
-			: { ready: [], missing: [] }
-		const services = (ready.length ? ready : (["graph", "devops"] as const))
-			.map(resource => microsoft.NAMES[resource])
-			.join(" and ")
+	// Ones set up by whoever runs the bot are listed with what's signed in on its computer.
+	for (const { account, connected, note } of await accountStates(
+		person,
+		account => !!account.connect,
+	)) {
 		rows.push(
 			row(
-				`*Microsoft*\n${ready.length ? `${ON}  Connected${as}` : `${OFF}  Not connected`}  ·  ${services}`,
-				ready.length ? disconnect : connect("graph"),
+				`*${escape(account.name)}*\n${connected ? `${ON}  Connected as ${escape(connected)}` : `${OFF}  ${escape(note ?? "Not connected")}`}`,
+				connected
+					? button("Disconnect", "home_disconnect", account.id, {
+							confirm: {
+								title: `Disconnect ${clip(account.name, 25)}?`,
+								text: escape(
+									account.warning ??
+										`${systemName()} won't be able to use it for you until you connect it again.`,
+								),
+								yes: "Disconnect",
+							},
+						})
+					: connect(account.id),
 			),
-			...(ready.length
-				? missing.map(({ resource }) =>
-						row(
-							`${OFF}  ${microsoft.NAMES[resource]} isn't approved for ${systemName()} yet`,
-							button("Approve", "home_connect", resource),
-						),
-					)
-				: []),
 		)
 	}
 	return [
@@ -770,14 +815,18 @@ type Connections = {
 }
 const MAX_LISTED = 15
 
+const readConnections = async (config: BotConfig, person: Person) =>
+	JSON.parse(
+		await runTool(config, person, ["connections", "json"]),
+	) as Connections
+
 /** Everything else laddu can use for them: keys, MCP servers, accounts on its computer. */
 async function toolsSection(
 	config: BotConfig,
 	person: Person,
+	reading: Promise<Connections>,
 ): Promise<Block[]> {
-	const found = JSON.parse(
-		await runTool(config, person, ["connections", "json"]),
-	) as Connections
+	const found = await reading
 	const added = (when: string) =>
 		when && !Number.isNaN(Date.parse(when))
 			? `  ·  added ${slackTime(new Date(when))}`
@@ -816,13 +865,13 @@ async function toolsSection(
 			)
 		}),
 	]
-	const profile = config.codeCommit?.profiles[person.userId]
 	const accounts = [
-		...(profile
-			? [
-					`*AWS CodeCommit*: profile \`${escape(profile)}\`, set up by whoever runs ${systemName()}`,
-				]
-			: []),
+		...(await accountStates(person, account => !account.connect))
+			.filter(({ connected }) => connected)
+			.map(
+				({ account, connected }) =>
+					`*${escape(account.name)}*: ${escape(connected!)}, set up by whoever runs ${systemName()}`,
+			),
 		...found.accounts.map(
 			account => `*${escape(account.name)}*: ${escape(account.detail)}`,
 		),
@@ -869,32 +918,385 @@ function jobWhen(job: Job): string {
 		: "Repeats  ·  nothing in the next 5 weeks"
 }
 
+/** "Paused" or "Snoozed until …" in front of what something does; nothing when it's on. */
+const stateOf = (item: { paused: boolean; snoozedUntil?: string }) => {
+	const until = snoozed(item)
+	return item.paused
+		? ":double_vertical_bar:  _Paused_  ·  "
+		: until
+			? `:zzz:  _Snoozed until ${slackTime(until)}_  ·  `
+			: ""
+}
+
+/** What the menus on the Overview tab can do. Slack allows five choices in one. */
+const CHOICES = {
+	run: "Run now",
+	hour: "Snooze 1 hour",
+	tomorrow: "Snooze until tomorrow",
+	pause: "Pause",
+	resume: "Turn back on",
+	edit: "Edit or remove…",
+	remove: "Remove",
+} as const
+type Choice = keyof typeof CHOICES
+const menu = (
+	actionId: string,
+	id: string,
+	choices: Choice[],
+	words: Partial<Record<Choice, string>> = {},
+) => ({
+	type: "overflow",
+	action_id: actionId,
+	options: choices.map(choice => ({
+		text: plain(words[choice] ?? CHOICES[choice]),
+		value: `${choice}|${id}`,
+	})),
+})
+const isOff = (item: { paused: boolean; snoozedUntil?: string }) =>
+	item.paused || !!snoozed(item)
+/** A menu's snooze as manageJob and the automations take it; anything else stays as it is. */
+const asOperation = (choice: string, timezone: string) =>
+	choice === "hour" || choice === "tomorrow"
+		? {
+				operation: "snooze",
+				for: choice === "hour" ? "1h" : "tomorrow",
+				timezone,
+			}
+		: { operation: choice }
+
+/** Automations call pausing "disable". */
+const asRule = <T extends { operation: string }>(input: T) => ({
+	...input,
+	operation:
+		{ pause: "disable", resume: "enable" }[input.operation] ??
+		input.operation,
+})
+
+/** One of their jobs, with everything that can be done to it. */
+function jobRow(job: Job, what: string): Block {
+	const state = { ...job, paused: !!job.paused }
+	const last: Choice = job.proactive?.kind === "watch" ? "remove" : "edit"
+	return row(
+		`*${escape(job.name)}*\n${stateOf(state)}${what}`,
+		menu(
+			"home_job",
+			job.id,
+			isOff(state)
+				? ["resume", "run", last]
+				: ["run", "hour", "tomorrow", "pause", last],
+			{
+				remove: "Stop watching",
+				...(job.proactive
+					? {
+							run: "Check now",
+							edit: "Edit what matters or turn off…",
+						}
+					: {}),
+			},
+		),
+	)
+}
+
+/** Who an unless-replied follow-up waits for, in a few words. */
+export const onlyIf = ({ unless }: Job) =>
+	unless
+		? `only if ${unless.from ? `<@${unless.from}> hasn't` : "nobody has"} replied in <#${unless.channel}>`
+		: ""
+
 async function scheduledSection(person: Person): Promise<Block[]> {
 	// Shared ones are listed with the channel's, under "Shared in your channels".
 	const jobs = (await listJobs(person.teamId, person.userId)).filter(
-		job => !job.shared,
+		job => !job.shared && !job.proactive,
 	)
 	return [
 		header(":alarm_clock:  Scheduled"),
 		...(jobs.length
 			? jobs.map(job =>
-					row(
-						`*${escape(job.name)}*\n${jobWhen(job)}`,
-						button("Remove", "home_job_remove", job.id, {
-							confirm: {
-								title: "Remove this task?",
-								text: `*${escape(job.name)}* won't run again.`,
-								yes: "Remove",
-							},
-						}),
+					jobRow(
+						job,
+						[jobWhen(job), onlyIf(job)]
+							.filter(Boolean)
+							.join("  ·  "),
 					),
 				)
 			: [
 					hint(
-						`Nothing scheduled. Ask ${systemName()}, e.g. _“every Monday at 9, summarise #sales”_.`,
+						`Nothing scheduled. Set up a ready-made job above, or ask ${systemName()}, e.g. _“every Monday at 9, summarise #sales”_.`,
 					),
 				]),
 	]
+}
+
+const QUIET = ["20:00-08:00", "22:00-07:00", "22:00-08:00", "23:00-07:00"]
+
+/**
+ * The one place to control what laddu does by itself (#28): everything off or on, quiet hours, what
+ * it did lately, and ready-made jobs to add. Each thing it does is listed below with its own menu.
+ */
+export async function backgroundSection(
+	config: BotConfig,
+	client: WebClient,
+	person: Person,
+): Promise<Block[]> {
+	const limit = config.proactiveDailyRuns
+	const [mine, timezone] = await Promise.all([
+		controls(person),
+		userTimezone(client, person.userId),
+	])
+	const off = offNow(mine)
+	const quiet = mine.quiet ? `${mine.quiet.from}-${mine.quiet.to}` : "off"
+	const act = (text: string, value: string, style?: "primary") =>
+		button(text, `home_background_${value}`, value, style ? { style } : {})
+	return [
+		header(":control_knobs:  Background work"),
+		row(
+			off === "paused"
+				? ":double_vertical_bar:  *Everything is paused*\nNothing starts by itself until you turn it back on. Reminders that come due wait for that."
+				: off
+					? `:zzz:  *Everything is snoozed until ${slackTime(off)}*\nThen it carries on by itself. Shared tasks still run.`
+					: `${ON}  *On*\nScheduled tasks, watches, your inbox check and automations.${limit ? ` ${runsToday(mine, timezone, limit)} of ${limit} watch and inbox checks used today.` : ""}`,
+		),
+		{
+			type: "actions",
+			elements: [
+				...(off
+					? [act("Turn everything back on", "resume", "primary")]
+					: [
+							act("Pause everything", "pause"),
+							act("Snooze 1 hour", "hour"),
+							act("Snooze until tomorrow", "tomorrow"),
+						]),
+				button(
+					`What ${systemName()} did`,
+					"home_background_log",
+					"log",
+				),
+			],
+		},
+		...(limit
+			? [
+					row(
+						"*Quiet hours*\nWatches and your inbox check wait then, and while Slack's Do Not Disturb is on. A task still runs at the time you gave it.",
+						select(
+							"home_quiet",
+							[
+								{ text: "None", value: "off" },
+								...[
+									...new Set([
+										...QUIET,
+										...(quiet === "off" ? [] : [quiet]),
+									]),
+								].map(value => ({
+									text: value.replace("-", " to "),
+									value,
+								})),
+							],
+							quiet,
+						),
+					),
+				]
+			: []),
+		row(
+			"*Ready-made jobs*\nPick one, and say when. The answers come to your DMs.",
+		),
+		{
+			type: "actions",
+			elements: readyMade(config).map(([kind, { title }]) =>
+				button(title, `home_ready_${kind}`, kind),
+			),
+		},
+	]
+}
+
+/** Their inbox check and watches (#78). */
+export async function proactiveSection(
+	config: BotConfig,
+	person: Person,
+): Promise<Block[]> {
+	if (!config.proactiveDailyRuns) return []
+	const jobs = await listJobs(person.teamId, person.userId)
+	const inbox = jobs.find(job => job.proactive?.kind === "inbox")
+	const watches = jobs.filter(job => job.proactive?.kind === "watch")
+	return [
+		header(":eyes:  Watches and inbox"),
+		inbox
+			? jobRow(inbox, describeProactive(inbox))
+			: row(
+					`*Inbox check*\n${OFF}  Off. ${systemName()} can look through messages that mention you, in channels it's in, and DM you only the ones that need you.`,
+					button("Turn on", "home_inbox_on", "on", {
+						style: "primary",
+					}),
+				),
+		...watches.map(job => jobRow(job, describeProactive(job))),
+		...(watches.length
+			? []
+			: [
+					hint(
+						`No watches. Ask ${systemName()}, e.g. _“watch this deploy and tell me when it's done”_.`,
+					),
+				]),
+	]
+}
+
+const checklistView = (job: Job): types.ModalView => ({
+	type: "modal",
+	callback_id: "home_checklist_save",
+	title: plain("What matters"),
+	submit: plain("Save"),
+	close: plain("Cancel"),
+	blocks: [
+		{
+			type: "input",
+			block_id: "checklist",
+			label: plain(`When should ${systemName()} tell you?`),
+			element: {
+				type: "plain_text_input",
+				action_id: "value",
+				multiline: true,
+				max_length: 3000,
+				initial_value: job.task.slice(0, 3000),
+			},
+		},
+		removeButton(job, "Turn off inbox check"),
+	],
+})
+
+const removeButton = (job: Job, label: string): Block => ({
+	type: "actions",
+	elements: [
+		button(label, "home_job_remove", job.id, {
+			style: "danger",
+			confirm: {
+				title: `${label}?`,
+				text: `*${escape(job.name)}* won't run again.`,
+				yes: label,
+			},
+		}),
+	],
+})
+
+/** Slack's longest starting text for a field. */
+const MAX_FIELD = 3000
+const timeFields = (time: string, days: string): Block[] =>
+	[
+		{
+			type: "input",
+			block_id: "time",
+			label: plain("Time"),
+			element: {
+				type: "timepicker",
+				action_id: "value",
+				initial_time: time,
+			},
+		},
+		{
+			type: "input",
+			block_id: "days",
+			label: plain("Days"),
+			element: select("value", DAYS, days),
+		},
+	] as Block[]
+const taskField = (task: string): Block => ({
+	type: "input",
+	block_id: "task",
+	label: plain("What to do"),
+	element: {
+		type: "plain_text_input",
+		action_id: "value",
+		multiline: true,
+		max_length: MAX_FIELD,
+		initial_value: task,
+	},
+})
+
+/** The form for a ready-made job; everything has a sensible answer already. */
+function readyView(kind: string, item: ReadyMade): types.ModalView {
+	const first = {
+		text: plain("Do the first one right away"),
+		value: "now",
+	}
+	return {
+		type: "modal",
+		callback_id: "home_ready_save",
+		private_metadata: kind,
+		title: plain(item.title),
+		submit: plain("Turn on"),
+		close: plain("Cancel"),
+		blocks: [
+			row(item.what),
+			...(item.project
+				? [
+						{
+							type: "input",
+							block_id: "project",
+							label: plain("Project"),
+							element: {
+								type: "plain_text_input",
+								action_id: "value",
+								max_length: 100,
+								placeholder: plain("Billing revamp, #billing"),
+							},
+						} as Block,
+					]
+				: []),
+			...timeFields(item.time, item.days),
+			taskField(item.task),
+			{
+				type: "input",
+				block_id: "first",
+				optional: true,
+				label: plain("Now"),
+				element: {
+					type: "checkboxes",
+					action_id: "value",
+					options: [first],
+					initial_options: [first],
+				},
+			},
+			hint("Only you see the answers: they come to your DMs."),
+		],
+	}
+}
+
+/** Changing or removing one of their scheduled tasks. Parts the form can't show stay as they are. */
+export function taskView(job: Job): types.ModalView {
+	const when = timeAndDays(job.cron)
+	const long = job.task.length > MAX_FIELD
+	return {
+		type: "modal",
+		callback_id: "home_task_save",
+		// What they were shown, so saving over a newer version is refused.
+		private_metadata: `${job.id}|${jobRevision(job)}`,
+		title: plain(clip(job.name, 24)),
+		submit: plain("Save"),
+		close: plain("Cancel"),
+		blocks: [
+			{
+				type: "input",
+				block_id: "name",
+				label: plain("Name"),
+				element: {
+					type: "plain_text_input",
+					action_id: "value",
+					max_length: 200,
+					initial_value: job.name.slice(0, 200),
+				},
+			},
+			...(when
+				? timeFields(when.time, when.days)
+				: [
+						hint(
+							`${[jobWhen(job), onlyIf(job)].filter(Boolean).join("  ·  ")}. To change that, ask ${systemName()}.`,
+						),
+					]),
+			long
+				? hint(
+						`What it does is too long to change here; ask ${systemName()}.`,
+					)
+				: taskField(job.task),
+			removeButton(job, "Remove"),
+		],
+	}
 }
 
 type Rule = {
@@ -914,6 +1316,7 @@ type Rule = {
 	domain?: string
 	action: "message" | "task" | "reaction"
 	enabled: boolean
+	snoozedUntil?: string
 }
 
 const EVENTS: Record<string, string> = {
@@ -953,40 +1356,42 @@ export function describeRule(rule: Omit<Rule, "enabled" | "userId">): string {
 	return `When ${eventLabel}${where}${filter}, ${ACTIONS[rule.action]()}`
 }
 
+/** Their own rules and the shared ones they can see. */
+const readRules = async (
+	automations: SlackAutomations | undefined,
+	person: Person,
+) =>
+	automations
+		? ((await automations.manage(person, {
+				operation: "list",
+			})) as unknown as Rule[])
+		: []
+
 async function automationsSection(
 	automations: SlackAutomations | undefined,
 	person: Person,
+	reading: Promise<Rule[]>,
 ): Promise<Block[]> {
 	if (!automations) return []
-	const rules = (
-		(await automations.manage(person, {
-			operation: "list",
-		})) as unknown as Rule[]
-	).filter(rule => !rule.shared && rule.userId === person.userId)
+	const rules = (await reading).filter(
+		rule => !rule.shared && rule.userId === person.userId,
+	)
 	return [
 		header(":repeat:  Automations"),
 		...(rules.length
-			? rules.map(rule =>
-					row(
-						`*${escape(rule.name)}*\n${rule.enabled ? "" : ":double_vertical_bar:  _Paused_  ·  "}${describeRule(rule)}`,
-						{
-							type: "overflow",
-							action_id: "home_rule",
-							options: [
-								{
-									text: plain(
-										rule.enabled ? "Pause" : "Resume",
-									),
-									value: `${rule.enabled ? "disable" : "enable"}|${rule.id}`,
-								},
-								{
-									text: plain("Remove"),
-									value: `remove|${rule.id}`,
-								},
-							],
-						},
-					),
-				)
+			? rules.map(rule => {
+					const state = { ...rule, paused: !rule.enabled }
+					return row(
+						`*${escape(rule.name)}*\n${stateOf(state)}${describeRule(rule)}`,
+						menu(
+							"home_rule",
+							rule.id,
+							isOff(state)
+								? ["resume", "remove"]
+								: ["hour", "tomorrow", "pause", "remove"],
+						),
+					)
+				})
 			: [
 					hint(
 						`No automations. Ask ${systemName()}, e.g. _“when someone joins #general, welcome them”_.`,
@@ -1007,15 +1412,13 @@ export async function sharedSection(
 	client: WebClient,
 	automations: SlackAutomations | undefined,
 	person: Person,
+	reading = readRules(automations, person),
 ): Promise<Block[]> {
-	const rules = automations
-		? (
-				(await automations.manage(person, {
-					operation: "list",
-				})) as unknown as Rule[]
-			).filter(rule => rule.shared)
-		: []
-	const jobs = await visibleSharedJobs(client, person)
+	const [listed, jobs] = await Promise.all([
+		reading,
+		visibleSharedJobs(client, person),
+	])
+	const rules = listed.filter(rule => rule.shared)
 	const items = [
 		...rules.map(rule => ({
 			kind: "rule" as const,
@@ -1054,6 +1457,13 @@ export async function sharedSection(
 				// Slack wants each action_id unique within its block; the value says what to do.
 				const action = (operation: string) => `home_shared_${operation}`
 				const backup = item.backups?.includes(person.userId)
+				const state = { snoozedUntil: item.snoozedUntil, paused }
+				const more: Choice[] = [
+					...(kind === "job" && mayRun(item as Job, person.userId)
+						? (["run"] as const)
+						: []),
+					...(isOff(state) ? [] : (["hour", "tomorrow"] as const)),
+				]
 				const elements = [
 					...(runner === person.userId
 						? []
@@ -1066,9 +1476,9 @@ export async function sharedSection(
 								),
 							]),
 					button(
-						paused ? "Resume" : "Pause",
-						action(paused ? "resume" : "pause"),
-						value(paused ? "resume" : "pause"),
+						isOff(state) ? "Turn back on" : "Pause",
+						action(isOff(state) ? "resume" : "pause"),
+						value(isOff(state) ? "resume" : "pause"),
 					),
 					...(item.userId === person.userId
 						? []
@@ -1108,9 +1518,16 @@ export async function sharedSection(
 					row(
 						[
 							`*${escape(item.name)}*  ·  <#${channel}>`,
-							`${paused ? ":double_vertical_bar:  _Paused_  ·  " : ""}${what}`,
+							`${stateOf(state)}${what}`,
 							`Runs as <@${runner}>${item.backups?.length ? `  ·  backups ${people(item.backups)}` : ""}  ·  owner <@${item.userId}>${item.maintainers?.length ? `, co-maintainers ${people(item.maintainers)}` : ""}`,
 						].join("\n"),
+						more.length
+							? menu(
+									"home_shared_more",
+									`${kind}|${item.id}`,
+									more,
+								)
+							: undefined,
 					),
 					{ type: "actions", elements } as Block,
 				]
@@ -1125,67 +1542,92 @@ export async function sharedSection(
 	]
 }
 
-type Memory = { user: string[]; notes: string[] }
-
-async function readMemory(config: BotConfig, person: Person): Promise<Memory> {
-	return JSON.parse(
-		await runTool(config, person, ["memory", "json"]),
-	) as Memory
+async function readMemory(
+	config: BotConfig,
+	person: Person,
+): Promise<memory.Overview> {
+	await adoptLegacy(config, person)
+	return memory.overview(person)
 }
 
-async function memorySection(
+const placeName = (id: string, name: string) =>
+	id === memory.DM ? `Your DM with ${systemName()}` : name
+
+/** An entry as a button's value: they change while the page is open, so not by number. */
+const entryId = (entry: string) => Bun.hash(entry).toString(36)
+
+/** Most channel memories drawn, next to Global's (Slack allows 100 blocks). */
+const MAX_MEMORIES = 50
+
+export async function memorySection(
 	config: BotConfig,
 	person: Person,
 ): Promise<Block[]> {
-	const memory = await readMemory(config, person)
-	const store = (
-		key: keyof Memory,
-		title: string,
-		about: string,
-		empty: string,
-	): Block[] => [
-		header(title),
-		hint(about),
-		...(memory[key].length
-			? memory[key].map((entry, index) =>
-					row(escape(entry), {
-						type: "overflow",
-						action_id: "home_memory_entry",
-						options: [
-							{
-								text: plain("Edit"),
-								value: `edit|${key}|${index + 1}`,
-							},
-							{
-								text: plain("Forget"),
-								value: `forget|${key}|${index + 1}`,
-							},
-						],
-					}),
-				)
-			: [hint(empty)]),
+	const { global, channels } = await readMemory(config, person)
+	const entries = (scope: string, shown: string[]) =>
+		shown.map(entry =>
+			row(escape(entry), {
+				type: "overflow",
+				action_id: "home_memory_entry",
+				options: [
+					{
+						text: plain("Edit"),
+						value: `edit|${scope}|${entryId(entry)}`,
+					},
+					{
+						text: plain("Forget"),
+						value: `forget|${scope}|${entryId(entry)}`,
+					},
+				],
+			}),
+		)
+	let left = MAX_MEMORIES
+	let hidden = 0
+	const places = channels.flatMap((channel): Block[] => {
+		if (!channel.entries.length) return []
+		// Each place also takes a title.
+		const shown = channel.entries.slice(0, Math.max(0, left - 1))
+		left -= shown.length + 1
+		hidden += channel.entries.length - shown.length
+		return shown.length
+			? [
+					row(`*${escape(placeName(channel.id, channel.name))}*`),
+					...entries(channel.id, shown),
+				]
+			: []
+	})
+	return [
+		header(":globe_with_meridians:  Global"),
+		hint(
+			"Used in every conversation: who you are and how you like answers.",
+		),
+		...(global.length
+			? entries(memory.GLOBAL, global)
+			: [
+					hint(
+						`Nothing yet. ${systemName()} saves things as you work together.`,
+					),
+				]),
 		{
 			type: "actions",
 			elements: [
-				button(":heavy_plus_sign:  Add", "home_memory_add", key),
+				button(
+					":heavy_plus_sign:  Add",
+					"home_memory_add",
+					memory.GLOBAL,
+				),
 			],
 		},
-	]
-	return [
-		...store(
-			"user",
-			":bust_in_silhouette:  About you",
-			"Who you are and how you like answers.",
-			`Nothing yet. ${systemName()} saves things as you work together.`,
-		),
 		divider,
-		...store(
-			"notes",
-			`:notebook:  ${systemName()}'s notes`,
-			"Your setup, standing conventions and lessons learned.",
-			"No notes yet.",
+		header(":speech_balloon:  Channels"),
+		hint(
+			"Each stays in its own channel or DM. No other conversation sees it.",
 		),
-		...(memory.user.length || memory.notes.length
+		...(places.length ? places : [hint("Nothing yet.")]),
+		...(hidden
+			? [hint(`…and ${hidden} more on the Memory page of the web app.`)]
+			: []),
+		...(global.length || places.length
 			? [
 					divider,
 					row(
@@ -1206,7 +1648,6 @@ async function memorySection(
 					),
 				]
 			: []),
-		hint("Changes apply to new conversations."),
 	]
 }
 
@@ -1218,11 +1659,8 @@ const readSkills = async (config: BotConfig, person: Person) =>
 /** Most rows a Home page can hold next to everything else (Slack allows 100 blocks). */
 const MAX_SKILLS = 70
 
-async function skillsSection(
-	config: BotConfig,
-	person: Person,
-): Promise<Block[]> {
-	const skills = await readSkills(config, person)
+async function skillsSection(reading: Promise<Skill[]>): Promise<Block[]> {
+	const skills = await reading
 	return [
 		header(":hammer_and_wrench:  Skills"),
 		hint(
@@ -1294,16 +1732,27 @@ async function skillsSection(
 const built = new Map<string, Block[][]>()
 /** Counts each person's redraws, so a slow one doesn't cover a newer one. */
 const redraws = new Map<string, number>()
-const firstNames = new Map<string, string>()
-/** People whose page showTab() just drew from built, so refreshHome() can skip an identical redraw. */
-const shown = new Set<string>()
+const drawn = new Map<string, { blocks: string; hash?: string }>()
+/** Pages on their way to Slack, by person: one at a time, so an older one can't land last. */
+const sending = new Map<string, Promise<unknown>>()
+/** The newest page waiting to go, by person: older ones waiting are dropped. */
+const newest = new Map<string, symbol>()
 
-/** The sections of one tab. A section that fails shows a short note instead of breaking the page. */
+/**
+ * The page waits this long for all its sections. After that it shows the ones that are ready, and
+ * the slow ones (a sign-in check in a container that's still starting, say) as they were.
+ */
+const PATIENCE_MS = 300
+
+/**
+ * The sections of one tab, each as soon as it's ready. One that fails shows a short note instead of
+ * breaking the page.
+ */
 function buildTab(
 	client: WebClient,
 	person: Person,
 	tab: Tab,
-): Promise<Block[][]> {
+): Promise<Block[]>[] {
 	const { config, agentSessions, automations } = deps!
 	const safe = async (name: string, build: () => Promise<Block[]>) =>
 		build().catch(error => {
@@ -1313,72 +1762,83 @@ function buildTab(
 				hint(":warning:  Couldn't load this right now."),
 			]
 		})
-	const builds: Record<Tab, [string, () => Promise<Block[]>][]> = {
-		overview: [
-			[
-				"Working now",
-				() => workingSection(client, agentSessions, person),
-			],
-			["Scheduled", () => scheduledSection(person)],
-			["Automations", () => automationsSection(automations, person)],
-			["Shared", () => sharedSection(client, automations, person)],
-		],
-		skills: [
-			["Skills", () => skillsSection(config, person)],
-			[
-				"Shared skills",
-				async () =>
+	/** What two sections show is read once; both hear about a failure when they use it. */
+	const shared = <T>(reading: Promise<T>) => {
+		reading.catch(() => {})
+		return reading
+	}
+	switch (tab) {
+		case "overview": {
+			const rules = shared(readRules(automations, person))
+			return [
+				safe("Working now", () =>
+					workingSection(client, agentSessions, person),
+				),
+				safe("Background work", () =>
+					backgroundSection(config, client, person),
+				),
+				safe("Watches and inbox", () =>
+					proactiveSection(config, person),
+				),
+				safe("Scheduled", () => scheduledSection(person)),
+				safe("Automations", () =>
+					automationsSection(automations, person, rules),
+				),
+				safe("Shared", () =>
+					sharedSection(client, automations, person, rules),
+				),
+			]
+		}
+		case "skills": {
+			const skills = shared(readSkills(config, person))
+			return [
+				safe("Skills", () => skillsSection(skills)),
+				safe("Shared skills", async () =>
 					sharedSkillsSection(
 						client,
 						person,
-						(await readSkills(config, person)).map(
-							skill => skill.name,
-						),
+						(await skills).map(skill => skill.name),
 					),
-			],
-		],
-		memory: [["Memory", () => memorySection(config, person)]],
-		settings: [
-			["Agent", () => agentSection(config, person)],
-			["Name & picture", () => appearanceSection(person)],
-			["Connections", () => connectionsSection(config, person)],
-			["Keys & tools", () => toolsSection(config, person)],
-			[
-				"Shared keys",
-				async () =>
+				),
+			]
+		}
+		case "memory":
+			return [safe("Memory", () => memorySection(config, person))]
+		case "settings": {
+			const connections = shared(readConnections(config, person))
+			return [
+				safe("Agent", () => agentSection(config, person)),
+				safe("Name & picture", () => appearanceSection(person)),
+				safe("Connections", () => connectionsSection(config, person)),
+				safe("Keys & tools", () =>
+					toolsSection(config, person, connections),
+				),
+				safe("Shared keys", async () =>
 					sharedKeysSection(
 						client,
 						person,
-						(
-							JSON.parse(
-								await runTool(config, person, [
-									"connections",
-									"json",
-								]),
-							) as Connections
-						).keys.map(key => key.name),
+						(await connections).keys.map(key => key.name),
 					),
-			],
-		],
+				),
+			]
+		}
 	}
-	return Promise.all(builds[tab].map(([name, build]) => safe(name, build)))
 }
 
+/**
+ * Sends their page to Slack, unless it's exactly what they have open: `seen` is Slack's fingerprint
+ * of that, when known. Returns the fingerprint of what they have now.
+ */
 async function publish(
 	client: WebClient,
 	person: Person,
 	tab: Tab,
 	sections: Block[][],
-	notice?: string,
-): Promise<void> {
+	{ notice, seen }: { notice?: string; seen?: string } = {},
+): Promise<string | undefined> {
 	const { config } = deps!
 	const computer = computerUrl(config, person)
-	const key = personKey(person)
-	if (!firstNames.has(key))
-		firstNames.set(
-			key,
-			await userFirstName(client, person.userId).catch(() => ""),
-		)
+	const firstName = await userFirstName(client, person.userId).catch(() => "")
 	// Slack fetches images itself, so only with a public address (assets/home-banner.png; bump ?v
 	// when it changes, Slack caches it). It reads "laddu", so only when that's the bot's name.
 	const banner =
@@ -1391,7 +1851,7 @@ async function publish(
 			? { type: "image", image_url: banner, alt_text: systemName() }
 			: header(systemName()),
 		row(
-			`*Hi ${escape(firstNames.get(key) || "there")}* :wave:\nOnly you can see this page.`,
+			`*Hi ${escape(firstName || "there")}* :wave:\nOnly you can see this page.`,
 		),
 		{
 			type: "actions",
@@ -1435,58 +1895,114 @@ async function publish(
 		.forEach((section, index) =>
 			blocks.push(...(index || notice ? [divider] : []), ...section),
 		)
-	await client.views.publish({
-		user_id: person.userId,
-		view: { type: "home", blocks: blocks.slice(0, 100) },
-	})
+	const view = { type: "home" as const, blocks: blocks.slice(0, 100) }
+	const page = JSON.stringify(view.blocks)
+
+	const key = personKey(person)
+	const mine = Symbol()
+	newest.set(key, mine)
+	const sent = (sending.get(key) ?? Promise.resolve())
+		.catch(() => {})
+		.then(async () => {
+			const now = drawn.get(key)
+			// A newer page is right behind this one. One with a notice still goes: it's shown once.
+			if (newest.get(key) !== mine && !notice) return now?.hash
+			if (seen !== undefined && now?.hash === seen && now.blocks === page)
+				return seen
+			// If this fails, what Slack shows is anyone's guess.
+			drawn.delete(key)
+			const answer = await client.views.publish({
+				user_id: person.userId,
+				view,
+			})
+			// The SDK's type leaves it out.
+			const { hash } = { ...answer?.view } as { hash?: string }
+			drawn.set(key, { blocks: page, hash })
+			return hash
+		})
+	sending.set(key, sent)
+	try {
+		return await sent
+	} finally {
+		if (sending.get(key) === sent) sending.delete(key)
+		if (newest.get(key) === mine) newest.delete(key)
+	}
 }
 
-/** Shows their current tab at once: as last built, or loading. refreshHome() then brings it up to date. */
-async function showTab(client: WebClient, person: Person): Promise<void> {
+/**
+ * After a tab switch, shows that tab at once as it was last built; refreshHome() then brings it up to
+ * date. Nothing to show yet: refreshHome() does it all. Returns what publish() does.
+ */
+async function showTab(
+	client: WebClient,
+	person: Person,
+): Promise<string | undefined> {
 	const key = personKey(person)
 	// Whatever redraw is still building is for the tab they just left.
-	redraws.set(key, (redraws.get(key) ?? 0) + 1)
+	const redraw = (redraws.get(key) ?? 0) + 1
+	redraws.set(key, redraw)
 	const tab = tabs.get(key) ?? "overview"
-	if (built.has(`${key}|${tab}`)) shown.add(key)
-	await publish(
-		client,
-		person,
-		tab,
-		built.get(`${key}|${tab}`) ?? [
-			[hint(":hourglass_flowing_sand:  Loading…")],
-		],
-	)
+	const sections = built.get(`${key}|${tab}`)
+	if (!sections) return undefined
+	return publish(client, person, tab, sections)
 }
-
-/** Redraws their Home tab, and builds tabs they haven't seen yet in the background so switching is instant. */
+/**
+ * Redraws their Home tab, and builds tabs they haven't seen yet in the background so switching is
+ * instant. `seen` is Slack's fingerprint of the page they have open, when it came with the event:
+ * if nothing changed, that page stays.
+ */
 export async function refreshHome(
 	client: WebClient,
 	person: Person,
+	seen?: string,
 ): Promise<void> {
 	if (!deps) return
 	const key = personKey(person)
 	const redraw = (redraws.get(key) ?? 0) + 1
 	redraws.set(key, redraw)
+	const current = () => redraws.get(key) === redraw
 	const tab = tabs.get(key) ?? "overview"
-	const before = built.get(`${key}|${tab}`)
-	const sections = await buildTab(client, person, tab)
-	built.set(`${key}|${tab}`, sections)
-	if (redraws.get(key) !== redraw) return
-	const notice = notices.get(key)
-	notices.delete(key)
-	// After a tab switch the page already shows these; publishing them again only makes Slack redraw.
-	if (
-		notice ||
-		!shown.has(key) ||
-		JSON.stringify(before) !== JSON.stringify(sections)
+	const slot = `${key}|${tab}`
+	// For the greeting; asked now so it's there when the page is.
+	void userFirstName(client, person.userId).catch(() => {})
+
+	const ready: (Block[] | undefined)[] = []
+	const building = Promise.all(
+		buildTab(client, person, tab).map(
+			async (section, index) => (ready[index] = await section),
+		),
 	)
-		await publish(client, person, tab, sections, notice)
-	shown.delete(key)
+	const { promise: patience, resolve } = Promise.withResolvers<false>()
+	const timer = setTimeout(resolve, PATIENCE_MS, false)
+	const inTime = await Promise.race([building.then(() => true), patience])
+	clearTimeout(timer)
+	if (!inTime && current()) {
+		const before = built.get(slot)
+		const soFar = Array.from(
+			{ length: Math.max(ready.length, before?.length ?? 0) },
+			(_, index) => ready[index] ?? before?.[index] ?? [],
+		)
+		seen = await publish(
+			client,
+			person,
+			tab,
+			before
+				? soFar
+				: [...soFar, [hint(":hourglass_flowing_sand:  Loading…")]],
+			{ notice: notices.get(key), seen },
+		)
+	}
+	const sections = await building
+	if (current() || !built.has(slot)) built.set(slot, sections)
+	if (!current()) return
+	const notice = notices.get(key)
+	await publish(client, person, tab, sections, { notice, seen })
+	if (notices.get(key) === notice) notices.delete(key)
 	for (const other of Object.keys(TABS) as Tab[])
 		if (!built.has(`${key}|${other}`))
-			buildTab(client, person, other)
-				.then(sections => built.set(`${key}|${other}`, sections))
-				.catch(() => {})
+			void Promise.all(buildTab(client, person, other)).then(sections =>
+				built.set(`${key}|${other}`, sections),
+			)
 }
 
 // ---- memory and skill popups ---------------------------------------------------------------
@@ -1507,6 +2023,8 @@ const problemView = (title: string, problem: string): types.ModalView => ({
 
 /** What a laddu command printed to say why it refused, else a generic line. */
 function toolProblem(error: unknown): string {
+	if (error instanceof memory.MemoryProblem) return error.message
+	if (error instanceof SlackToolError) return clip(error.message, 300)
 	const stderr = String((error as { stderr?: unknown }).stderr ?? "")
 	const said = stderr.trim().replace(/^error:\s*/, "")
 	return said
@@ -1514,37 +2032,31 @@ function toolProblem(error: unknown): string {
 		: "That didn't work. Please try again."
 }
 
-const memoryStore = (store: keyof Memory) =>
-	store === "user" ? "About you" : `${systemName()}'s notes`
-
-function memoryEntryView(
-	store: keyof Memory,
-	number: number | null,
-	entry: string,
-): types.ModalView {
+function memoryEntryView(scope: string, entry: string): types.ModalView {
+	const everywhere = scope === memory.GLOBAL
 	return {
 		type: "modal",
 		callback_id: "home_memory_save",
-		private_metadata: `${store}|${number ?? ""}`,
-		title: plain(number ? "Edit memory" : "Add to memory"),
+		private_metadata: JSON.stringify({ scope, was: entry }),
+		title: plain(entry ? "Edit memory" : "Add to memory"),
 		submit: plain("Save"),
 		close: plain("Cancel"),
 		blocks: [
 			{
 				type: "input",
 				block_id: "entry",
-				label: plain(memoryStore(store)),
+				label: plain(everywhere ? "Global" : "Only this conversation"),
 				hint: plain(
-					store === "user"
-						? "One fact about you, e.g. your role or how you like answers."
-						: `One note for ${systemName()}, e.g. a convention or where something lives.`,
+					everywhere
+						? "One fact for every conversation, e.g. your role or how you like answers."
+						: "One fact, e.g. a convention or where something lives.",
 				),
 				element: {
 					type: "plain_text_input",
 					action_id: "value",
 					multiline: true,
-					max_length: 1000,
-					...(entry ? { initial_value: entry } : {}),
+					max_length: 500,
+					...(entry ? { initial_value: entry.slice(0, 500) } : {}),
 				},
 			},
 		],
@@ -1806,12 +2318,24 @@ export function registerHome(app: App, given: Deps) {
 	deps = given
 	const { config, agentSessions, automations, isAllowed } = given
 
+	// A sign-in turned out to have changed since their page was drawn.
+	onAccountChange(person => {
+		if (tabs.get(personKey(person)) !== "settings") return
+		refreshHome(app.client, person).catch(error =>
+			console.warn("[home] couldn't publish", error),
+		)
+	})
+
 	app.event("app_home_opened", async ({ event, client, context: ctx }) => {
-		if (event.tab !== "home" || !isAllowed(event.user)) return
-		await refreshHome(client, {
-			teamId: ctx.teamId!,
-			userId: event.user,
-		}).catch(error => console.warn("[home] couldn't publish", error))
+		if (!isAllowed(event.user)) return
+		// They opened the app: next comes a look at this page or a message, and both use their container.
+		void warmUp(config, ctx.teamId!, event.user).catch(() => {})
+		if (event.tab !== "home") return
+		await refreshHome(
+			client,
+			{ teamId: ctx.teamId!, userId: event.user },
+			(event.view as { hash?: string } | undefined)?.hash,
+		).catch(error => console.warn("[home] couldn't publish", error))
 	})
 
 	/** Runs a Home tab control for the clicker, then redraws their page. */
@@ -1823,6 +2347,8 @@ export function registerHome(app: App, given: Deps) {
 			value: string
 			where: Where
 			body: { trigger_id: string; view?: { id: string; type: string } }
+			/** It put another page up itself: Slack's fingerprint of that one. */
+			drew: (hash: string | undefined) => void
 		}) => Promise<string | void>,
 	) =>
 		app.action(actionId, async ({ ack, body, action, client }) => {
@@ -1856,8 +2382,11 @@ export function registerHome(app: App, given: Deps) {
 								actionBody.message?.thread_ts ??
 								actionBody.message?.ts,
 						}
+			// The page they clicked on.
+			let seen = body.view?.hash
 			try {
 				const notice = await run({
+					drew: hash => (seen = hash),
 					person,
 					client,
 					value,
@@ -1867,13 +2396,25 @@ export function registerHome(app: App, given: Deps) {
 				if (notice) notices.set(personKey(person), notice)
 			} catch (error) {
 				console.warn(`[home] ${String(actionId)} failed`, error)
-				notices.set(
-					personKey(person),
-					":warning:  That didn't work. Please try again.",
-				)
+				const problem = ":warning:  That didn't work. Please try again."
+				// Pressed on a message: Home isn't open to say so.
+				if (where)
+					await client.chat
+						.postEphemeral({
+							channel: where.channel,
+							user: person.userId,
+							...(where.threadTs
+								? { thread_ts: where.threadTs }
+								: {}),
+							text: problem,
+						})
+						.catch(failed =>
+							console.warn("[home] couldn't say so", failed),
+						)
+				else notices.set(personKey(person), problem)
 			}
 			if (body.view?.type === "home")
-				await refreshHome(client, person).catch(error =>
+				await refreshHome(client, person, seen).catch(error =>
 					console.warn("[home] couldn't publish", error),
 				)
 		})
@@ -1977,15 +2518,16 @@ export function registerHome(app: App, given: Deps) {
 	control("home_connect", async ({ person, client, value }) => {
 		if (value === "slack" && config.slackSignIn)
 			await slackSignIn.connect(config.slackSignIn, client, person, null)
-		else if ((value === "graph" || value === "devops") && config.microsoft)
-			await microsoft.connect(
-				config.microsoft,
-				client,
+		else {
+			const account = accountsFor(person).find(({ id }) => id === value)
+			if (!account?.connect) return
+			await account.connect({
 				person,
-				value,
-				null,
-			)
-		else return
+				settings: account.settings,
+				client,
+				where: null,
+			})
+		}
 		return `:envelope_with_arrow:  Sign-in link sent to your DM with ${systemName()}. Press Refresh here once you're done.`
 	})
 	control(
@@ -2006,6 +2548,15 @@ export function registerHome(app: App, given: Deps) {
 				return `:envelope_with_arrow:  Sign-in code sent to your DM with ${systemName()}. This page updates once you're connected.`
 		},
 	)
+	/** Closing a form while its link loads is no failure: there's just nothing left to update. */
+	const updateOpen = (
+		client: WebClient,
+		viewId: string,
+		view: types.ModalView,
+	) =>
+		client.views
+			.update({ view_id: viewId, view })
+			.catch(error => console.warn("[home] couldn't update", error))
 	// One action id per button: Slack wants them unique within a view or message.
 	control(
 		/^home_claude(_key|_connect)?$/,
@@ -2027,14 +2578,15 @@ export function registerHome(app: App, given: Deps) {
 				console.warn("[home] couldn't start the Claude sign-in", error)
 				return null
 			})
-			await client.views.update({
-				view_id: viewId,
-				view: signIn
+			await updateOpen(
+				client,
+				viewId,
+				signIn
 					? claudeConnectView(signIn.link)
 					: claudeDoneView(
 							":warning:  Couldn't start the sign-in. Close this and try again.",
 						),
-			})
+			)
 		},
 	)
 	app.view("home_chatgpt_key", async ({ ack, body, view, client }) => {
@@ -2062,6 +2614,13 @@ export function registerHome(app: App, given: Deps) {
 				response_action: "errors",
 				errors: { code: "Paste the code Claude showed you." },
 			})
+		if (!wholeClaudeCode(code))
+			return ack({
+				response_action: "errors",
+				errors: {
+					code: "That's only part of the code. Copy all of it, including the # and what follows.",
+				},
+			})
 		await ack({
 			response_action: "update",
 			view: claudeDoneView(
@@ -2076,8 +2635,9 @@ export function registerHome(app: App, given: Deps) {
 		// The sign-in this form showed; a new one if it expired in the meantime.
 		const signIn = await claudeSignIn(config, person).catch(() => null)
 		const connected = await signIn?.paste(code).catch(() => false)
+		// Signed in, even if who as can't be read just now.
 		const account = connected
-			? await claudeAccount(config, person).catch(() => null)
+			? await claudeAccount(config, person).catch(() => ({ email: null }))
 			: null
 		if (account) {
 			const resumed = resumeAfterSignIn(person, "claude")
@@ -2142,14 +2702,15 @@ export function registerHome(app: App, given: Deps) {
 				)
 				return null
 			})
-			await client.views.update({
-				view_id: viewId,
-				view: signIn
+			await updateOpen(
+				client,
+				viewId,
+				signIn
 					? agyConnectView(signIn.link)
 					: agyDoneView(
 							":warning:  Couldn't start the sign-in. Close this and try again.",
 						),
-			})
+			)
 		},
 	)
 	app.view("home_agy_code", async ({ ack, body, view, client }) => {
@@ -2174,8 +2735,9 @@ export function registerHome(app: App, given: Deps) {
 		// The sign-in this form showed; a new one if it expired in the meantime.
 		const signIn = await agySignIn(config, person).catch(() => null)
 		const connected = await signIn?.paste(code).catch(() => false)
+		// Signed in, even if who as can't be read just now.
 		const account = connected
-			? await agyAccount(config, person).catch(() => null)
+			? await agyAccount(config, person).catch(() => ({ email: null }))
 			: null
 		if (account) {
 			const resumed = resumeAfterSignIn(person, "agy")
@@ -2209,17 +2771,46 @@ export function registerHome(app: App, given: Deps) {
 				response_action: "errors",
 				errors: { [form.field]: form.problem },
 			})
-		await ack()
-		await saved(client, person, async () => {
-			await saveKey(config, person, form.name, form.note, form.value)
-			await connectedAgy(person)
-			const resumed = resumeAfterSignIn(person, "agy")
-			return `:white_check_mark:  Antigravity connected with your Gemini API key. ${resumed ? "Picking up your request now." : "Send your message again."}`
+		// The outcome goes in the form: it may have been opened from a message, away from Home.
+		await ack({
+			response_action: "update",
+			view: agyDoneView(
+				":hourglass_flowing_sand:  Checking the key…",
+				false,
+			),
 		})
+		const problem = await geminiKeyProblem(form.value)
+		if (problem) {
+			const again = keyView("home_agy_key", "", agyKeyForm())
+			await updateOpen(client, view.id, {
+				...again,
+				blocks: [row(`:warning:  ${problem}`), ...again.blocks],
+			})
+			return
+		}
+		let outcome: string
+		try {
+			await saveKey(config, person, form.name, form.note, form.value)
+			await connectedAgy(config, person)
+			outcome = `:white_check_mark:  *Antigravity connected* with your Gemini API key. ${resumeAfterSignIn(person, "agy") ? "Picking up your request now." : "Send your message again."}`
+		} catch (error) {
+			console.warn("[home] save failed", error)
+			outcome = `:warning:  ${toolProblem(error)}`
+		}
+		await updateOpen(client, view.id, agyDoneView(outcome))
+		await refreshHome(client, person).catch(error =>
+			console.warn("[home] couldn't publish", error),
+		)
 	})
 	control("home_disconnect", async ({ person, client, value }) => {
-		if (value === "slack") await slackSignIn.disconnect(client, person)
-		if (value === "microsoft") await microsoft.disconnect(person)
+		if (value === "slack")
+			return void (await slackSignIn.disconnect(client, person))
+		const account = accountsFor(person).find(({ id }) => id === value)
+		await account?.disconnect?.({
+			person,
+			settings: account.settings,
+			client,
+		})
 	})
 
 	control("home_stop", async ({ person, value }) => {
@@ -2227,18 +2818,212 @@ export function registerHome(app: App, given: Deps) {
 		agentSessions.stop(channel, threadTs, person.userId)
 		cancelSignInContinuations(sessionKey(channel, threadTs, person.userId))
 	})
-	control("home_job_remove", async ({ person, value }) => {
+	// In the edit form: it says so there, and the page behind it is redrawn.
+	control("home_job_remove", async ({ person, client, value, body }) => {
 		await removeJob(person.teamId, person.userId, value)
+		if (body.view?.type !== "modal") return
+		await client.views.update({
+			view_id: body.view.id,
+			view: {
+				type: "modal",
+				title: plain("Removed"),
+				close: plain("Close"),
+				blocks: [hint("It won't run again.")],
+			},
+		})
+		await refreshHome(client, person)
 	})
-	control("home_rule", async ({ person, value }) => {
-		const [operation, id] = value.split("|") as [string, string]
-		await automations?.manage(person, { operation, id })
+	const timezoneOf = (client: WebClient, person: Person) =>
+		userTimezone(client, person.userId)
+	control(
+		/^home_background_(pause|resume|hour|tomorrow)$/,
+		async ({ person, client, value }) => {
+			const off =
+				value === "pause"
+					? "paused"
+					: value === "resume"
+						? null
+						: snoozeEnd(
+								value === "hour" ? "1h" : "tomorrow",
+								await timezoneOf(client, person),
+							)
+			// Never "on" by mistake because a time couldn't be worked out.
+			if (off === null && value !== "resume")
+				return ":warning:  That didn't work. Please try again."
+			await switchBackground(person, off)
+		},
+	)
+	control(/^home_ready_/, async ({ person, client, value, body }) => {
+		const item = Object.hasOwn(READY_MADE, value) && READY_MADE[value]
+		if (!item || !item.available(config)) return
+		const job = await existingReady(person, value)
+		await client.views.open({
+			trigger_id: body.trigger_id,
+			view: job ? taskView(job) : readyView(value, item),
+		})
+	})
+	app.view("home_ready_save", async ({ ack, body, view, client }) => {
+		const person = viewPerson(body)
+		if (!isAllowed(person.userId)) return ack()
+		const { project, time, days, task, first } = view.state.values
+		const said = {
+			project: project?.value?.value?.trim(),
+			task: task?.value?.value?.trim(),
+		}
+		if ((project && !said.project) || !said.task)
+			return ack({
+				response_action: "errors",
+				errors: said.task
+					? { project: "Say which project." }
+					: { task: "Say what to do." },
+			})
+		await ack()
+		await saved(client, person, async () => {
+			const { text } = await setUpReady(
+				client,
+				config,
+				person,
+				view.private_metadata,
+				{
+					...said,
+					time: time?.value?.selected_time,
+					days: days?.value?.selected_option?.value,
+					runNow: !!first?.value?.selected_options?.length,
+				},
+			)
+			return `:white_check_mark:  ${escape(text)}`
+		})
+	})
+	app.view("home_task_save", async ({ ack, body, view, client }) => {
+		const person = viewPerson(body)
+		if (!isAllowed(person.userId)) return ack()
+		const { name, time, days, task } = view.state.values
+		const said = {
+			name: name?.value?.value?.trim(),
+			task: task?.value?.value?.trim(),
+		}
+		if (!said.name || (task && !said.task))
+			return ack({
+				response_action: "errors",
+				errors: said.name
+					? { task: "Say what to do." }
+					: { name: "Give it a name." },
+			})
+		await ack()
+		await saved(client, person, async () => {
+			const [id, revision] = view.private_metadata.split("|")
+			const job = (await listJobs(person.teamId, person.userId)).find(
+				job => job.id === id,
+			)
+			if (!job) return "That one is gone, so nothing was saved."
+			if (jobRevision(job) !== revision)
+				return ":warning:  It changed while you were editing, so nothing was saved. Open it again."
+			const cron = time
+				? cronAt(
+						time.value?.selected_time,
+						days?.value?.selected_option?.value,
+					)
+				: job.cron
+			await manageJob(client, person, id!, {
+				operation: "update",
+				...said,
+				...(cron !== job.cron
+					? { cron, timezone: await timezoneOf(client, person) }
+					: {}),
+			})
+		})
+	})
+	control("home_quiet", async ({ person, value }) =>
+		setQuiet(person, quietOf(value)),
+	)
+	control("home_inbox_on", async ({ person, client }) => {
+		if (await inboxJob(person)) return
+		// Its DM is where anything it asks them about goes, so it starts with a message there.
+		const sent = await client.chat.postMessage({
+			channel: person.userId,
+			text: `Your inbox check is on. ${systemName()} looks through messages that mention you, in channels it's in, and DMs you only the ones that need you. Change what matters, or turn it off, on the Home tab.`,
+		})
+		await turnOnInbox(
+			client,
+			config,
+			person,
+			{ channel: sent.channel!, threadTs: sent.ts! },
+			await userTimezone(client, person.userId),
+		)
+	})
+	control("home_job", async ({ person, client, value, body }) => {
+		const [choice, id] = value.split("|") as [string, string]
+		const job = (await listJobs(person.teamId, person.userId)).find(
+			job => job.id === id,
+		)
+		if (!job) return "That one has already ended."
+		if (choice === "edit")
+			return void (await client.views.open({
+				trigger_id: body.trigger_id,
+				view:
+					job.proactive?.kind === "inbox"
+						? checklistView(job)
+						: taskView(job),
+			}))
+		const said = await manageJob(
+			client,
+			person,
+			id,
+			asOperation(choice, await timezoneOf(client, person)),
+		)
+		if (choice === "run") return `:arrow_forward:  ${readable(said)}`
+	})
+	control("home_background_log", async ({ person, client, body }) =>
+		popup(client, body.trigger_id, "Activity", async () => {
+			const log = (await controls(person)).log ?? []
+			return {
+				type: "modal",
+				title: plain("Activity"),
+				close: plain("Close"),
+				blocks: log.length
+					? log
+							.slice(-30)
+							.reverse()
+							.map(({ at, name, what }) =>
+								row(
+									`*${escape(clip(name, 100))}*  ·  ${slackTime(new Date(at))}\n${escape(what)}`,
+								),
+							)
+					: [hint("Nothing yet.")],
+			}
+		}),
+	)
+	app.view("home_checklist_save", async ({ ack, body, view, client }) => {
+		const person = viewPerson(body)
+		if (!isAllowed(person.userId)) return ack()
+		const task = view.state.values.checklist?.value?.value?.trim()
+		if (!task)
+			return ack({
+				response_action: "errors",
+				errors: { checklist: "Say what matters." },
+			})
+		await ack()
+		await saved(client, person, async () => {
+			const job = await inboxJob(person)
+			if (!job)
+				return "Your inbox check is off now, so nothing was saved."
+			await editJob(job.id, stored => {
+				if (stored) stored.task = task
+			})
+		})
+	})
+	control("home_rule", async ({ person, client, value }) => {
+		const [choice, id] = value.split("|") as [string, string]
+		await automations?.manage(person, {
+			...asRule(asOperation(choice, await timezoneOf(client, person))),
+			id,
+		})
 	})
 
-	control(/^home_tab_/, async ({ person, client, value }) => {
+	control(/^home_tab_/, async ({ person, client, value, drew }) => {
 		if (!isTab(value)) return
 		tabs.set(personKey(person), value)
-		await showTab(client, person)
+		drew(await showTab(client, person))
 	})
 
 	/** Opens a popup at once (the trigger expires in 3 s), then fills it in. */
@@ -2335,6 +3120,21 @@ export function registerHome(app: App, given: Deps) {
 			? ":white_check_mark:  It runs as you now, on your own plan."
 			: undefined
 	})
+	control("home_shared_more", async ({ person, client, value }) => {
+		const [choice, kind, id] = value.split("|") as [string, string, string]
+		const input = asOperation(choice, await timezoneOf(client, person))
+		try {
+			if (kind === "rule")
+				await automations?.manage(person, { ...asRule(input), id })
+			else {
+				const said = await manageJob(client, person, id, input)
+				if (choice === "run")
+					return `:arrow_forward:  ${readable(said)}`
+			}
+		} catch (error) {
+			return `:warning:  ${toolProblem(error)}`
+		}
+	})
 	control("home_shared_history", async ({ person, client, value, body }) => {
 		const [kind, id] = value.split("|") as [string, string]
 		await popup(client, body.trigger_id, "History", async () => {
@@ -2379,19 +3179,19 @@ export function registerHome(app: App, given: Deps) {
 	control("home_connection_remove", async ({ person, value }) => {
 		const [kind, name] = value.split("|") as [string, string]
 		if (kind !== "key" && kind !== "mcp") return
-		await runTool(config, person, ["connections", kind, "remove", name])
+		if (kind === "key") await removeKey(config, person, name)
+		else
+			await runTool(config, person, ["connections", kind, "remove", name])
 	})
 	control("home_key_share", async ({ person, client, body }) => {
-		const found = JSON.parse(
-			await runTool(config, person, ["connections", "json"]),
-		) as Connections
-		await client.views.open({
-			trigger_id: body.trigger_id,
-			view: shareKeyView(
-				found.keys.map(key => key.name),
+		await popup(client, body.trigger_id, "Share a key", async () =>
+			shareKeyView(
+				(await readConnections(config, person)).keys.map(
+					key => key.name,
+				),
 				isAdmin(config, person.userId),
 			),
-		})
+		)
 	})
 	control("home_key_add", async ({ client, body }) => {
 		await client.views.open({
@@ -2416,53 +3216,42 @@ export function registerHome(app: App, given: Deps) {
 	})
 
 	control("home_memory_add", async ({ client, value, body }) => {
-		if (value !== "user" && value !== "notes") return
+		if (value !== memory.GLOBAL) return
 		await client.views.open({
 			trigger_id: body.trigger_id,
-			view: memoryEntryView(value, null, ""),
+			view: memoryEntryView(value, ""),
 		})
 	})
 	control("home_memory_entry", async ({ person, client, value, body }) => {
-		const [operation, store, number] = value.split("|") as [
-			string,
-			keyof Memory,
-			string,
-		]
-		if (operation === "forget")
-			return void (await runTool(config, person, [
-				"memory",
-				"forget",
-				store,
-				number,
-			]))
-		await popup(client, body.trigger_id, "Edit memory", async () => {
-			const entry = (await readMemory(config, person))[store][
-				Number(number) - 1
-			]
+		const [operation, scope = "", id] = value.split("|")
+		const find = async () => {
+			const entry = (await memory.list(person, scope)).find(
+				one => entryId(one) === id,
+			)
 			if (entry === undefined) throw new Error("That entry is gone.")
-			return memoryEntryView(store, Number(number), entry)
-		})
+			return entry
+		}
+		if (operation === "forget")
+			return void (await memory.remove(person, scope, await find()))
+		await popup(client, body.trigger_id, "Edit memory", async () =>
+			memoryEntryView(scope, await find()),
+		)
 	})
 	control("home_memory_clear", async ({ person }) => {
-		await runTool(config, person, ["memory", "clear"])
+		await memory.clear(person)
 	})
 	app.view("home_memory_save", async ({ ack, body, view, client }) => {
 		const person = viewPerson(body)
 		if (!isAllowed(person.userId)) return ack()
 		await ack()
-		const [store, number] = view.private_metadata.split("|") as [
-			string,
-			string,
-		]
+		const { scope, was } = JSON.parse(view.private_metadata) as {
+			scope: string
+			was: string
+		}
 		const entry = view.state.values.entry?.value?.value ?? ""
 		await saved(client, person, async () => {
-			await runTool(
-				config,
-				person,
-				number
-					? ["memory", "set", store, number, entry]
-					: ["memory", "add", store, entry],
-			)
+			if (was) await memory.replace(person, scope, was, entry)
+			else await memory.add(person, scope, entry)
 		})
 	})
 

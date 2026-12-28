@@ -8,6 +8,7 @@ import type { App } from "@slack/bolt"
 import type { BotConfig } from "../config"
 import { sendNotice, systemName, type Where } from "../slack/system"
 import { resumeAfterSignIn } from "../slack/continuations"
+import { AccountCache } from "./account-cache"
 import { askCodex, forgetCodexModels, openCodex } from "./codex"
 import { stopRun } from "./containers"
 import type { AppServer } from "./app-server"
@@ -19,22 +20,26 @@ type WebClient = App["client"]
 export type Account = { email: string | null; plan: string }
 
 const key = (user: TurnUser) => `${user.teamId}-${user.userId}`
-const ACCOUNT_MS = 10 * 60_000
-const accounts = new Map<
-	string,
-	{ account: Promise<Account | null>; at: number }
->()
+const accounts = new AccountCache<Account>()
 
-/** Who they're signed in to ChatGPT as, or null; cached for a few minutes. */
+/** Who they're signed in to ChatGPT as, or null; cached (AccountCache). */
 export function codexAccount(
 	config: BotConfig,
 	user: TurnUser,
 	signal?: AbortSignal,
+	lastKnown?: boolean,
 ): Promise<Account | null> {
-	const cached = accounts.get(key(user))
-	if (!signal && cached && Date.now() - cached.at < ACCOUNT_MS)
-		return cached.account
-	const account = askCodex(
+	const check = () => readAccount(config, user, signal)
+	// A retry probe is cancellable and must not affect another caller's cached account.
+	return signal ? check() : accounts.get(user, check, lastKnown)
+}
+
+const readAccount = (
+	config: BotConfig,
+	user: TurnUser,
+	signal?: AbortSignal,
+): Promise<Account | null> =>
+	askCodex(
 		config,
 		user,
 		async server => {
@@ -56,14 +61,9 @@ export function codexAccount(
 		},
 		signal,
 	)
-	if (signal) return account
-	accounts.set(key(user), { account, at: Date.now() })
-	account.catch(() => accounts.delete(key(user)))
-	return account
-}
 
 function forget(user: TurnUser) {
-	accounts.delete(key(user))
+	accounts.forget(user)
 	forgetCodexModels(user)
 }
 

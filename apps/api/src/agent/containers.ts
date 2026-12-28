@@ -1,14 +1,21 @@
+import { layOut } from "../plugins/layout"
 /**
- * One Docker container per Slack user. Codex runs inside it (see scripts/codex-docker.sh),
+ * One Docker container per Slack user. Codex runs inside it (see launch.ts),
  * so commands it executes can't see the host: no home directory, keys, tokens or this repo.
  * A named volume keeps each user's workspace, Codex sessions and ChatGPT login across restarts.
  */
 import type { BotConfig } from "../config"
 import { instance, paths } from "../config"
 import { writePrivate } from "../files"
-import { extrasOf, hasTool, renderPersona } from "./persona"
+import { extrasOf, hasTool, writePersona } from "./persona"
 import { ensureRuntimeImage } from "./runtime-image"
+import { inContainer, runningContainer } from "./docker"
+import { reachContainer } from "./exec"
+import { helperIn, outputInside, runInside } from "./inside"
+import { readyAgent } from "./launch"
+import { limitWarm } from "./warm"
 import { codexConfig } from "./codex-config"
+import { MOVE_FILES, MOVED } from "./legacy-files"
 import { botApiUrl } from "./bot-api"
 import { ensurePersonDir, personDir, SHARED_MOUNT } from "./shared"
 
@@ -18,22 +25,37 @@ const appRoot = Bun.fileURLToPath(new URL("../../", import.meta.url))
 export const CONTAINER_HOME = "/home/laddu"
 export const CONTAINER_WORKDIR = `${CONTAINER_HOME}/workspace`
 
-/** Commands for Codex (`memory`, `recall`) in runtime/, copied into the runtime mount. */
+/** Commands for agents (`memory`, `recall`…) in runtime/, copied into the runtime mount. */
 export const TOOLS_DIR = `${appRoot}runtime`
-/** The same commands in the runtime mount; scripts/codex-docker.sh puts them on PATH. */
+/** The same commands in the runtime mount; runtime/inside/launch.py puts them on PATH. */
 export const CONTAINER_TOOLS_DIR = "/opt/laddu/runtime/bin"
+
+/**
+ * Where each conversation's workspace and agent sessions are, by scope (memory.ts). It's in the home
+ * volume, mounted a second time here and hidden in the home folder: runtime/confine can only close a
+ * folder to a turn when it isn't inside an open one.
+ */
+export const CONTAINER_CONVERSATIONS = "/laddu/.conversations"
+const CONFINE = `${CONTAINER_TOOLS_DIR}/confine`
+
+/**
+ * `docker exec` arguments for running something in a container as one conversation, or as none (null).
+ * Everything the bot runs there on files or settings a turn could have changed goes through this: the
+ * bot isn't confined itself, so a link left in an outbox could make it post another channel's file.
+ */
+export const inConversation = (container: string, scope: string | null) => [
+	"-e",
+	`LADDU_CONVERSATION=${scope ?? ""}`,
+	container,
+	CONFINE,
+]
+
+/** The folder a conversation's turns work in. */
+export const workspaceOf = (scope: string) =>
+	`${CONTAINER_CONVERSATIONS}/${scope}/workspace`
 
 /** Port of the desktop's web viewer inside each container (runtime/desktop). */
 export const DESKTOP_VIEWER_PORT = 6901
-
-/** Stand-in `codex` executable that forwards into the container named by $LADDU_CONTAINER. */
-export const CODEX_DOCKER_WRAPPER = `${appRoot}scripts/codex-docker.sh`
-/** The same for OpenCode, as an ACP agent (`opencode acp`). */
-export const OPENCODE_DOCKER_WRAPPER = `${appRoot}scripts/opencode-docker.sh`
-/** The same for Claude Code (`claude`, headless). */
-export const CLAUDE_DOCKER_WRAPPER = `${appRoot}scripts/claude-docker.sh`
-/** The same for Antigravity CLI (`agy`, over ACP). */
-export const AGY_DOCKER_WRAPPER = `${appRoot}scripts/agy-docker.sh`
 
 const runtimeDir = `${paths.dataDir}/runtime`
 const hostConfigToml = `${runtimeDir}/config.toml`
@@ -54,6 +76,7 @@ export const bridgeGateway = () =>
 
 /** Gets the runtime image and writes what every container mounts; returns the image tag. */
 export async function prepareDocker(config: BotConfig): Promise<string> {
+	limitWarm(config.maxTurns)
 	const tag = await ensureRuntimeImage(
 		config.desktop ? "desktop" : "light",
 		runtimeDir,
@@ -63,14 +86,7 @@ export async function prepareDocker(config: BotConfig): Promise<string> {
 	// renamed or removed commands don't linger.
 	await Bun.$`rm -rf ${runtimeDir}/bin`.quiet()
 	const extras = extrasOf(config)
-	await Bun.write(
-		`${runtimeDir}/persona.md`,
-		renderPersona(
-			await Bun.file(`${config.workdir}/AGENTS.md`).text(),
-			extras,
-		),
-		{ createPath: true },
-	)
+	await writePersona(config.workdir, runtimeDir, extras)
 	// TypeScript helpers are imported by runtime commands from the read-only runtime mount. They
 	// stay outside bin so they cannot be mistaken for user-facing shell commands.
 	for await (const name of new Bun.Glob("*.ts").scan({
@@ -84,22 +100,34 @@ export async function prepareDocker(config: BotConfig): Promise<string> {
 				createPath: true,
 			},
 		)
+	// What the bot itself runs in there (inside.ts, launch.ts).
+	for await (const name of new Bun.Glob("*.py").scan(`${TOOLS_DIR}/inside`))
+		await Bun.write(
+			`${runtimeDir}/inside/${name}`,
+			Bun.file(`${TOOLS_DIR}/inside/${name}`),
+			{ createPath: true },
+		)
+	// Repository-bound GitHub channels use the same command as the optional repository plugins.
+	const commands = [`${runtimeDir}/bin/code`]
+	await Bun.write(commands[0]!, Bun.file(`${appRoot}plugins/lib/code`), {
+		createPath: true,
+	})
 	for await (const name of new Bun.Glob("*").scan({
 		cwd: TOOLS_DIR,
 		onlyFiles: true,
 	})) {
 		if (!hasTool(name, extras)) continue
-		await Bun.write(
-			`${runtimeDir}/bin/${name}`,
-			Bun.file(`${TOOLS_DIR}/${name}`),
-			{ createPath: true },
-		)
-		await Bun.$`chmod 755 ${runtimeDir}/bin/${name}`.quiet()
+		const command = `${runtimeDir}/bin/${name}`
+		await Bun.write(command, Bun.file(`${TOOLS_DIR}/${name}`), {
+			createPath: true,
+		})
+		commands.push(command)
 	}
 	// Bun-based tools run inside the same Linux container as Codex. Keep the executable in
 	// the shared read-only runtime mount, so adding a helper doesn't rebuild every user's image.
 	await Bun.write(`${runtimeDir}/bin/bun`, Bun.file(Bun.argv[0]!))
-	await Bun.$`chmod 755 ${runtimeDir}/bin/bun`.quiet()
+	commands.push(`${runtimeDir}/bin/bun`)
+	await Bun.$`chmod 755 ${commands}`.quiet()
 
 	// Bind-mounted into every container.
 	await writePrivate(
@@ -110,8 +138,27 @@ export async function prepareDocker(config: BotConfig): Promise<string> {
 				: undefined,
 		}),
 	)
+	if (config.isolateConversations) await checkConfine(tag)
 	imageTag = tag
 	return tag
+}
+
+/** Refuses to start where the kernel can't keep one person's conversations apart. */
+async function checkConfine(image: string): Promise<void> {
+	const check =
+		await Bun.$`docker run --rm -i --network none --cap-drop ALL --entrypoint python3 ${image} -I - --check < ${Bun.file(`${TOOLS_DIR}/confine`)}`
+			.quiet()
+			.nothrow()
+	if (check.exitCode === 0) return
+	throw new Error(
+		`${check.stderr.toString().trim().split("\n").at(-1)} To run without it, set ISOLATE_CONVERSATIONS="false": a command in one channel could then open files from the same person's other channels and DMs.`,
+	)
+}
+/** For tests: as before prepareDocker(), when no container can be started. */
+export function forgetDocker() {
+	imageTag = null
+	gateway = null
+	prepared.clear()
 }
 
 const slug = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, "")
@@ -162,8 +209,27 @@ export function containerOptions({
 	userId: string
 	image: string
 }): string[] {
+	const local =
+		config.localDir === config.workdir
+			? []
+			: Array.from(
+					new Bun.Glob("{AGENTS.local.md,skills.local}").scanSync({
+						cwd: config.localDir,
+						onlyFiles: false,
+						followSymlinks: false,
+					}),
+				)
+					.filter(
+						name =>
+							name === "AGENTS.local.md" ||
+							name === "skills.local",
+					)
+					.sort()
 	const isolated = config.isolateNetwork
 	const unlimited = isUnlimitedContainerUser(config, userId)
+	const home = ["laddu-home", slug(instance), slug(teamId), slug(userId)]
+		.filter(Boolean)
+		.join("-")
 	return [
 		"--init", // PID 1 reaps finished child processes
 		"--hostname",
@@ -206,15 +272,25 @@ export function containerOptions({
 		// Always networked: Codex reaches the model over the internet. With ISOLATE_NETWORK on,
 		// it's limited to the internet (see isolate()).
 		"--volume",
-		`${["laddu-home", slug(instance), slug(teamId), slug(userId)].filter(Boolean).join("-")}:${CONTAINER_HOME}`,
+		`${home}:${CONTAINER_HOME}`,
+		// Again, for its conversations (CONTAINER_CONVERSATIONS), with an empty folder over them in the
+		// home folder. Without that cover, every turn could open all of them there.
+		"--volume",
+		`${home}:${CONTAINER_CONVERSATIONS.replace(/\/[^/]+$/, "")}`,
+		"--tmpfs",
+		`${CONTAINER_HOME}/.conversations:size=4k,mode=0555`,
+		...(config.isolateConversations
+			? []
+			: ["--env", "LADDU_CONVERSATIONS_OPEN=1"]),
 		// Directories, not files: a file bind mount keeps the old inode when an editor replaces the
-		// file. scripts/codex-docker.sh links these into CODEX_HOME before every run.
+		// file. runtime/inside/launch.py reads these before every run.
 		"--volume",
 		`${config.workdir}:/opt/laddu/persona:ro`,
 		// The deployment's AGENTS.local.md and skills.local/, when kept outside the persona folder.
-		...(config.localDir !== config.workdir
-			? ["--volume", `${config.localDir}:/opt/laddu/persona-local:ro`]
-			: []),
+		...local.flatMap(name => [
+			"--mount",
+			`type=bind,src=${config.localDir}/${name},dst=/opt/laddu/persona-local/${name},readonly`,
+		]),
 		"--volume",
 		`${runtimeDir}:/opt/laddu/runtime:ro`,
 		// What others shared with them (agent/shared.ts), read-only.
@@ -225,6 +301,72 @@ export function containerOptions({
 }
 
 const pending = new Map<string, Promise<string>>()
+
+/**
+ * They're about to ask for something: has the processes ready that answer it (inside.ts, launch.ts).
+ * Only in a container already in use since this process started; it doesn't start one.
+ */
+export async function warmUp(
+	config: BotConfig,
+	teamId: string,
+	userId: string,
+): Promise<void> {
+	if (!prepared.has(`${teamId}/${userId}`)) return
+	const container = await ensureContainer(config, teamId, userId)
+	helperIn(container)
+	readyAgent(container)
+}
+
+/**
+ * Containers this process has fully prepared, as they were then. While Docker still reports that very
+ * one, running since the same moment, everything ensureContainer() does for it still holds: the
+ * network rules and the workspace's owner only change with a start.
+ */
+const prepared = new Map<
+	string,
+	{
+		id: string
+		name: string
+		startedAt: string
+		spec: string
+		checked: number
+	}
+>()
+/** How often a container in use has its tailnet listener looked at, in case it died. */
+const TAILNET_CHECK_MS = 60_000
+
+async function stillPrepared(
+	key: string,
+	name: string,
+	spec: string,
+): Promise<boolean> {
+	const known = prepared.get(key)
+	if (!known || known.name !== name || known.spec !== spec) return false
+	const [now, workspace] = await Promise.all([
+		runningContainer(known.id),
+		// laddu can delete its own workspace; no command starts in the container without it.
+		inContainer(known.id, CONTAINER_WORKDIR),
+	])
+	if (
+		!workspace ||
+		now?.id !== known.id ||
+		now.name !== name ||
+		now.startedAt !== known.startedAt
+	) {
+		prepared.delete(key)
+		return false
+	}
+	if (Date.now() - known.checked > TAILNET_CHECK_MS) {
+		known.checked = Date.now()
+		void resumeTailnet(name).catch(() => {})
+	}
+	return true
+}
+
+// Never start a tailnet listener from Docker's entrypoint. The network rules disappear on restart and
+// must be back in place first.
+const resumeTailnet = (name: string) =>
+	Bun.$`docker exec -d ${name} sh -c ${'if test -f "$HOME/.local/share/tailscale/ssh/authorized_keys"; then exec /opt/laddu/runtime/bin/confine /opt/laddu/runtime/bin/tailnet resume; fi'}`.quiet()
 
 /** Returns the running container for this Slack user, creating or restarting it as needed. */
 export function ensureContainer(
@@ -240,11 +382,28 @@ export function ensureContainer(
 	const task = (async () => {
 		if (!imageTag)
 			throw new Error("prepareDocker() must run before ensureContainer()")
+		// Their agent runs without them rather than not at all.
+		await layOut({ teamId, userId }).catch(error =>
+			console.warn(
+				`[plugins] couldn't update ${teamId}-${userId}'s folder:`,
+				error,
+			),
+		)
 		const name = containerName(
 			teamId,
 			userId,
 			await firstNameOf(userId).catch(() => ""),
 		)
+		const options = containerOptions({
+			config,
+			teamId,
+			userId,
+			image: imageTag,
+		})
+		// Fingerprint of image + options; a container created from different ones gets recreated.
+		const spec = Bun.hash(options.join("\n")).toString(16)
+		if (await stillPrepared(key, name, spec)) return name
+
 		// Found by its labels, so a container from before names had first names (or from before a
 		// rename in Slack) is renamed in place rather than recreated.
 		const existing = (
@@ -256,15 +415,6 @@ export function ensureContainer(
 			await Bun.$`docker rename ${existing} ${name}`.quiet()
 			console.log(`[containers] renamed ${existing} to ${name}`)
 		}
-		const options = containerOptions({
-			config,
-			teamId,
-			userId,
-			image: imageTag,
-		})
-		// Fingerprint of image + options; a container created from different ones gets recreated.
-		const spec = Bun.hash(options.join("\n")).toString(16)
-
 		const format =
 			'{{.State.Running}} {{index .Config.Labels "laddu.spec"}}'
 		const inspect = await Bun.$`docker inspect --format ${format} ${name}`
@@ -287,11 +437,19 @@ export function ensureContainer(
 			await Bun.$`docker run --detach --name ${name} --label ${`laddu.spec=${spec}`} ${options}`.quiet()
 			console.log(`[containers] started ${name} for ${userId}`)
 		}
-		if (isolated) await isolate(name)
-		// Never start a tailnet listener from Docker's entrypoint. The network
-		// rules disappear on restart and must be back in place first.
-		await Bun.$`docker exec -d ${name} sh -c ${'if test -f "$HOME/.local/share/tailscale/ssh/authorized_keys"; then exec /opt/laddu/runtime/bin/tailnet resume; fi'}`.quiet()
-		await ensureWorkdir(name)
+		// Read before preparing it: if it restarts meanwhile, the next use sees another start time and
+		// prepares it again.
+		const [id, startedAt] = (
+			await Bun.$`docker inspect --format ${"{{.Id}} {{.State.StartedAt}}"} ${name}`.text()
+		)
+			.trim()
+			.split(" ") as [string, string]
+		// First: no other command starts in a container whose workspace is gone. It only looks, and has
+		// a helper without a network put it back.
+		await ensureFolders(name)
+		if (isolated) await isolate(name, startedAt)
+		await Promise.all([resumeTailnet(name), reachContainer(name, id)])
+		prepared.set(key, { id, name, startedAt, spec, checked: Date.now() })
 		return name
 	})()
 
@@ -301,19 +459,22 @@ export function ensureContainer(
 }
 
 /**
- * If ~/workspace goes missing from the volume (laddu deleted it), Docker recreates the image's
- * WORKDIR as root on the next start, and laddu can't write there. The container has no
- * capabilities, so a short-lived root helper hands it back.
+ * Makes sure laddu can write where it works. If ~/workspace goes missing from the volume (laddu
+ * deleted it), Docker recreates the image's WORKDIR as root on the next start, and it makes the
+ * conversations' folder as root the first time. The container has no capabilities, so a short-lived
+ * root helper hands them back. Then files from before conversations had their own are moved, before
+ * any turn runs.
  */
-async function ensureWorkdir(name: string): Promise<void> {
-	const owner =
-		await Bun.$`docker exec ${name} stat -c %U ${CONTAINER_WORKDIR}`
+async function ensureFolders(name: string): Promise<void> {
+	const ready =
+		await Bun.$`docker exec ${name} sh -c ${`test -O ${CONTAINER_WORKDIR} && test -O ${CONTAINER_CONVERSATIONS} && test -e ${CONTAINER_CONVERSATIONS}/${MOVED}`}`
 			.quiet()
 			.nothrow()
-	if (owner.exitCode === 0 && owner.stdout.toString().trim() === "laddu")
-		return
-	await Bun.$`docker run --rm --volumes-from ${name} --user root --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --network none --entrypoint sh ${imageTag!} -c ${`mkdir -p ${CONTAINER_WORKDIR} && chown laddu:laddu ${CONTAINER_WORKDIR}`}`.quiet()
-	console.log(`[containers] ${name}: gave ${CONTAINER_WORKDIR} back to laddu`)
+	if (ready.exitCode === 0) return
+	const folders = `${CONTAINER_WORKDIR} ${CONTAINER_CONVERSATIONS}`
+	await Bun.$`docker run --rm --volumes-from ${name} --user root --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --network none --entrypoint sh ${imageTag!} -c ${`mkdir -p ${folders} && chown laddu:laddu ${folders}`}`.quiet()
+	await Bun.$`docker exec ${name} python3 -I -c ${MOVE_FILES}`.quiet()
+	console.log(`[containers] ${name}: conversations have their own folders`)
 }
 
 /** Addresses that aren't the public internet: this machine, the home network, other containers. */
@@ -340,10 +501,7 @@ const isolatedAt = new Map<string, string>()
  * helper with NET_ADMIN; the container itself has no capabilities, so it can't change them.
  * They're lost when the container restarts, so they're checked before every use.
  */
-async function isolate(name: string): Promise<void> {
-	const started = (
-		await Bun.$`docker inspect --format ${"{{.State.StartedAt}}"} ${name}`.text()
-	).trim()
+async function isolate(name: string, started: string): Promise<void> {
 	if (isolatedAt.get(name) === started) return
 
 	const host = await bridgeGateway()
@@ -378,26 +536,32 @@ async function isolate(name: string): Promise<void> {
 	console.log(`[containers] ${name}: internet only`)
 }
 
-/** Writes a file into the container as its user, creating parent directories. */
+/** Writes a file into one of a conversation's folders, creating parent directories. */
 export async function writeIntoContainer(
 	container: string,
+	scope: string,
 	path: string,
 	data: Uint8Array,
 ): Promise<void> {
-	await Bun.$`docker exec -i ${container} sh -c ${'mkdir -p "$(dirname "$1")" && cat > "$1"'} sh ${path} < ${data}`.quiet()
+	await Bun.$`docker exec -i ${inConversation(container, scope)} sh -c ${'mkdir -p "$(dirname "$1")" && cat > "$1"'} sh ${path} < ${data}`.quiet()
 }
 
 export async function makeDirInContainer(
 	container: string,
+	scope: string,
 	path: string,
 ): Promise<void> {
-	await Bun.$`docker exec ${container} mkdir -p ${path}`.quiet()
+	await Bun.$`docker exec ${inConversation(container, scope)} mkdir -p ${path}`.quiet()
 }
 
-/** The regular files directly inside a container directory, each read on demand. */
-export async function listContainerDir(container: string, dir: string) {
+/** The regular files directly inside one of a conversation's folders, each read on demand. */
+export async function listContainerDir(
+	container: string,
+	scope: string,
+	dir: string,
+) {
 	const listing =
-		await Bun.$`docker exec ${container} find ${dir} -maxdepth 1 -type f -printf ${"%s %f\\n"}`
+		await Bun.$`docker exec ${inConversation(container, scope)} find ${dir} -maxdepth 1 -type f -printf ${"%s %f\\n"}`
 			.quiet()
 			.nothrow()
 			.text()
@@ -407,9 +571,10 @@ export async function listContainerDir(container: string, dir: string) {
 		.map(line => {
 			const space = line.indexOf(" ")
 			const name = line.slice(space + 1)
+			// Up to 50 MB: not through the helper, where it would hold up the rest.
 			const read = async () =>
 				new Uint8Array(
-					await Bun.$`docker exec ${container} cat ${`${dir}/${name}`}`
+					await Bun.$`docker exec ${inConversation(container, scope)} cat ${`${dir}/${name}`}`
 						.quiet()
 						.arrayBuffer(),
 				)
@@ -417,31 +582,70 @@ export async function listContainerDir(container: string, dir: string) {
 		})
 }
 
-/** Ends one agent run inside a container (Stop): the wrappers name it <agent>[turn=<id>]. */
+/**
+ * Ends one agent run inside a container (Stop): launch.py names it <agent>[turn=<id>]. Resolves once
+ * it's gone (or a second later): until then it can hold its conversation's lock.
+ */
 export async function stopRun(
 	container: string,
 	turnId: string,
 ): Promise<void> {
-	await Bun.$`docker exec ${container} pkill -f ${`^[a-z]+\\[turn=${turnId}\\]`}`
-		.quiet()
-		.nothrow()
+	await runInside(
+		container,
+		[
+			"sh",
+			"-c",
+			'pkill -f "$1" || exit 0; for i in $(seq 50); do pgrep -f "$1" >/dev/null || exit 0; sleep 0.02; done',
+			"sh",
+			`^[a-z]+\\[turn=${turnId}\\]`,
+		],
+		{ again: true },
+	)
+}
+
+/** Runs whose answer is in but whose process is still ending, by the agent's own conversation. */
+const ending = new Map<string, Promise<unknown>>()
+
+/**
+ * Ends a finished turn's process without holding up its answer. The next turn of the same
+ * conversation must wait for it (runEnded): two processes can't have one conversation open.
+ */
+export function endInBackground(conversation: string, end: Promise<unknown>) {
+	const done = Promise.all([ending.get(conversation), end])
+		.catch(error => console.warn("[containers] couldn't end a run:", error))
+		.finally(() => {
+			if (ending.get(conversation) === done) ending.delete(conversation)
+		})
+	ending.set(conversation, done)
+}
+
+/** Resolves once no earlier run of this conversation is still ending. */
+export const runEnded = async (conversation: string | null | undefined) => {
+	if (conversation) await ending.get(conversation)
 }
 
 /**
  * Stops agent runs (Codex, Claude Code, Antigravity, OpenCode) left in this workspace's containers
- * by a previous bot process. Killing the bot only ends `docker exec` on the host; the run inside
+ * by a previous bot process. Killing the bot only lets go of it; the run inside
  * keeps going and holds its thread's lock ("already has an active writer"). Call at startup,
  * before this process starts any turn.
  */
 export async function stopOrphanedRuns(teamId: string): Promise<void> {
 	const listing =
 		await Bun.$`docker ps ${ownContainers} --filter ${`label=laddu.team=${teamId}`} --format ${"{{.Names}}"}`.text()
-	for (const name of listing.split("\n").filter(Boolean)) {
-		const killed =
-			await Bun.$`docker exec ${name} pkill -f ${"^(codex(\\[turn=[^]]*\\])? (exec|app-server)|opencode\\[turn=[^]]*\\] acp|claude\\[turn=[^]]*\\] |agy\\[turn=[^]]*\\] )"}`
-				.quiet()
-				.nothrow()
-		if (killed.exitCode === 0)
-			console.warn(`[containers] stopped orphaned agent run in ${name}`)
-	}
+	await Promise.all(
+		listing
+			.split("\n")
+			.filter(Boolean)
+			.map(async name => {
+				const killed =
+					await Bun.$`docker exec ${name} pkill -f ${"^(codex(\\[turn=[^]]*\\])? (exec|app-server)|opencode\\[turn=[^]]*\\] acp|claude\\[turn=[^]]*\\] |agy\\[turn=[^]]*\\] )"}`
+						.quiet()
+						.nothrow()
+				if (killed.exitCode === 0)
+					console.warn(
+						`[containers] stopped orphaned agent run in ${name}`,
+					)
+			}),
+	)
 }

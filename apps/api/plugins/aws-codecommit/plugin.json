@@ -1,0 +1,42 @@
+{
+	"id": "aws-codecommit",
+	"name": "AWS CodeCommit",
+	"summary": "Code changes in your CodeCommit repos, back as a pull request.",
+	"about": "Uses the AWS profile assigned to you on the bot’s machine. AWS credentials never enter your computer, and every push waits for your OK.",
+	"category": "Code",
+	"site": "aws.amazon.com",
+	"docs": "https://github.com/wtfladdu/laddu/blob/main/docs/SETUP.md#aws-codecommit",
+	"scope": "workspace",
+	"setup": [
+		"Install AWS CLI v2 on the machine laddu runs on.",
+		"Sign each person in to their own named profile there.",
+		"Map Slack member IDs to those profiles in CODECOMMIT_PROFILES, then restart laddu."
+	],
+	"settings": [
+		{
+			"name": "CODECOMMIT_PROFILES",
+			"label": "AWS profiles",
+			"about": "Whose profile is whose, such as U0123456789=default,U0987654321=teammate.",
+			"for": "workspace",
+			"required": true,
+			"hostOnly": true
+		},
+		{
+			"name": "AWS_CLI_PATH",
+			"label": "AWS CLI",
+			"about": "Its full path, when the bot’s PATH doesn’t include it.",
+			"for": "workspace",
+			"default": "aws",
+			"hostOnly": true
+		}
+	],
+	"commands": [
+		{
+			"name": "code",
+			"about": "Checkouts and pull requests for coding tasks",
+			"file": "../lib/code"
+		}
+	],
+	"api": ["codecommit"],
+	"guides": ["../lib/coding.md"]
+}

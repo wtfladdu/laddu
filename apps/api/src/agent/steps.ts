@@ -5,6 +5,7 @@
  * Without a note, the title is guessed from the command.
  */
 import type { ThreadItem } from "@openai/codex-sdk"
+import { commandDoing } from "../plugins/registry"
 
 /** Any other tool an agent ran (an ACP agent's read, search, think…), already titled. */
 export type ToolItem = {
@@ -83,6 +84,7 @@ export function commandTitle(command: string): string {
 	)
 		return "Looking through files"
 	if (/^(mkdir|cp|mv|rm|touch|ln)$/.test(program)) return "Organizing files"
+	if (program === "guide") return "Checking how to do this"
 	if (program === "git") return "Working with git"
 	if (program === "slack" && /^\s*slack\s+todo\s/.test(command))
 		return "Updating the to-do list"
@@ -90,26 +92,14 @@ export function commandTitle(command: string): string {
 		return /^\s*memory\s+show\b/.test(command)
 			? "Checking memory"
 			: "Updating memory"
-	if (program === "ms") {
-		const area = command.trim().split(/\s+/)[1] ?? ""
-		if (/^(connect|disconnect)$/.test(area))
-			return "Setting up Microsoft 365"
-		return (
-			{
-				mail: "Checking Outlook",
-				calendar: "Checking the calendar",
-				files: "Working with OneDrive and SharePoint",
-				workbook: "Updating a workbook",
-				teams: "Checking Teams",
-				planner: "Checking Planner",
-			}[area] ?? "Checking Microsoft 365"
-		)
-	}
-	if (program === "ado")
-		return /^\s*ado\s+(connect|disconnect)\b/.test(command)
-			? "Setting up Azure DevOps"
-			: "Checking Azure DevOps"
-	return "Running a command"
+	if (program === "laddu-artifact")
+		return /^\s*\S+\s+publish\b/.test(command)
+			? "Publishing a page"
+			: "Checking published pages"
+	return (
+		commandDoing(program, command.trim().split(/\s+/)[1]) ??
+		"Running a command"
+	)
 }
 
 /** First line of a note Codex wrote before acting, as a title. */

@@ -24,12 +24,15 @@ host your team trusts.
 
 - Read the thread or channel it's tagged in, and the Slack links and files people share.
 - Search the web, run code, and send back real files: CSVs, charts, Word, Excel, PDF and slides.
+- Publish reports, dashboards and charts as web pages, with a link anyone can open until you take it
+  down.
 - Remember each person, and search its past conversations with them.
 - Use its own desktop with a browser. You can watch it work and take over.
-- Run reminders and recurring tasks ("every Monday at 9, summarize #sales").
+- Run reminders and recurring tasks ("every Monday at 9, summarize #sales"), or remind you only if
+  nobody replied. Pause or snooze everything it does by itself in one press.
 - DM people for you, as you or from laddu.
-- Work with Microsoft 365 (mail, calendar, OneDrive, SharePoint, Teams, Planner) and Azure DevOps.
-- Make code changes in Azure Repos or AWS CodeCommit and open a pull request.
+- Use other services through [plugins](docs/PLUGINS.md): Microsoft 365, Azure DevOps, AWS CodeCommit,
+  or ones you make.
 
 It asks first before it does something as you that you didn't ask for, like sending a message or
 deleting something.
@@ -47,8 +50,7 @@ starts laddu as a service. laddu DMs you when it's ready. Setup asks who can use
 `laddu configure` to change that later.
 
 - Commands after install: [apps/cli/README.md](apps/cli/README.md)
-- Manual setup and optional integrations (Microsoft, coding tasks, desktop links):
-  [docs/SETUP.md](docs/SETUP.md)
+- Manual setup and optional settings: [docs/SETUP.md](docs/SETUP.md)
 
 ## Using it in Slack
 
@@ -70,8 +72,12 @@ laddu answers in the thread and shows its steps while it works. Each person has 
 conversation with it, even in a shared thread. Press Slack's **Stop** button to stop it. It only
 stops your own request.
 
+**Give a channel a repository.** Type `/laddu code` in it and name a GitHub repository. Each thread
+there becomes a task with its own branch and pull request, and replies carry on with it.
+
 **Home tab.** Overview shows what laddu is working on and your scheduled tasks. Skills and Memory
-show what it has learned about how you work. You can edit or remove any of it. **Open computer**
+show what it has learned about how you work: what it uses everywhere, and what stays in one channel
+or DM. You can edit or remove any of it. **Open computer**
 lets you watch laddu's desktop.
 
 ## More

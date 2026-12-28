@@ -93,9 +93,14 @@ test("only a task that posts in a channel its owner is in can be shared", async 
 test("members see a shared task and pause it; only the owner and co-maintainers change it", async () => {
 	const id = await sharedJob()
 	expect(await visibleSharedJobs(client, piyush())).toMatchObject([{ id }])
-	expect(await listForPerson(client, piyush())).toContain(
+	expect(await listForPerson(client, piyush(), "D_OWN")).toContain(
 		"shared in <#C_PIPE>",
 	)
+	// Listed where it belongs; another channel only hears there is one.
+	expect(await listForPerson(client, piyush(), "C_PIPE")).toContain(id)
+	const elsewhere = await listForPerson(client, piyush(), "C_OTHER")
+	expect(elsewhere).not.toContain(id)
+	expect(elsewhere).toContain("1 more set up in other conversations")
 	await manageJob(client, piyush(), id, { operation: "pause" })
 	expect((await stored(id)).paused).toBe(true)
 	await manageJob(client, piyush(), id, { operation: "resume" })
@@ -384,13 +389,15 @@ test("new task text from a co-maintainer waits for the runner's OK, and the old 
 test("an owner who leaves the channel loses their shared task like anyone else", async () => {
 	const id = await sharedJob()
 	channelMembers = ["U_PIYUSH", "U_YASH"]
-	expect(await listForPerson(client, owner())).toBe("")
+	expect(await listForPerson(client, owner(), "D_OWN")).toBe(
+		"No scheduled tasks here.",
+	)
 	for (const operation of ["pause", "history", "remove", "update"])
 		await expect(
 			manageJob(client, owner(), id, { operation, name: "x" }),
 		).rejects.toThrow("No scheduled task")
 	expect((await stored(id)).paused).toBeUndefined()
-	expect(await listForPerson(client, piyush())).toContain(id)
+	expect(await listForPerson(client, piyush(), "D_OWN")).toContain(id)
 })
 
 test("a run that stopped part way isn't replayed as a backup, and maintainers hear once which runner", async () => {

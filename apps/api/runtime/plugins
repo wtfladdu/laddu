@@ -1,0 +1,44 @@
+#!/bin/sh
+# What plugins add for the person you're working for: commands, MCP servers and instructions.
+#
+#   plugins         which they have on, and which they could turn on
+#
+# They turn them on and off, set them up and make their own on the Plugins page of laddu's web app.
+#
+# For the bot (not for you to use): plugins link, before each turn.
+from="${LADDU_SHARED_DIR:-/opt/laddu/shared}/plugins"
+bin="$HOME/.local/bin"
+
+case "${1:-list}" in
+  link)
+    # Commands of plugins turned off since: their links lead nowhere now.
+    for link in "$bin"/*; do
+      if [ -L "$link" ] && [ ! -e "$link" ]; then
+        case "$(readlink "$link")" in /opt/laddu/* | "$from"/*) rm -f "$link" ;; esac
+      fi
+    done
+    for command in "$from"/bin/*; do
+      [ -f "$command" ] && ln -sfn "$command" "$bin/"
+    done
+    # Their MCP servers go in each agent's own file, which only `connections` writes.
+    if [ -f "$from/mcp.json" ] && ! cmp -s "$from/mcp.json" "$HOME/.laddu/plugins-mcp.json"; then
+      "$(dirname "$0")/connections" sync
+    fi
+    exit 0
+    ;;
+  list)
+    [ -f "$from/index.json" ] || { echo "No plugins."; exit 0; }
+    jq -r '
+      def line: "  \(.name): \(.summary)" +
+        (if .on then ([.commands[] | "\n    `\(.name)`: \(.about)"] | join("")) else "" end) +
+        (if (.keys | length) > 0 then "\n    needs \(.keys | join(", "))" else "" end);
+      "On:", ((map(select(.on)) | map(line)) as $on | if $on == [] then "  none" else $on[] end),
+      "Off, and theirs to turn on on the Plugins page:",
+        ((map(select(.on | not) | select(.who == "them")) | map(line)) as $off | if $off == [] then "  none" else $off[] end),
+      "Off until an admin turns them on there:",
+        ((map(select(.on | not) | select(.who == "admin")) | map(line)) as $off | if $off == [] then "  none" else $off[] end)
+    ' "$from/index.json"
+    ;;
+  -h | --help | help) sed -n '2,/^[^#]/s/^# \{0,1\}//p' "$0" ;;
+  *) echo "error: use \`plugins\` to list them." >&2; exit 2 ;;
+esac

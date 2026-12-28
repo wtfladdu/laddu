@@ -8,6 +8,15 @@ import {
 	toItem,
 } from "./acp"
 
+/** A stand-in agent: this script, speaking ACP on stdin and stdout. */
+const run = (script: string, env: Record<string, string> = {}) =>
+	Bun.spawn([Bun.argv[0]!, "-e", script], {
+		env,
+		stdin: "pipe",
+		stdout: "pipe",
+		stderr: "pipe",
+	})
+
 test("toItem maps Antigravity CommandLine, Path, Url, Query, and desktop MCP tools", () => {
 	expect(
 		toItem({
@@ -158,19 +167,17 @@ for await (const chunk of Bun.stdin.stream().pipeThrough(new TextDecoderStream()
 `
 
 test("ACP -32000 surfaces AuthRequiredError instead of LostSessionError, and authMethod authenticates", async () => {
-	const command = [Bun.argv[0]!, "-e", FAKE_ACP]
+	const start = () => run(FAKE_ACP)
 	await expect(
 		probeAcpSession({
-			command,
-			env: {},
+			start,
 			cwd: "/tmp",
 			stop: async () => {},
 		}),
 	).rejects.toBeInstanceOf(AuthRequiredError)
 
 	const probed = await probeAcpSession({
-		command,
-		env: {},
+		start,
 		cwd: "/tmp",
 		authMethod: "gemini-api-key",
 		stop: async () => {},
@@ -181,15 +188,14 @@ test("ACP -32000 surfaces AuthRequiredError instead of LostSessionError, and aut
 	await expect(
 		runAcpTurn(
 			{
-				command,
-				env: {},
+				start,
 				cwd: "/tmp",
 				mcpServers: [],
 				stop: async () => {},
 			},
 			{
 				sessionId: "existing",
-				prompt: [{ type: "text", text: "hi" }],
+				prompt: async () => [{ type: "text", text: "hi" }],
 				onItem: () => {},
 			},
 		),
@@ -198,8 +204,7 @@ test("ACP -32000 surfaces AuthRequiredError instead of LostSessionError, and aut
 	await expect(
 		runAcpTurn(
 			{
-				command,
-				env: {},
+				start,
 				cwd: "/tmp",
 				mcpServers: [],
 				authMethod: "gemini-api-key",
@@ -207,7 +212,7 @@ test("ACP -32000 surfaces AuthRequiredError instead of LostSessionError, and aut
 			},
 			{
 				sessionId: "missing",
-				prompt: [{ type: "text", text: "hi" }],
+				prompt: async () => [{ type: "text", text: "hi" }],
 				onItem: () => {},
 			},
 		),
@@ -256,15 +261,14 @@ for await (const chunk of Bun.stdin.stream().pipeThrough(new TextDecoderStream()
 		await expect(
 			runAcpTurn(
 				{
-					command: [Bun.argv[0]!, "-e", script],
-					env: {},
+					start: () => run(script),
 					cwd: "/tmp",
 					mcpServers: [],
 					model: "b",
 					stop: async () => {},
 				},
 				{
-					prompt: [{ type: "text", text: "hi" }],
+					prompt: async () => [{ type: "text", text: "hi" }],
 					signal: controller.signal,
 					onItem: () => {},
 				},
@@ -302,14 +306,13 @@ for await (const chunk of Bun.stdin.stream().pipeThrough(new TextDecoderStream()
 	const deltas: string[] = []
 	const result = await runAcpTurn(
 		{
-			command: [Bun.argv[0]!, "-e", script],
-			env: {},
+			start: () => run(script),
 			cwd: "/tmp",
 			mcpServers: [],
 			stop: async () => {},
 		},
 		{
-			prompt: [{ type: "text", text: "hi" }],
+			prompt: async () => [{ type: "text", text: "hi" }],
 			onItem: () => {},
 			onText: delta => deltas.push(delta),
 		},
@@ -354,8 +357,7 @@ for await (const chunk of Bun.stdin.stream().pipeThrough(new TextDecoderStream()
 `
 
 const lifecycleAcp = (mode: string) => ({
-	command: [Bun.argv[0]!, "-e", LIFECYCLE_ACP],
-	env: { FIXTURE_MODE: mode },
+	start: () => run(LIFECYCLE_ACP, { FIXTURE_MODE: mode }),
 	cwd: "/tmp",
 	mcpServers: [],
 	stop: async () => {},
@@ -369,7 +371,9 @@ test.each(["agy", "opencode"] as const)(
 			["empty", ""],
 		] as const) {
 			const result = await runAcpTurn(lifecycleAcp(mode), {
-				prompt: [{ type: "text", text: `${provider} fixture` }],
+				prompt: async () => [
+					{ type: "text", text: `${provider} fixture` },
+				],
 				onItem: () => {},
 			})
 			expect(result).toMatchObject({
@@ -383,7 +387,7 @@ test.each(["agy", "opencode"] as const)(
 test("ACP fixture cancels the current prompt before accepting a follow-up", async () => {
 	let steerable: ((prompt: AcpContentBlock[]) => boolean) | null = null
 	const pending = runAcpTurn(lifecycleAcp("steer"), {
-		prompt: [{ type: "text", text: "start" }],
+		prompt: async () => [{ type: "text", text: "start" }],
 		onItem: () => {},
 		onSteerable: steer => {
 			steerable = steer
@@ -409,7 +413,7 @@ test("ACP fixture aborts a running prompt and does not turn Stop into an answer"
 		},
 	}
 	const pending = runAcpTurn(agent, {
-		prompt: [{ type: "text", text: "start" }],
+		prompt: async () => [{ type: "text", text: "start" }],
 		signal: controller.signal,
 		onItem: () => {},
 	})

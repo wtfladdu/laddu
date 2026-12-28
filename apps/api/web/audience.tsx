@@ -4,7 +4,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react"
 import type { Targets } from "./groups"
 import { count, useData } from "./lib"
 import { Faces, Initials, Problem } from "./parts"
-import { badge, Choose } from "./picker"
+import { badge, Choose } from "./choose"
 
 /** Someone, or somewhere, it's shared with. */
 export type Target = {

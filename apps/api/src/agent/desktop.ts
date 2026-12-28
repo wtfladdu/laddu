@@ -9,6 +9,7 @@
  *   (VIEWER_CONTROL, runtime/desktop `control`). Nothing in a container is published.
  * - stops desktops nobody has used or watched for a while (files and browser logins stay).
  */
+import { EMAIL_PATH } from "../email/intake"
 import type { App } from "@slack/bolt"
 import { pictureFile } from "../appearance"
 import type { BotConfig } from "../config"
@@ -17,6 +18,7 @@ import { readJson, writeJsonPrivate } from "../files"
 import { refreshHome } from "../slack/home"
 import { noticeMessage, systemName } from "../slack/system"
 import { appFile, appPage } from "../web/app"
+import { artifactPage } from "../web/artifact-pages"
 import { favicon, faviconLinks } from "../web/favicon"
 import { botPicture } from "../web/bot-picture"
 import {
@@ -43,6 +45,7 @@ import {
 	CONTAINER_TOOLS_DIR,
 	DESKTOP_VIEWER_PORT,
 	ensureContainer,
+	inConversation,
 	ownContainers,
 } from "./containers"
 
@@ -55,7 +58,7 @@ const COOKIE = "laddu_session"
 /** The web app's pages (apps/api/web/app.tsx). */
 const APP_PAGES = new Set(
 	["computer", "skills", "automations", "keys", "memory", "groups"]
-		.concat("settings")
+		.concat("plugins", "settings", "artifacts")
 		.map(page => `/${page}`),
 )
 /** Where the Computer page frames the viewer; its own files and socket are relative to this. */
@@ -604,6 +607,8 @@ export async function computerInUse(
 	config: BotConfig,
 	target: Owner & { channel: string; threadTs?: string },
 ): Promise<void> {
+	// An agent can still try `desktop exec` without one, from memory or an old conversation.
+	if (!config.desktop) return
 	await refreshHome(client, target).catch(error =>
 		console.warn("[desktop] couldn't update the Home tab", error),
 	)
@@ -697,7 +702,7 @@ async function upstream(
 	if (!fresh && cached && Date.now() - cached.at < UPSTREAM_CACHE_MS)
 		return cached.value
 	const container = await ensureContainer(config, owner.teamId, owner.userId)
-	await Bun.$`docker exec ${container} ${desktop()} start`.quiet()
+	await Bun.$`docker exec ${inConversation(container, null)} ${desktop()} start`.quiet()
 	const ip = (
 		await Bun.$`docker inspect --format ${"{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}"} ${container}`.text()
 	).trim()
@@ -707,6 +712,15 @@ async function upstream(
 	const value = { container, ip, logins }
 	upstreams.set(ownerKey, { value, at: Date.now() })
 	return value
+}
+
+/** Starts someone's desktop. Not from a turn: it serves every conversation, so it's in none of them. */
+export async function startDesktop(
+	config: BotConfig,
+	owner: Owner,
+): Promise<void> {
+	const container = await ensureContainer(config, owner.teamId, owner.userId)
+	await Bun.$`docker exec ${inConversation(container, null)} ${desktop()} start`.quiet()
 }
 
 /** Open viewer connections per container, and when the last one closed (for the idle check). */
@@ -719,7 +733,7 @@ const lastViewed = new Map<string, number>()
  * leave laddu waiting. laddu's actions wait meanwhile.
  */
 const tellControl = (container: string, on: boolean) =>
-	Bun.$`docker exec ${container} ${desktop()} control ${on ? "on" : "off"}`
+	Bun.$`docker exec ${inConversation(container, null)} ${desktop()} control ${on ? "on" : "off"}`
 		.quiet()
 		.nothrow()
 
@@ -744,7 +758,13 @@ function follow(
 	let feed = feeds.get(container)
 	if (!feed) {
 		const process = Bun.spawn(
-			["docker", "exec", container, desktop(), "events"],
+			[
+				"docker",
+				"exec",
+				...inConversation(container, null),
+				desktop(),
+				"events",
+			],
 			{ stdout: "pipe", stderr: "ignore" },
 		)
 		const started: Feed = { process, pages: new Set() }
@@ -860,7 +880,7 @@ function cookie(request: Request, name: string): string | undefined {
  * redirect back after someone connects their Slack account) at /slack/oauth. Started for either.
  * `slackHome` opens laddu's Home tab in Slack. `api` answers the app's /api requests
  * (src/web/skills.ts), from people already signed in and allowed. `about` says whether someone still belongs to the
- * workspace, and their name.
+ * workspace, and their name. `email` takes the inbound mail webhook (src/email/intake.ts).
  */
 export function startDesktopGateway(
 	config: BotConfig,
@@ -880,6 +900,7 @@ export function startDesktopGateway(
 		path: string,
 		person: Owner,
 	) => Promise<Response | null> = async () => null,
+	email?: (request: Request) => Promise<Response>,
 ): { stop: () => void } | undefined {
 	const { host, port, publicUrl, tailnetUrl, tailnetPort } =
 		config.desktopViewer
@@ -940,6 +961,13 @@ export function startDesktopGateway(
 			idleTimeout: 0,
 			async fetch(request, server) {
 				const url = new URL(request.url)
+				// First, so an address of their own has nothing of laddu's on it.
+				const published = await artifactPage(
+					config.artifacts,
+					request,
+					url,
+				)
+				if (published) return published
 				if (
 					url.pathname === "/slack/oauth" &&
 					config.slackSignIn &&
@@ -976,6 +1004,8 @@ export function startDesktopGateway(
 				}
 				if (url.pathname === "/slack/oauth" && slackOAuth)
 					return slackOAuth(request)
+				// Signed by the mail provider, not a browser: no session, and no Origin to check.
+				if (url.pathname === EMAIL_PATH && email) return email(request)
 				// The pictures people give laddu, for Slack to fetch (see appearance.ts).
 				const picture = url.pathname.match(
 					/^\/_laddu\/pictures\/([^/]+)$/,
@@ -998,7 +1028,7 @@ export function startDesktopGateway(
 						headers: { "cache-control": "public, max-age=86400" },
 					})
 				if (asset === "bot-picture") return botPicture()
-				const file = asset && (await appFile(asset))
+				const file = asset && (await appFile(asset, request))
 				if (file) return file
 
 				// The cookie alone isn't enough to change anything or open a websocket: a page on another
@@ -1100,7 +1130,7 @@ export function startDesktopGateway(
 					return Response.redirect(first, 303)
 				if (
 					APP_PAGES.has(url.pathname) ||
-					/^\/skills\/[a-z0-9-]+$/.test(url.pathname)
+					/^\/(skills|plugins)\/[a-z0-9-]+$/.test(url.pathname)
 				)
 					return new Response(await appPage(), {
 						headers: {
@@ -1117,6 +1147,7 @@ export function startDesktopGateway(
 							name: profile.name,
 							picture: profile.picture ?? null,
 							computer: config.desktop,
+							artifacts: !!config.artifacts,
 							// On the tailnet Tailscale says who they are: there's no session to end.
 							canSignOut: !!session,
 						},
@@ -1344,26 +1375,45 @@ export function startDesktopGateway(
 
 // ---- idle desktops -------------------------------------------------------------------------
 
+/**
+ * The earliest a desktop could have been idle for `idleMs`, from its `desktop status` now: one that
+ * isn't running could start right away, one in use has the rest of its time left.
+ */
+export function nextIdleCheck(status: string, idleMs: number, now: number) {
+	const idle = Number(status.match(/idle (\d+)s/)?.[1] ?? 0) * 1000
+	return now + Math.max(0, idleMs - idle)
+}
+
 /** Stops desktops with no actions and no viewers for DESKTOP_IDLE_MINUTES. */
 export function startDesktopReaper(config: BotConfig): void {
 	const idleMs = config.desktopIdleMinutes * 60_000
 	if (idleMs <= 0) return
+	// Asking starts a process in the container, so each is asked again only once it could matter.
+	const checkAt = new Map<string, number>()
 	setInterval(async () => {
 		const listing =
 			await Bun.$`docker ps ${ownContainers} --format ${"{{.Names}}"}`
 				.quiet()
 				.nothrow()
 				.text()
-		for (const name of listing.split("\n").filter(Boolean)) {
+		const names = listing.split("\n").filter(Boolean)
+		for (const name of checkAt.keys())
+			if (!names.includes(name)) checkAt.delete(name)
+		for (const name of names) {
 			if (viewers.get(name)) continue
 			if (Date.now() - (lastViewed.get(name) ?? 0) < idleMs) continue
-			const status = await Bun.$`docker exec ${name} ${desktop()} status`
-				.quiet()
-				.nothrow()
-				.text()
+			if (Date.now() < (checkAt.get(name) ?? 0)) continue
+			const status =
+				await Bun.$`docker exec ${inConversation(name, null)} ${desktop()} status`
+					.quiet()
+					.nothrow()
+					.text()
+			checkAt.set(name, nextIdleCheck(status, idleMs, Date.now()))
 			const idle = Number(status.match(/idle (\d+)s/)?.[1] ?? -1)
 			if (idle * 1000 < idleMs) continue
-			await Bun.$`docker exec ${name} ${desktop()} stop`.quiet().nothrow()
+			await Bun.$`docker exec ${inConversation(name, null)} ${desktop()} stop`
+				.quiet()
+				.nothrow()
 			console.log(
 				`[desktop] stopped ${name}'s desktop (idle ${Math.round(idle / 60)} min)`,
 			)

@@ -1,8 +1,8 @@
 /**
- * A small API for laddu's commands inside a container that need the bot itself: `schedule`, `ado`
- * (Azure DevOps) and `ms` (Microsoft 365), whose tokens stay here, `slack` (find people, DM
- * them as the person or from laddu, ask them questions), `desktop link` and `appearance`
- * (the name and picture they give laddu).
+ * A small API for laddu's commands inside a container that need the bot itself: `schedule`, `slack`
+ * (find people, DM them as the person or from laddu, ask them questions), `desktop link` and
+ * `appearance` (the name and picture they give laddu). Plugins add their own (plugins/registry.ts):
+ * their sign-ins stay here, and the container only asks.
  *
  * Each Codex turn gets a caller credential signed by this process: who the turn runs for and the
  * Slack thread it came from. The command sends it back, so a request can only act as that person,
@@ -21,13 +21,26 @@ import {
 	setAppearance,
 	type Appearance,
 } from "../appearance"
+import {
+	ArtifactError,
+	artifactUrl,
+	listArtifacts,
+	publishArtifact,
+	removeArtifact,
+	type Artifact,
+} from "../artifacts"
 import { formatAttribution, getTurnAttribution } from "../attribution"
 import type { BotConfig } from "../config"
 import { attributionEnabled, configFor } from "../preferences"
-import * as azureDevOps from "../integrations/azure-devops"
-import * as graph from "../integrations/graph"
-import * as codecommit from "../integrations/codecommit"
-import * as microsoft from "../integrations/microsoft"
+import type { Caller, Person } from "../plugins/contract"
+import {
+	apiPlugin,
+	isOn,
+	problemOf,
+	readsBody,
+	serverOf,
+	workspaceOn,
+} from "../plugins/registry"
 import {
 	findPeople,
 	namesFor,
@@ -44,6 +57,13 @@ import {
 	slackFailure,
 } from "../slack/api"
 import {
+	checkFile,
+	checkRead,
+	mayRead,
+	onlyReadable,
+	readerOf,
+} from "../slack/boundary"
+import {
 	registerApprovalRunner,
 	requestOk,
 	confirmGitPush,
@@ -57,6 +77,9 @@ import {
 	markScheduledAction,
 } from "../inflight"
 import { sessionKey } from "../sessions"
+import * as memory from "../memory"
+import { slackDestination } from "../slack/context"
+import { adoptLegacy } from "./legacy-memory"
 import {
 	askedFor,
 	changedOutside,
@@ -71,6 +94,7 @@ import {
 	openCodeChannel,
 	showInCodeChannel,
 } from "../slack/code-channels"
+import { repoForTurn } from "../slack/repo-channels"
 import { transfer } from "../slack/transfers"
 import * as questions from "../slack/questions"
 import * as keys from "../slack/keys"
@@ -90,8 +114,15 @@ import {
 	manageJob,
 	runnerCheck,
 } from "../slack/shared-schedules"
+import {
+	manageProactive,
+	proactiveStatus,
+	startWatch,
+} from "../slack/proactive"
+import { noReplyCondition } from "../slack/no-reply"
+import { userTimezone } from "../slack/context"
 import { systemName } from "../slack/system"
-import { sendDesktopLink } from "./desktop"
+import { sendDesktopLink, startDesktop } from "./desktop"
 import { refreshHome } from "../slack/home"
 import {
 	addJob,
@@ -104,14 +135,7 @@ import {
 	type Job,
 } from "../scheduler"
 
-export type Caller = {
-	teamId: string
-	userId: string
-	channel: string
-	threadTs: string
-	/** Set for scheduled runs, which can't create more scheduled tasks. */
-	scheduled: boolean
-}
+export type { Caller }
 
 const secret = crypto.getRandomValues(new Uint8Array(32))
 const sign = (payload: string) =>
@@ -124,8 +148,16 @@ export function callerCredential(caller: Caller, nonce?: string): string {
 		caller.teamId,
 		caller.userId,
 		caller.channel,
-		caller.threadTs,
-		(caller.scheduled ? "1" : "0") + (nonce ? `:${nonce}` : ""),
+		// An automation answering in a channel has no thread; still two fields.
+		caller.threadTs || ".",
+		[
+			caller.scheduled ? "1" : "0",
+			nonce ?? "",
+			caller.answersIn ?? "",
+			caller.review ? "review" : "",
+		]
+			.join(":")
+			.replace(/:+$/, ""),
 	].join(".")
 	return `${payload}.${sign(payload)}`
 }
@@ -176,7 +208,7 @@ function verify(credential: string | null): Caller | null {
 	const expected = sign(payload)
 	if (!sameString(parts[6]!, expected)) return null
 	// threadTs contains a dot ("1792065097.615079"), hence 6 payload parts.
-	const [teamId, userId, channel, tsSeconds, tsMicros, scheduled] = parts as [
+	const [teamId, userId, channel, tsSeconds, tsMicros, turn] = parts as [
 		string,
 		string,
 		string,
@@ -184,12 +216,15 @@ function verify(credential: string | null): Caller | null {
 		string,
 		string,
 	]
+	const [scheduled, , answersIn, review] = turn.split(":")
 	return {
 		teamId,
 		userId,
 		channel,
-		threadTs: `${tsSeconds}.${tsMicros}`,
-		scheduled: scheduled.split(":")[0] === "1",
+		threadTs: tsSeconds ? `${tsSeconds}.${tsMicros}` : "",
+		scheduled: scheduled === "1",
+		...(answersIn ? { answersIn } : {}),
+		...(review ? { review: true } : {}),
 	}
 }
 
@@ -203,6 +238,12 @@ type NewJob = {
 	at?: string
 	post?: string
 	timezone?: string
+	/** Only if nobody replied: to the message with this link, or ("") in this thread. */
+	ifNoReply?: unknown
+	/** With `ifNoReply`: only this person's reply counts. */
+	from?: unknown
+	/** `schedule watch`: how often, for how long and how many checks at most. */
+	watch?: unknown
 }
 
 async function handleSchedule(
@@ -213,9 +254,42 @@ async function handleSchedule(
 ): Promise<Response> {
 	const { teamId, userId } = caller
 	const person = { teamId, userId }
+	const place = { channel: caller.channel, threadTs: caller.threadTs }
+	if (id === "inbox" || id === "background") {
+		const timezone = await userTimezone(deps.client, userId)
+		if (request.method === "GET")
+			return reply(
+				200,
+				await proactiveStatus(deps.config, person, timezone),
+			)
+		if (caller.scheduled)
+			return reply(403, "A scheduled run can't change proactive work.")
+		const body = await request.json().catch(() => null)
+		try {
+			return reply(
+				200,
+				await manageProactive(
+					deps.client,
+					deps.config,
+					person,
+					place,
+					id,
+					{
+						...(object(body) ? body : {}),
+						timezone,
+					},
+				),
+			)
+		} catch (error) {
+			const failure = slackFailure(error)
+			return reply(failure.status, failure.message)
+		}
+	}
 	if (request.method === "GET") {
-		const listing = await listForPerson(deps.client, person)
-		return reply(200, listing || "No scheduled tasks.")
+		return reply(
+			200,
+			await listForPerson(deps.client, person, destination(caller)),
+		)
 	}
 	if (request.method === "DELETE" && id) {
 		if (
@@ -255,6 +329,18 @@ async function handleSchedule(
 		)
 	const timezone =
 		body.timezone && validTimezone(body.timezone) ? body.timezone : "UTC"
+	if (object(body.watch)) {
+		const started = await startWatch(deps.config, person, place, {
+			task,
+			name: body.name,
+			post: body.post,
+			timezone,
+			watch: body.watch,
+		})
+		return typeof started === "string"
+			? reply(400, started)
+			: reply(200, started.text)
+	}
 	const post = (["thread", "channel", "dm"] as const).find(
 		where => where === (body.post ?? "thread"),
 	)
@@ -282,10 +368,23 @@ async function handleSchedule(
 		when = { at: at.toISOString() }
 	}
 
+	let unless: Job["unless"]
+	if (typeof body.ifNoReply === "string")
+		try {
+			unless = await noReplyCondition(deps.client, person, place, {
+				message: body.ifNoReply,
+				from: body.from,
+			})
+		} catch (error) {
+			const failure = slackFailure(error)
+			return reply(failure.status, failure.message)
+		}
+
 	const job = await addJob(
 		{
 			teamId,
 			userId,
+			...(unless ? { unless } : {}),
 			name: body.name?.trim() || task.slice(0, 60),
 			task,
 			...when,
@@ -299,7 +398,7 @@ async function handleSchedule(
 	if (typeof job === "string") return reply(409, job)
 	return reply(
 		200,
-		`Scheduled ${job.id}: ${job.name} — ${describeWhen(job)}; posts to ${job.post}.`,
+		`Scheduled ${job.id}: ${job.name} — ${describeWhen(job)}; posts to ${job.post}.${unless ? " It's skipped if someone replies first." : ""}`,
 	)
 }
 
@@ -345,194 +444,88 @@ async function sharedJob(
 	}
 }
 
-const notSetUp = () =>
-	reply(
-		501,
-		"Microsoft integrations aren't set up on this bot (the person running it needs to add MICROSOFT_CLIENT_ID; see docs/SETUP.md).",
-	)
-
-/** connect / disconnect, the same for `ado` and `ms` (one Microsoft connection). */
-async function handleConnection(
-	request: Request,
-	caller: Caller,
-	settings: microsoft.Settings,
-	resource: microsoft.Resource,
-	client: App["client"],
-): Promise<Response | null> {
-	const person = { teamId: caller.teamId, userId: caller.userId }
-	if (request.method === "POST") {
-		if (caller.scheduled)
-			return reply(403, "A scheduled run can't start a sign-in.")
-		const text = await microsoft.connect(
-			settings,
-			client,
-			person,
-			resource,
-			{
-				channel: caller.channel,
-				threadTs: caller.threadTs,
-			},
-		)
-		rememberToolSignIn(
-			"microsoft",
-			caller,
-			`They've connected their Microsoft account (${microsoft.NAMES[resource]}). Carry on with their request.`,
-		)
-		return reply(200, text)
-	}
-	if (request.method === "DELETE")
-		return reply(
-			200,
-			(await microsoft.disconnect(person))
-				? `Disconnected; ${systemName()} no longer keeps their Microsoft sign-in (Azure DevOps and Microsoft 365).`
-				: "They weren't connected.",
-		)
-	return null
-}
-
 function failed(error: unknown, what: string): Response {
 	console.warn(`[${what}]`, error)
 	return reply(
 		502,
-		error instanceof microsoft.SignInError ||
-			error instanceof microsoft.ConsentError
-			? error.message
-			: `${what} request failed: ${error instanceof Error ? error.message : error}`,
+		`${what} request failed: ${error instanceof Error ? error.message : error}`,
 	)
 }
 
-async function handleAzureDevOps(
+/** Why this person can't use the plugin that answers `resource` now; null when they can. */
+function pluginRefusal(resource: string, person: Person): Response | null {
+	const plugin = apiPlugin(resource)
+	if (!plugin) return null
+	const { id, name } = plugin.manifest
+	if (!isOn(id, person))
+		return reply(
+			403,
+			workspaceOn(plugin)
+				? `They've turned the ${name} plugin off. They can turn it on again on the Plugins page.`
+				: `The ${name} plugin is off on this bot. An admin can turn it on on the Plugins page.`,
+		)
+	const problem =
+		problemOf(plugin) ??
+		(serverOf(id)?.hooks.api ? null : "It isn't running.")
+	return problem
+		? reply(501, `The ${name} plugin can't be used yet. ${problem}`)
+		: null
+}
+
+async function handlePlugin(
 	request: Request,
 	caller: Caller,
+	resource: string,
 	action: string | undefined,
 	deps: Deps,
 ): Promise<Response> {
-	const settings = deps.config.microsoft
-	if (!settings) return notSetUp()
-	const person = { teamId: caller.teamId, userId: caller.userId }
+	const plugin = apiPlugin(resource)
+	if (!plugin) return reply(404, "Unknown endpoint.")
+	// Again: it may have been turned off while the request waited for their OK.
+	const refused = pluginRefusal(resource, caller)
+	if (refused) return refused
+	const { hooks, settings } = serverOf(plugin.manifest.id)!
 	try {
-		if (action === "git")
-			return await azureDevOps.gitRequest(
-				settings,
-				person,
-				request,
-				(repo, updates) =>
-					confirmGitPush(
-						deps.client,
-						caller,
-						repo,
-						updates,
-						request.signal,
-					),
-			)
-		if (action === "status" && request.method === "GET")
-			return reply(200, await azureDevOps.status(settings, person))
-		if (action === "identity" && request.method === "GET") {
-			if (!(await microsoft.accessToken(settings, person, "devops")))
-				return reply(409, microsoft.notConnected("devops"))
-			const account = await microsoft.account(person)
-			return reply(
-				200,
-				JSON.stringify({ name: account!.name, email: account!.email }),
-			)
-		}
-		if (action === "connect") {
-			const response = await handleConnection(
-				request,
-				caller,
-				settings,
-				"devops",
-				deps.client,
-			)
-			if (response) return response
-		}
-		if (action === "use" && request.method === "POST") {
-			const { organization } = (await request
-				.json()
-				.catch(() => ({}))) as { organization?: string }
-			const used = await azureDevOps.useOrganization(
-				settings,
-				person,
-				organization ?? "",
-			)
-			if (used === null)
-				return reply(409, "Not connected. Run `ado connect`.")
-			return used
-				? reply(200, `Default organization: ${used}.`)
-				: reply(
-						404,
-						`They aren't in an organization called "${organization}".`,
-					)
-		}
-		if (action === "write" && request.method === "POST") {
-			const input = (await request.json().catch(() => null)) as
-				(azureDevOps.AdoRequest & { summary?: string }) | null
-			if (!input?.path) return reply(400, "Give the API path or URL.")
-			const result = await azureDevOps.write(settings, person, input)
-			return reply(result.status < 400 ? 200 : result.status, result.text)
-		}
-		if (action === "request" && request.method === "POST") {
-			const input = (await request
-				.json()
-				.catch(() => null)) as azureDevOps.AdoRequest | null
-			if (!input?.path) return reply(400, "Give the API path or URL.")
-			const result = await azureDevOps.request(settings, person, input)
-			return reply(result.status < 400 ? 200 : result.status, result.text)
-		}
-		return reply(404, "Use status, connect, use, request or write.")
+		return await hooks.api!({
+			request,
+			resource,
+			action,
+			caller,
+			person: { teamId: caller.teamId, userId: caller.userId },
+			settings,
+			client: deps.client,
+			confirmPush: (repository, updates) =>
+				confirmGitPush(
+					deps.client,
+					caller,
+					repository,
+					updates,
+					request.signal,
+				),
+		})
 	} catch (error) {
-		return failed(error, "Azure DevOps")
+		return failed(error, plugin.manifest.name)
 	}
 }
 
-async function handleGraph(
+/** The desktop's first use in a turn, which can't start it itself (runtime/confine). */
+async function handleDesktopStart(
 	request: Request,
 	caller: Caller,
-	action: string | undefined,
 	deps: Deps,
 ): Promise<Response> {
-	const settings = deps.config.microsoft
-	if (!settings) return notSetUp()
-	const person = { teamId: caller.teamId, userId: caller.userId }
+	if (request.method !== "POST") return reply(405, "Use POST.")
+	if (!deps.config.desktop)
+		return reply(
+			501,
+			`${systemName()}'s computer is turned off on this bot (DESKTOP).`,
+		)
 	try {
-		if (action === "status" && request.method === "GET")
-			return reply(200, await microsoft.status(settings, person, "graph"))
-		if (action === "connect") {
-			const response = await handleConnection(
-				request,
-				caller,
-				settings,
-				"graph",
-				deps.client,
-			)
-			if (response) return response
-		}
-		if (action === "request" && request.method === "POST") {
-			const input = (await request
-				.json()
-				.catch(() => null)) as graph.GraphRequest | null
-			if (!input?.path) return reply(400, "Give the Graph path or URL.")
-			const result = await graph.request(settings, person, input)
-			return reply(result.status < 400 ? 200 : result.status, result.text)
-		}
-		const path = new URL(request.url).searchParams.get("path")
-		if (action === "download" && request.method === "GET" && path)
-			return await graph.download(settings, person, path)
-		if (action === "upload" && request.method === "PUT" && path) {
-			const result = await graph.upload(
-				settings,
-				person,
-				path,
-				await request.arrayBuffer(),
-				request.headers.get("content-type") ??
-					"application/octet-stream",
-			)
-			return reply(result.status < 400 ? 200 : result.status, result.text)
-		}
-		return reply(404, "Use status, connect, request, download or upload.")
+		await startDesktop(deps.config, caller)
 	} catch (error) {
-		return failed(error, "Microsoft Graph")
+		return failed(error, "Desktop")
 	}
+	return reply(200, "started")
 }
 
 /** `desktop link`: sends the person's link to your computer privately (in their DM with laddu). */
@@ -640,7 +633,13 @@ async function handleSlack(
 			(action === "upload" && request.method === "PUT") ||
 			(action === "download" && request.method === "GET")
 		)
-			return await transfer(deps.client, person, request, action)
+			return await transfer(deps.client, person, request, action, file =>
+				checkFile(
+					deps.client,
+					readerOf(caller, destination(caller)),
+					file,
+				),
+			)
 		if (
 			["api", "automate", "form", "code"].includes(action ?? "") &&
 			request.method === "POST"
@@ -670,6 +669,8 @@ async function handleSlack(
 						400,
 						"Give a method and optional identity (auto, user, laddu).",
 					)
+				const reader = readerOf(caller, destination(caller))
+				await checkRead(deps.client, reader, input.method, input.args)
 				const slackResult = await callSlack(deps.client, person, {
 					method: input.method,
 					args: input.args,
@@ -698,6 +699,12 @@ async function handleSlack(
 							: undefined,
 						input.args.text,
 					)
+				await onlyReadable(
+					deps.client,
+					reader,
+					input.method,
+					slackResult.result as Record<string, unknown>,
+				)
 				const result = JSON.stringify(slackResult)
 				if (result.length > 400_000)
 					return reply(
@@ -740,12 +747,17 @@ async function handleSlack(
 					),
 				)
 			}
-			return reply(
-				200,
-				JSON.stringify(
-					await deps.slack.automations.manage(person, input),
-				),
-			)
+			const managed = await deps.slack.automations.manage(person, input)
+			if (["list", "history"].includes(String(input.operation)))
+				return reply(
+					200,
+					await hereOnly(
+						deps,
+						caller,
+						managed as Record<string, unknown>[],
+					),
+				)
+			return reply(200, JSON.stringify(managed))
 		}
 	} catch (error) {
 		const failure = slackFailure(error)
@@ -915,6 +927,12 @@ async function handlePost(
 	attribution?: string,
 ): Promise<Response> {
 	if (request.method !== "POST") return reply(405, "Use POST.")
+	// It has the DM's memory, and `channel` is where the task was set up.
+	if (caller.answersIn && caller.answersIn !== caller.channel)
+		return reply(
+			403,
+			"This task's answer goes somewhere else than the thread it was set up in. Put everything in your final reply.",
+		)
 	const input = await request.json().catch(() => null)
 	if (!object(input)) return reply(400, "Give a JSON object.")
 	const text = typeof input.text === "string" ? input.text.trim() : ""
@@ -1047,72 +1065,343 @@ async function handleAppearance(
 	)
 }
 
+const day = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium" })
+const until = ({ expiresAt }: Artifact) =>
+	expiresAt === null
+		? "until it's removed"
+		: `until ${day.format(new Date(expiresAt))}`
+
+/** `laddu-artifact`: pages published at a link anyone can open (artifacts.ts). */
+async function handleArtifacts(
+	request: Request,
+	caller: Caller,
+	id: string | undefined,
+	deps: Deps,
+): Promise<Response> {
+	const settings = deps.config.artifacts
+	if (!settings)
+		return reply(501, "Publishing pages is turned off on this bot.")
+	const person = { teamId: caller.teamId, userId: caller.userId }
+	try {
+		if (request.method === "GET") {
+			// What they published elsewhere isn't for everyone in this conversation.
+			const all = await listArtifacts(person)
+			const shown = new URL(request.url).searchParams.has("all")
+				? all
+				: all.filter(({ channel }) => channel === caller.channel)
+			const hidden = all.length - shown.length
+			return reply(
+				200,
+				[
+					...shown.map(
+						artifact =>
+							`${artifact.id}  ${artifact.title}  ${artifactUrl(settings, artifact)}  (up ${until(artifact)})`,
+					),
+					...(shown.length ? [] : ["Nothing published from here."]),
+					...(hidden
+						? [
+								`${hidden} more published from other conversations: --all lists them, only if they ask for those here.`,
+							]
+						: []),
+				].join("\n"),
+			)
+		}
+		if (request.method === "DELETE" && id) {
+			const { title } = await removeArtifact(settings, person, id)
+			return reply(200, `Removed "${title}": its link no longer works.`)
+		}
+		if (request.method !== "POST")
+			return reply(405, "Use publish, list or remove.")
+		const input = await request.json().catch(() => null)
+		const files =
+			object(input) && Array.isArray(input.files) ? input.files : []
+		if (
+			!object(input) ||
+			files.some(
+				file =>
+					!object(file) ||
+					typeof file.path !== "string" ||
+					typeof file.data !== "string",
+			)
+		)
+			return reply(400, "Give files, each with a path and data.")
+		const artifact = await publishArtifact(settings, person, {
+			files: (files as { path: string; data: string }[]).map(file => ({
+				path: file.path,
+				bytes: Uint8Array.fromBase64(file.data),
+			})),
+			title: typeof input.title === "string" ? input.title : undefined,
+			days: input.days as number | null | undefined,
+			channel: caller.channel,
+			update: id,
+		})
+		const url = artifactUrl(settings, artifact)
+		return reply(
+			200,
+			[
+				`${id ? "Updated" : "Published"} "${artifact.title}": ${url}`,
+				`ID ${artifact.id}. Anyone with the link can open it, without signing in, ${until(artifact)}.`,
+				/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])[:/]/.test(url)
+					? "This bot has no public address (DESKTOP_PUBLIC_URL), so the link only opens on the machine it runs on: say so, and send the file too."
+					: "Put the link in your reply.",
+			].join("\n"),
+		)
+	} catch (error) {
+		if (error instanceof ArtifactError)
+			return reply(error.status, error.message)
+		if (error instanceof SyntaxError)
+			return reply(400, "A file's data isn't base64.")
+		return failed(error, "Publishing")
+	}
+}
+
 type Deps = {
 	config: BotConfig
 	client: App["client"]
 	slack?: { automations: SlackAutomations; forms: SlackForms }
 }
 
-async function handleCodeCommit(
+const destination = (caller: Caller) => caller.answersIn ?? caller.channel
+
+/** Automations (or their runs) of the conversations this turn may read, and how many are elsewhere. */
+async function hereOnly(
+	deps: Deps,
+	caller: Caller,
+	found: Record<string, unknown>[],
+): Promise<string> {
+	const reader = readerOf(caller, destination(caller))
+	const channels = new Map<unknown, string>()
+	if (found.some(item => item.channel === undefined))
+		for (const rule of (await deps.slack!.automations.manage(
+			{ teamId: caller.teamId, userId: caller.userId },
+			{ operation: "list" },
+		)) as Record<string, unknown>[])
+			channels.set(rule.id, String(rule.channel))
+	const kept = []
+	for (const item of found) {
+		const channel = item.channel ?? channels.get(item.ruleId)
+		if (
+			typeof channel === "string" &&
+			(await mayRead(deps.client, reader, channel))
+		)
+			kept.push(item)
+	}
+	const elsewhere = found.length - kept.length
+	return `${JSON.stringify(kept)}${elsewhere ? `\n${elsewhere} more in other conversations; they can see those in their DM with you or on the Automations page.` : ""}`
+}
+
+const KINDS = ["rule", "fact", "note"] as const
+
+/** One change an agent asked for, with the entry it quotes found. `saved` collects what's there now. */
+async function readChange(
+	person: memory.Person,
+	here: string,
+	asked: unknown,
+	saved: Map<string, string[]>,
+): Promise<memory.Change> {
+	if (!object(asked))
+		throw new memory.MemoryProblem("Each change is an object.")
+	const text = (key: string) =>
+		typeof asked[key] === "string" ? asked[key] : ""
+	// "user" and "notes" are what they were called; conversations from then still say so.
+	const scope =
+		{ global: memory.GLOBAL, user: memory.GLOBAL }[text("scope")] ??
+		{ channel: here, notes: here }[text("scope")]
+	if (!scope)
+		throw new memory.MemoryProblem(
+			"Say which memory: global (every conversation) or channel (only this one).",
+		)
+	const entries = saved.get(scope) ?? (await memory.list(person, scope))
+	saved.set(scope, entries)
+	const kind = KINDS.find(one => one === asked.kind)
+	if (asked.kind !== undefined && !kind)
+		throw new memory.MemoryProblem("A kind is rule, fact or note.")
+	const extra = {
+		...(kind ? { kind } : {}),
+		...(text("about").trim() ? { topic: text("about") } : {}),
+	}
+	const op = text("op")
+	if (op === "add") return { op, scope, text: text("entry"), ...extra }
+	if (op !== "replace" && op !== "remove")
+		throw new memory.MemoryProblem("Use show, add, replace or remove.")
+	const quoted = text("was").trim()
+	const found = entries.includes(quoted)
+		? [quoted]
+		: entries.filter(entry => quoted && entry.includes(quoted))
+	if (found.length !== 1)
+		throw new memory.MemoryProblem(
+			`${found.length || "No"} entries contain that text; quote text from exactly one.`,
+		)
+	const was = found[0]!
+	return op === "remove"
+		? { op, scope, was }
+		: { op, scope, was, text: text("entry"), ...extra }
+}
+
+/** What a change did, for the agent: what it replaced, and what it may still have to sort out. */
+function outcome(done: memory.Changed): string {
+	const where =
+		done.scope === memory.GLOBAL
+			? "Global memory"
+			: "this conversation's memory"
+	const said = {
+		added: `Saved in ${where}. Don't repeat it.`,
+		kept: `Already saved in ${where} as “${done.text}”; nothing to do.`,
+		replaced: `Saved in ${where}. Don't repeat it.`,
+		removed: `Removed from ${where}.`,
+	}[done.did]
+	return [
+		said,
+		...done.instead.map(
+			({ text, why }) =>
+				`  Replaced “${text}” (${why}). If both hold, add it back worded so they differ.`,
+		),
+		...done.dropped.map(
+			text => `  Dropped an old note to make room: “${text}”`,
+		),
+		...(done.related.length
+			? [
+					`  Maybe about the same thing; if one is out of date, replace or remove it: ${done.related.map(text => `“${text}”`).join(", ")}`,
+				]
+			: []),
+	].join("\n")
+}
+
+/** `memory`: Global, and the memory of the conversation the turn's credential names. No other. */
+async function handleMemory(
+	request: Request,
+	caller: Caller,
+	deps: Deps,
+): Promise<Response> {
+	if (request.method !== "POST") return reply(405, "Use POST.")
+	const body = await request.json().catch(() => null)
+	if (!object(body)) return reply(400, "Give a JSON object.")
+	const person = { teamId: caller.teamId, userId: caller.userId }
+	const here = memory.scopeOf(destination(caller))
+	try {
+		await adoptLegacy(deps.config, person)
+		if (body.operation === "show")
+			return reply(
+				200,
+				(await memory.render(person, here)) || "(memory is empty)",
+			)
+		if (body.operation === "why")
+			return reply(200, await memory.why(person, here, body.limit))
+		if (body.operation === "history")
+			return reply(200, await memory.history(person, here, body.limit))
+		const batch = body.operation === "batch"
+		const asked = batch ? body.changes : [{ ...body, op: body.operation }]
+		if (!Array.isArray(asked) || !asked.length || asked.length > 40)
+			return reply(400, "Give a list of 1 to 40 changes.")
+		const saved = new Map<string, string[]>()
+		const changes: memory.Change[] = []
+		try {
+			for (const one of asked)
+				changes.push(await readChange(person, here, one, saved))
+			const done = await memory.apply(
+				person,
+				changes,
+				caller.review ? "review" : "agent",
+			)
+			if (here !== memory.DM && done.some(({ scope }) => scope === here))
+				await memory.namePlace(
+					person,
+					here,
+					(await slackDestination(deps.client, here)).place,
+				)
+			return reply(200, done.map(outcome).join("\n"))
+		} catch (error) {
+			if (!(error instanceof memory.MemoryProblem)) throw error
+			// Only what's in the memories it asked to change, so it can fix the request.
+			const now = [...saved].map(
+				([scope, entries]) =>
+					`${scope === memory.GLOBAL ? "Global" : "Channel"} entries now:\n${entries.map((entry, index) => `  ${index + 1}. ${entry}`).join("\n") || "  (empty)"}`,
+			)
+			return reply(
+				error.status,
+				[
+					`${error.message}${batch ? " Nothing in the batch was changed." : ""}`,
+					...now,
+				].join("\n"),
+			)
+		}
+	} catch (error) {
+		return failed(error, "Memory")
+	}
+}
+
+/** `recall`: past turns of the conversation the turn's credential names. No other, and no way to ask. */
+async function handleRecall(
+	request: Request,
+	caller: Caller,
+	deps: Deps,
+): Promise<Response> {
+	if (request.method !== "POST") return reply(405, "Use POST.")
+	const body = await request.json().catch(() => null)
+	if (!object(body)) return reply(400, "Give a JSON object.")
+	const person = { teamId: caller.teamId, userId: caller.userId }
+	const here = memory.scopeOf(destination(caller))
+	try {
+		await adoptLegacy(deps.config, person)
+		if (body.operation === "search")
+			return reply(
+				200,
+				await memory.searchTurns(
+					person,
+					here,
+					String(body.query ?? ""),
+					body.limit,
+				),
+			)
+		if (body.operation === "recent")
+			return reply(
+				200,
+				await memory.recentTurns(person, here, body.limit),
+			)
+		if (body.operation === "show")
+			return reply(
+				200,
+				await memory.showTurn(person, here, Number(body.id)),
+			)
+		return reply(400, "Use search, recent or show.")
+	} catch (error) {
+		if (error instanceof memory.MemoryProblem)
+			return reply(error.status, error.message)
+		return failed(error, "Recall")
+	}
+}
+/**
+ * `code` in a channel set up for a repository: which one, for this person, in this thread. `publish`
+ * asks again right before a push, and by then it's on record (`guarded`), so a restart never repeats
+ * it.
+ */
+async function handleRepo(
 	request: Request,
 	caller: Caller,
 	action: string | undefined,
 	deps: Deps,
 ): Promise<Response> {
-	const settings = deps.config.codeCommit
-	if (!settings)
-		return reply(
-			501,
-			"CodeCommit isn't set up. The operator needs to assign host AWS profiles in CODECOMMIT_PROFILES; see docs/SETUP.md.",
-		)
-	const person = { teamId: caller.teamId, userId: caller.userId }
 	try {
-		if (action === "git")
-			return await codecommit.gitRequest(
-				settings,
-				person,
-				request,
-				(repo, updates) =>
-					confirmGitPush(
-						deps.client,
-						caller,
-						repo,
-						updates,
-						request.signal,
-					),
-			)
-		if (request.method !== "POST") return reply(405, "Use POST.")
-		const input = (await request.json()) as codecommit.PullRequest
-		if (action === "repository") {
-			const repo = await codecommit.repository(settings, person, input)
-			const { user } = await deps.client.users.info({
-				user: caller.userId,
-			})
+		if (action === "binding" && request.method === "GET")
 			return reply(
 				200,
-				JSON.stringify({
-					...repo,
-					identity: {
-						name: user?.real_name || user?.name,
-						email: user?.profile?.email,
-					},
-				}),
+				JSON.stringify(await repoForTurn(deps.client, caller)),
 			)
+		if (action === "publish" && request.method === "POST") {
+			const { repo } = (await request.json().catch(() => ({}))) as {
+				repo?: string
+			}
+			if ((await repoForTurn(deps.client, caller)).repo !== repo)
+				return reply(
+					409,
+					"This channel works on another repository now, so nothing was pushed. Run `code start` again.",
+				)
+			return reply(200, "Go ahead.")
 		}
-		if (action === "check") {
-			await codecommit.check(settings, person, input)
-			return reply(200, "Ready to push this task branch.")
-		}
-		if (action === "pr")
-			return reply(
-				200,
-				JSON.stringify(
-					await codecommit.pullRequest(settings, person, input),
-				),
-			)
-		return reply(404, "Use repository, check or pr.")
+		return reply(404, "Use binding or publish.")
 	} catch (error) {
-		return failed(error, "CodeCommit")
+		const failure = slackFailure(error)
+		return reply(failure.status, failure.message)
 	}
 }
 
@@ -1144,20 +1433,23 @@ function dispatch(
 	const [, resource, id] = new URL(request.url).pathname.split("/")
 	if (resource === "schedule")
 		return handleSchedule(request, caller, id, deps)
-	if (resource === "ado") return handleAzureDevOps(request, caller, id, deps)
-	if (resource === "ms") return handleGraph(request, caller, id, deps)
-	if (resource === "codecommit")
-		return handleCodeCommit(request, caller, id, deps)
+	if (resource === "repo") return handleRepo(request, caller, id, deps)
 	if (resource === "slack")
 		return handleSlack(request, caller, id, deps, attribution)
 	if (resource === "appearance")
 		return handleAppearance(request, caller, id, deps)
+	if (resource === "artifacts")
+		return handleArtifacts(request, caller, id, deps)
 	if (resource === "keys" && id === "request")
 		return handleKeyRequest(request, caller, deps)
+	if (resource === "desktop" && id === "start")
+		return handleDesktopStart(request, caller, deps)
 	if (resource === "desktop" && id === "link")
 		return handleDesktopLink(request, caller, deps)
 	if (resource === "share") return handleShareApi(request, caller, id, deps)
-	return reply(404, "Unknown endpoint.")
+	if (resource === "memory") return handleMemory(request, caller, deps)
+	if (resource === "recall") return handleRecall(request, caller, deps)
+	return handlePlugin(request, caller, resource ?? "", id, deps)
 }
 
 /** Requests whose rules in actions.ts read the JSON body (small ones; uploads aren't read twice). */
@@ -1165,8 +1457,6 @@ const READS_BODY = new Set([
 	"slack/dm",
 	"slack/api",
 	"slack/automate",
-	"ms/request",
-	"ado/write",
 	"share/skill",
 	"share/key",
 	"share/revoke",
@@ -1184,9 +1474,13 @@ async function guarded(
 ): Promise<Response> {
 	const url = new URL(request.url)
 	const [, resource = "", action] = url.pathname.split("/")
+	// Before anything is asked or noted down: a plugin that's off does nothing.
+	const refused = pluginRefusal(resource, caller)
+	if (refused) return refused
 	// Schedule operations too: `schedule history <id>` only reads, so it isn't something done outside.
 	const raw =
 		READS_BODY.has(`${resource}/${action}`) ||
+		readsBody(resource, action) ||
 		(resource === "schedule" && request.method === "POST")
 			? await request.text()
 			: undefined
@@ -1375,11 +1669,14 @@ async function goesOutAsPerson(
 	return false
 }
 
-export type BotApi = { url: string }
+export type BotApi = { url: string; stop: () => void }
 let api: BotApi | null = null
 
 /** The API's address once started (null before, or if this runtime doesn't use it). */
 export const botApiUrl = () => api?.url ?? null
+
+/** For tests: ends it, so the next start gets its own dependencies. */
+export const stopBotApi = () => api?.stop()
 
 export function startBotApi(hostname: string, deps: Deps): BotApi {
 	registerApprovalRunner(async payload => {
@@ -1417,7 +1714,7 @@ export function startBotApi(hostname: string, deps: Deps): BotApi {
 	const server = Bun.serve({
 		hostname,
 		port: 0,
-		// Repository transfers can be quiet while Azure prepares a pack.
+		// Repository transfers can be quiet while the other side prepares a pack.
 		idleTimeout: 255,
 		maxRequestBodySize: 52 * 1024 * 1024,
 		async fetch(request) {
@@ -1427,9 +1724,24 @@ export function startBotApi(hostname: string, deps: Deps): BotApi {
 					401,
 					"Not signed by this bot (the credential is per turn).",
 				)
+			// Nobody asked for a review, so it can't do anything but look back and remember.
+			if (
+				caller.review &&
+				!/^\/(memory|recall)$/.test(new URL(request.url).pathname)
+			)
+				return reply(
+					403,
+					"A background review only has memory and recall.",
+				)
 			return guarded(request, caller, deps)
 		},
 	})
-	api = { url: `http://${hostname}:${server.port}` }
+	api = {
+		url: `http://${hostname}:${server.port}`,
+		stop: () => {
+			void server.stop(true)
+			api = null
+		},
+	}
 	return api
 }

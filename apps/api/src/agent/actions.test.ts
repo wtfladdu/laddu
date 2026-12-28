@@ -1,12 +1,24 @@
-import { describe, expect, test } from "bun:test"
+import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import {
 	askedFor,
 	needsOk,
 	outsideAction,
 	changedOutside,
 	targetsOf,
+	useRules,
 	type ApiRequest,
 } from "./actions"
+import { rules as azureDevOps } from "../../plugins/azure-devops/rules"
+import { rules as microsoft365 } from "../../plugins/microsoft-365/rules"
+
+// Plugins' own rules, as the registry gives them (plugins/registry.ts).
+let before: Parameters<typeof useRules>[0]
+beforeAll(() => {
+	before = useRules(
+		resource => ({ ado: azureDevOps, ms: microsoft365 })[resource],
+	)
+})
+afterAll(() => void useRules(before))
 
 const request = (overrides: Partial<ApiRequest>): ApiRequest => ({
 	resource: "slack",
@@ -545,6 +557,13 @@ describe("outsideAction", () => {
 				request({ resource: "share", action: "list", method: "GET" }),
 			),
 		).toBeNull()
+	})
+
+	test("publishing a channel's repository is, asking which one it is isn't", () => {
+		const repo = (action: string, method: string) =>
+			changedOutside(request({ resource: "repo", action, method }))
+		expect(repo("publish", "POST")).toContain("GitHub")
+		expect(repo("binding", "GET")).toBeNull()
 	})
 
 	test("reads and harmless calls aren't", () => {

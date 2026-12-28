@@ -2,7 +2,7 @@ import { expect, spyOn, test } from "bun:test"
 import type { App } from "@slack/bolt"
 import * as agents from "../agent/agents"
 import * as learning from "../agent/learning"
-import type { TurnOptions } from "../agent/turn"
+import { asked, type TurnOptions } from "../agent/turn"
 import { paths, type BotConfig } from "../config"
 import * as inflight from "../inflight"
 import { serialize } from "../sessions"
@@ -97,6 +97,8 @@ function setup(id = channel()) {
 	const calls: TurnOptions[] = []
 	const run = spyOn(agents, "runTurn").mockImplementation(async options => {
 		calls.push(options)
+		// As every agent does: nothing is reported before the turn has been read.
+		await asked(options)
 		if (calls.length === 1) {
 			options.onThread?.("first-provider-thread")
 			options.onOutbox?.("/workspace/slack-outbox/prior")
@@ -195,6 +197,23 @@ test("a bare re-mention resumes the failed request and posts only missing text",
 		expect(f.shown.join(" ")).toContain("Here are the results.")
 		expect(f.shown.join(" ").match(/Research completed\./g)).toHaveLength(1)
 		expect(await file.text()).not.toContain(f.id)
+	} finally {
+		f.cleanup()
+	}
+})
+
+test("the first mention in a thread reads it once, and knows who can see it before the agent starts", async () => {
+	const f = setup()
+	const replies = spyOn(f.client.conversations, "replies")
+	const info = spyOn(f.client.conversations, "info")
+	try {
+		f.setAudience(true)
+		await f.send(first, "<@UBOT> Check the report")
+		expect(replies).toHaveBeenCalledTimes(1)
+		expect(info).toHaveBeenCalledTimes(1)
+		expect(f.calls[0]?.audience).toBe(`private-channel:${f.id}`)
+		expect(f.calls[0]?.input).toContain("The brief")
+		expect(f.calls[0]?.input).toContain("Check the report")
 	} finally {
 		f.cleanup()
 	}

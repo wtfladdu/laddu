@@ -3,7 +3,6 @@
  * A value is sent only when they ask to see it, to them alone, and is never logged.
  */
 import { keyPath, personDir } from "../agent/shared"
-import { forgetOpenCode, OPENCODE_KEY } from "../agent/opencode"
 import { runTool } from "../agent/tools"
 import {
 	activeFor,
@@ -16,7 +15,7 @@ import {
 	shares,
 	subscriptionFor,
 } from "../shares"
-import { KEY_NAME, saveKey } from "../slack/keys"
+import { KEY_NAME, removeKey, saveKey } from "../slack/keys"
 import {
 	sharesOf,
 	mayUse,
@@ -222,9 +221,8 @@ async function remove(
 	if (!KEY_NAME.test(name)) throw new Problem("No such key.", 404)
 	for (const item of sharesOf(await shares(), person, "key", name))
 		await unpublish(deps.client, item)
-	await runTool(deps.config, person, ["connections", "key", "remove", name])
+	await removeKey(deps.config, person, name)
 	await setLogo({ kind: "key", person, name }, { picture: null })
-	if (name === OPENCODE_KEY) forgetOpenCode(person)
 }
 
 /** Answers the app's /api/keys requests; null for anything else. */

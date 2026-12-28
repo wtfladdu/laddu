@@ -1,0 +1,20 @@
+#!/bin/sh
+# Runs https://github.com/wtfladdu/desktop-kde inside the person's container, fetched the first time.
+# Pinned to a commit: what runs on someone's real desktop only changes with a laddu release.
+set -eu
+version=79cee7259fad5d1292973c29878836db601da4c9
+home="$HOME/.laddu/desktop-kde"
+if [ ! -f "$home/$version/desktop-kde" ]; then
+  mkdir -p "$home"
+  temp=$(mktemp -d "$home/.new-XXXXXX")
+  trap 'rm -rf "$temp"' EXIT
+  # stdout belongs to the MCP connection.
+  curl --fail --silent --show-error --location --connect-timeout 10 --max-time 25 \
+    "https://codeload.github.com/wtfladdu/desktop-kde/tar.gz/$version" | tar -xz -C "$temp" --strip-components=1 >&2
+  [ -f "$temp/desktop-kde" ] || { echo "error: couldn't fetch desktop-kde." >&2; exit 1; }
+  # Another turn may have just done the same; either copy is fine.
+  mv -T "$temp" "$home/$version" 2>/dev/null || [ -f "$home/$version/desktop-kde" ]
+  trap - EXIT
+  rm -rf "$temp"
+fi
+exec python3 "$home/$version/desktop-kde" "$@"

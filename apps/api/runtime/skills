@@ -3,6 +3,8 @@
 The person's own skills ($CODEX_HOME/skills/<name>/SKILL.md), for laddu's Home tab: the person's
 own controls, not for you to use. Write skills directly as files, as your instructions say.
 
+  skills index                name and description of every skill a turn can use: theirs, built-in,
+                              team and shared (for the bot, to point out the ones that fit)
   skills json                 every skill: name, description, whether it's editable here
   skills show <name>          its SKILL.md
   skills save <name>          SKILL.md from stdin (creates the skill, or replaces its SKILL.md)
@@ -53,6 +55,32 @@ def path(name):
     return DIR / name
 
 
+def about(file):
+    return front(file.read_text(encoding="utf-8", errors="replace"))
+
+
+def index():
+    """One entry per name; theirs before the team's, built-in and shared ones, as agents pick them."""
+    persona = Path(os.environ.get("LADDU_PERSONA_DIR") or "/opt/laddu/persona")
+    local = Path(os.environ.get("LADDU_PERSONA_LOCAL_DIR") or "/opt/laddu/persona-local")
+    local = local if local.is_dir() else persona
+    folders = []
+    for root in (DIR, local / "skills.local", persona / "skills"):
+        folders += [(entry.name, entry) for entry in sorted(root.iterdir())] if root.is_dir() else []
+    shared = Path(os.environ.get("LADDU_SHARED_DIR") or "/opt/laddu/shared") / "index.json"
+    try:
+        items = json.loads(shared.read_text()).get("items", [])
+    except (OSError, ValueError):
+        items = []
+    folders += [(item.get("name", ""), Path(item.get("path", ""))) for item in items if item.get("kind") == "skill"]
+    found = {}
+    for name, folder in folders:
+        file = folder / "SKILL.md"
+        if NAME.match(name) and name not in found and file.is_file():
+            found[name] = about(file).get("description", "")
+    return [{"name": name, "description": text} for name, text in found.items()]
+
+
 def own_folder(name):
     """
     The skill's own folder, for sharing it as theirs: never a link (e.g. to a skill someone shared
@@ -73,16 +101,17 @@ def own_folder(name):
 
 
 def main(args):
-    if args[:1] == ["json"]:
+    if args == ["index"]:
+        print(json.dumps(index()))
+    elif args[:1] == ["json"]:
         skills = []
         for entry in sorted(DIR.iterdir()) if DIR.is_dir() else []:
             file = entry / "SKILL.md"
             if entry.name.startswith(".") or not file.is_file():
                 continue
-            about = front(file.read_text(encoding="utf-8", errors="replace"))
             skills.append({
                 "name": entry.name,
-                "description": about.get("description", ""),
+                "description": about(file).get("description", ""),
                 "linked": entry.is_symlink(),
             })
         print(json.dumps(skills))

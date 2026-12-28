@@ -12,6 +12,7 @@ import type { App, types } from "@slack/bolt"
 import { postAs } from "../appearance"
 import { paths, type BotConfig } from "../config"
 import { readJson, writeJsonPrivate } from "../files"
+import { engineKeyChanged } from "../agent/engine-keys"
 import { runTool } from "../agent/tools"
 import { refreshHome } from "./home"
 import { siteHost } from "../web/icons"
@@ -92,7 +93,18 @@ export async function saveKey(
 		],
 		value,
 	)
+	engineKeyChanged(person, name)
 	await keySaved(person, name)
+}
+
+/** Removes a key from their container. */
+export async function removeKey(
+	config: BotConfig,
+	person: Person,
+	name: string,
+): Promise<void> {
+	await runTool(config, person, ["connections", "key", "remove", name])
+	engineKeyChanged(person, name)
 }
 
 /** The form for a key: the name and note are fixed when laddu asked for this one. */

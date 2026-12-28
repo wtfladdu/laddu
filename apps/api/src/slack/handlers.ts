@@ -5,9 +5,13 @@ import type { App } from "@slack/bolt"
 import { ruleEvents, type SlackAutomations } from "./automations"
 import { registerShareCard } from "./channel-share-card"
 import { runnerOf } from "./channel-sharing"
+import { emailTurn } from "../email/message"
+import { answerByEmail } from "../email/send"
 import { registerRevisionCard } from "./revision-card"
 import { decideJobRevision, shareJob } from "./shared-schedules"
 import type { SlackForms } from "./forms"
+import { firstJobEnded, registerOnboarding, startFirstJob } from "./onboarding"
+import { collectMessage } from "./proactive"
 import type { BotConfig } from "../config"
 import { runTurn } from "../agent/agents"
 import {
@@ -15,7 +19,7 @@ import {
 	MAX_CONTINUATIONS,
 	resolveContinuationFiles,
 } from "../agent/continuation"
-import type { Steer, TurnResult } from "../agent/turn"
+import type { Asked, Steer, TurnResult } from "../agent/turn"
 import { codexAccount, signIn } from "../agent/account"
 import { agyAccount, signInAgy } from "../agent/agy"
 import { claudeAccount, signInClaude } from "../agent/claude"
@@ -31,6 +35,8 @@ import {
 	type Failure,
 } from "../agent/errors"
 import { afterTurn } from "../agent/learning"
+import { standingIn } from "../memory-text"
+import { doneHere, heardHere } from "./boundary"
 import {
 	deleteSession,
 	getSession,
@@ -40,13 +46,20 @@ import {
 	sessionKey,
 } from "../sessions"
 import {
+	answerMark,
 	buildTurnInput,
+	expectedAudience,
+	justArrived,
+	readThread,
+	mentionsAsNames,
 	slackDestination,
 	SKIP,
 	steerInput,
 	threadMembers,
 	userName,
 	userTimezone,
+	type ArrivedMessage,
+	type ThreadRead,
 	type Trigger,
 	type TurnInput,
 } from "./context"
@@ -57,6 +70,15 @@ import {
 	onCodeChannel,
 	WHOLE_CHANNEL,
 } from "./code-channels"
+import {
+	allowedRepo,
+	askToAllow,
+	openRepoForm,
+	registerRepoChannels,
+	repoChannel,
+	repoNote,
+} from "./repo-channels"
+import { slackFailure } from "./api"
 import { keyMask, maskReply } from "./key-mask"
 import {
 	closeInterrupted,
@@ -106,6 +128,7 @@ import {
 import { computerInUse } from "../agent/desktop"
 import { refreshHome, registerHome } from "./home"
 import { askedForKey, registerKeys } from "./keys"
+import { forgetChannels } from "./my-channels"
 import { registerShares } from "./shares"
 import {
 	cancelSignInContinuations,
@@ -146,6 +169,7 @@ import {
 	describeWhen,
 	willRetry,
 	type Job,
+	type RunHooks,
 	type RunOutcome,
 } from "../scheduler"
 
@@ -166,7 +190,13 @@ export async function existingAgent(
 	const checks: [BotConfig["agent"], () => Promise<unknown>][] = [
 		["codex", () => codexAccount(config, user, signal)],
 		["claude", () => claudeAccount(config, user, signal)],
-		["agy", () => agyAccount(config, user, signal)],
+		[
+			"agy",
+			async () => {
+				const account = await agyAccount(config, user, signal)
+				return account && !account.rejected
+			},
+		],
 	]
 	for (const [agent, check] of checks) {
 		if (agent === failed) continue
@@ -269,7 +299,12 @@ function firstDelivery(trigger: Trigger): boolean {
 }
 
 /** Messages added to a running turn: the newest one's ts, and each as Codex got it. */
-type Steered = { seen: string; lines: string[] }
+type Steered = {
+	seen: string
+	lines: string[]
+	/** Just what they wrote to laddu in them. */
+	said: string[]
+}
 /**
  * Turns running now that can take more input, by session (channel:thread:user): what the person
  * says in the thread meanwhile goes into the turn instead of waiting for it to end.
@@ -305,17 +340,17 @@ function joinThread(trigger: Trigger) {
 	known.people.add(trigger.userId)
 }
 
+/** Who's in the thread, and the thread itself if it had to be read for that. */
 async function threadFor(client: WebClient, channel: string, threadTs: string) {
 	const key = `${channel}:${threadTs}`
-	let known = threads.get(key)
-	if (!known) {
-		known = await threadMembers(client, channel, threadTs)
-		if (joinedThreads.has(key)) known.laddu = true
-		threads.set(key, known)
-		if (threads.size > MAX_THREADS)
-			threads.delete(threads.keys().next().value!)
-	}
-	return known
+	const seen = threads.get(key)
+	if (seen) return { thread: seen }
+	const read = await readThread(client, channel, threadTs)
+	const thread = threadMembers(read.messages)
+	if (joinedThreads.has(key)) thread.laddu = true
+	threads.set(key, thread)
+	if (threads.size > MAX_THREADS) threads.delete(threads.keys().next().value!)
+	return { thread, read }
 }
 
 /** A mention or DM's own words, without mentions. */
@@ -370,17 +405,33 @@ async function react(
 	)
 }
 
+/** Reading a turn's messages showed there's nothing for the agent to do; `end` closes the reply. */
+class NothingToAnswer extends Error {
+	constructor(readonly end: () => Promise<unknown>) {
+		super("Nothing to answer")
+	}
+}
+
 async function handle(
 	client: WebClient,
 	config: BotConfig,
 	botUserId: string,
 	trigger: Trigger,
-	options?: { skipDedupe?: boolean; retry?: EngineRetry },
+	options?: {
+		skipDedupe?: boolean
+		retry?: EngineRetry
+		arrived?: ArrivedMessage
+		/** The thread, if it was just read. */
+		thread?: ThreadRead
+	},
 ) {
 	if (!options?.skipDedupe && !firstDelivery(trigger)) return
 	const retry = options?.retry
-	joinThread(trigger)
 	const threadTs = trigger.threadTs ?? trigger.ts
+	// A new message in a channel with a repository may be people talking: laddu is part of its thread
+	// only once it answers.
+	const unasked = trigger.untagged === "group" && !trigger.threadTs
+	if (!unasked) joinThread(trigger)
 	// Untagged in a thread with others: laddu may decide it isn't for it, so it shows nothing
 	// (no status, no reply, no errors) until it starts working on it (or they explicitly address it).
 	let quiet = trigger.untagged === "group"
@@ -413,6 +464,14 @@ async function handle(
 					...(await postAs(trigger)),
 				})
 				.catch(() => {})
+		return
+	}
+	// This channel works on a repository they haven't allowed on their computer yet: ask first.
+	const repo = repoChannel(trigger.channel, trigger.teamId)
+	if (repo && !quiet && !allowedRepo(trigger.channel, trigger)) {
+		await askToAllow(client, trigger, repo).catch(error =>
+			console.warn(`[${key}] couldn't ask about the repository`, error),
+		)
 		return
 	}
 	const retryRequest = retry?.request ?? beginEngineRetryRequest(key, trigger)
@@ -484,6 +543,7 @@ async function handle(
 		let sourceVersion: string | undefined
 		let interruption: Interruption | undefined
 		let checkpointed = false
+		let answered = false
 		const saveProgress = (update: Parameters<typeof updateCheckpoint>[1]) =>
 			updateCheckpoint(inflightKey, update).catch(() => {})
 		const onOutbox = (path: string) =>
@@ -500,6 +560,28 @@ async function handle(
 			channel: trigger.channel,
 			threadTs,
 			scheduled: false,
+		}
+		// An emailed request is answered by email too, or only there.
+		const emailId = trigger.emailId
+		const mail =
+			emailId && config.email && config.email.reply !== "slack"
+				? config.email
+				: undefined
+		let masking: ReturnType<typeof keyMask> | undefined
+		const sendMail = async (text: string, files?: TurnResult["files"]) => {
+			if (!mail) return null
+			try {
+				const mask = await (masking ??= keyMask(config, user))
+				return await answerByEmail(
+					mail,
+					emailId!,
+					await mentionsAsNames(client, mask(text)),
+					files,
+				)
+			} catch (error) {
+				console.warn(`[${key}] couldn't answer by email`, error)
+				return null
+			}
 		}
 		try {
 			agent.signal.throwIfAborted()
@@ -549,8 +631,20 @@ async function handle(
 			)
 				return
 			const recovery = interrupted?.checkpoint
-			const readInput = () =>
-				buildTurnInput({
+			// Read back from Slack after all if the turn has to start over.
+			let arrived = retry || interrupted ? undefined : options?.arrived
+			let thread = retry || interrupted ? undefined : options?.thread
+			const readInput = async () => {
+				const email = emailId
+					? await emailTurn(
+							emailId,
+							await userName(client, trigger.userId),
+							config.email?.reply ?? "slack",
+						)
+					: undefined
+				const input = await buildTurnInput({
+					arrived,
+					read: thread,
 					client,
 					trigger,
 					session: nudge ? undefined : session,
@@ -558,7 +652,10 @@ async function handle(
 					recovery,
 					botUserId,
 					contextMessages: config.contextMessages,
+					email,
 				})
+				return email ? { ...input, files: email.files } : input
+			}
 			const pending =
 				nudge && !interrupted && pendingApprovalsInThread(turnTarget)
 			const nudgeInput = pending ? await readInput() : undefined
@@ -578,11 +675,13 @@ async function handle(
 				return await retry.explain(staleRetry)
 			if (retry) quiet = false
 			const as = await postAs(user)
+			agent.signal.throwIfAborted()
 			if (!quiet) {
-				await agent.start(as)
+				// Slack is told, and the turn gets on with it: Slack's answer changes nothing here.
 				started = true
+				agent.start(as).catch(() => {})
 			}
-			const masking = keyMask(config, user)
+			masking ??= keyMask(config, user)
 			reply = maskReply(
 				await openReply(
 					client,
@@ -728,7 +827,8 @@ async function handle(
 				}
 				// Recovered providers may replay the entire answer in arbitrarily split deltas.
 				// Compare the final masked answer before showing any of it.
-				if (!recovery && !direct.any()) reply!.text?.(delta)
+				if (!recovery && !direct.any() && mail?.reply !== "email")
+					reply!.text?.(delta)
 			}
 			const showAttribution = await attributionEnabled(user)
 			let currentAttribution: Attribution = {
@@ -742,11 +842,12 @@ async function handle(
 				currentAttribution = next
 				setTurnAttribution(turnTarget, next)
 			}
-			let turn: TurnInput
+			let turn!: TurnInput
 			// Messages added to this turn while it runs (steerInto).
 			const steered: Steered = {
 				seen: newerTs(session?.lastSeenTs, trigger.ts),
 				lines: [],
+				said: [],
 			}
 			const onSteerable =
 				retry || trigger.keyChoice
@@ -762,78 +863,117 @@ async function handle(
 							else if (steering.get(key)?.steered === steered)
 								steering.delete(key)
 						}
-			const timezone = await userTimezone(client, trigger.userId)
+			const findingTimezone = userTimezone(client, trigger.userId)
 			let result: TurnResult
 			for (let attempt = 1; ; attempt++) {
+				let reading: Promise<Asked> | undefined
 				try {
 					agent.signal.throwIfAborted()
 					subturnSteps = 0
 					resetTextGuard()
-					// Rebuilt each attempt: after a thread reset the fresh thread needs the whole conversation.
-					turn =
-						retryInput ??
-						(attempt === 1 ? nudgeInput : undefined) ??
-						(await readInput())
-					if (interrupted) {
-						const blocked = blockedReason(interrupted)
-						if (
-							blocked ||
-							!recovery ||
-							recovery.audience !== turn.audience ||
-							!turn.recoveryVerified ||
-							!turn.sourceVersion ||
-							turn.empty ||
-							hasOpenApproval(key) ||
-							hasOpenQuestion(key) ||
-							hasPendingSignIn(key) ||
-							askedForKey(turnTarget, interrupted.startedAt)
-						) {
-							await reply.fail(blocked ?? cannotResume)
-							return
-						}
-					}
-					if (isPlainMessageTrigger(trigger) && turn.empty) {
-						await reply.discard()
-						return
-					}
-					const files = await downloadAttachments(
-						config.slackBotToken,
-						turn.attachments,
-						turn.attachments.length ? await userToken(user) : null,
-					)
-					const input = [await nameNote(user), turn.text]
-						.filter(Boolean)
-						.join("\n\n")
-					if (retry && !isCurrentRetryRequest(retryRequest)) {
-						await reply.discard()
-						return await retry.explain(staleRetry)
-					}
-					sourceVersion = turn.sourceVersion
 					const threadId = recovery
 						? recovery.agent === personal.agent
 							? recovery.threadId
 							: undefined
 						: session?.threadId
-					await beginCheckpoint(inflightKey, {
-						sourceTs: trigger.ts,
-						sourceVersion,
-						...recovery,
-						agent: personal.agent,
-						audience: turn.audience ?? "unknown",
-						threadId,
-					})
-					checkpointed = true
+					// Everything Slack has on it, and the checks on that. Until this is done the agent is
+					// told nothing (asked() in agent/turn.ts).
+					const read = async () => {
+						// Rebuilt each attempt: after a thread reset the fresh thread needs the whole conversation.
+						turn =
+							retryInput ??
+							(attempt === 1 ? nudgeInput : undefined) ??
+							(await readInput())
+						heardHere(turnTarget, turn.said ?? [])
+						if (interrupted) {
+							const blocked = blockedReason(interrupted)
+							if (
+								blocked ||
+								!recovery ||
+								recovery.audience !== turn.audience ||
+								!turn.recoveryVerified ||
+								!turn.sourceVersion ||
+								turn.empty ||
+								hasOpenApproval(key) ||
+								hasOpenQuestion(key) ||
+								hasPendingSignIn(key) ||
+								askedForKey(turnTarget, interrupted.startedAt)
+							)
+								throw new NothingToAnswer(() =>
+									reply!.fail(blocked ?? cannotResume),
+								)
+						}
+						if (isPlainMessageTrigger(trigger) && turn.empty)
+							throw new NothingToAnswer(() => reply!.discard())
+						const files = [
+							...(turn.files ?? []),
+							...(await downloadAttachments(
+								config.slackBotToken,
+								turn.attachments,
+								turn.attachments.length
+									? await userToken(user)
+									: null,
+							)),
+						]
+						const input = [
+							await nameNote(user),
+							repo && repoNote(repo),
+							turn.text,
+						]
+							.filter(Boolean)
+							.join("\n\n")
+						if (retry && !isCurrentRetryRequest(retryRequest))
+							throw new NothingToAnswer(async () => {
+								await reply!.discard()
+								await retry.explain(staleRetry)
+							})
+						sourceVersion = turn.sourceVersion
+						await beginCheckpoint(inflightKey, {
+							sourceTs: trigger.ts,
+							sourceVersion,
+							...recovery,
+							agent: personal.agent,
+							audience: turn.audience ?? "unknown",
+							threadId,
+						})
+						checkpointed = true
+						return {
+							input,
+							files,
+							request: turn.request,
+							standing: turn.standing,
+							audience: turn.audience,
+						}
+					}
+					reading = read()
+					// Looked at below, also when the turn ends before it.
+					reading.catch(() => {})
+					const timezone = await findingTimezone
+					// Reading takes Slack a while: an ordinary turn's agent starts meanwhile, for the audience
+					// this place had last time.
+					const expected =
+						attempt === 1 &&
+						!retry &&
+						!interrupted &&
+						!nudge &&
+						// Then there's nothing to wait for.
+						!trigger.via &&
+						!arrived &&
+						!thread?.destination
+							? expectedAudience(trigger.channel, trigger.isDm)
+							: undefined
+					const asked = expected
+						? { input: "", audience: expected, reading }
+						: await reading
 					agent.signal.throwIfAborted()
 					result = await runTurn({
 						signal: agent.signal,
 						config: personal,
 						user,
-						audience: turn.audience,
 						threadId,
 						onThread,
 						onOutbox,
-						input,
-						files,
+						...asked,
 						slack: {
 							channel: trigger.channel,
 							threadTs,
@@ -849,12 +989,25 @@ async function handle(
 						onAttribution,
 						onSteerable,
 					})
+					await reading
 					replaySafe = false
 					clearUsagePause(user, personal.agent)
 					clearTurnRetry()
 					break
-				} catch (error) {
+				} catch (ended) {
+					// Nothing below may run while it's still being read, and what went wrong there explains
+					// more than the agent it ended.
+					const unread = await reading?.then(
+						() => undefined,
+						(error: unknown) => error,
+					)
+					const error = unread ?? ended
+					if (error instanceof NothingToAnswer) {
+						await error.end()
+						return
+					}
 					if (agent.signal.aborted) throw error
+					arrived = thread = undefined
 					const failure = classify(error)
 					console.error(
 						`[${key}] attempt ${attempt} failed (${failure.kind}):`,
@@ -902,6 +1055,7 @@ async function handle(
 					})
 				}
 			}
+			const timezone = await findingTimezone
 			// If the agent stopped mid-task with unfinished to-dos or self-reported incomplete work
 			// and no run-wide blocker, resume the same thread before posting a partial reply.
 			for (let continuations = 0; ; continuations++) {
@@ -950,7 +1104,6 @@ async function handle(
 							signal: agent.signal,
 							config: personal,
 							user,
-							audience: turn.audience,
 							threadId: resumeId,
 							onThread,
 							onOutbox,
@@ -1079,6 +1232,7 @@ async function handle(
 							...turn.linked,
 						]),
 					],
+					replied: answerMark(readReaction(result.text).text),
 				})
 			// Untagged and not for laddu: it stays out of it. An explicit mention or
 			// DM must never expose the model's quiet-turn control marker, though. A
@@ -1097,6 +1251,7 @@ async function handle(
 				}
 			}
 			closeDeferredQuestions()
+			if (unasked) joinThread(trigger)
 			// Older sessions can still answer with a reaction marker.
 			// Files still upload below.
 			// Asking them for a key: the private request is its message, and it carries on once they've
@@ -1131,6 +1286,27 @@ async function handle(
 				)
 					await react(client, trigger.channel, trigger.ts, "+1")
 			}
+			const waiting =
+				keyRequested ||
+				hasOpenApproval(key, turnStarted) ||
+				hasOpenQuestion(key, turnStarted) ||
+				hasPendingSignIn(key, turnStarted)
+			const mailed = await sendMail(
+				[
+					only && !answer.text
+						? keyRequested || result.files.length
+							? ""
+							: "Got it."
+						: answer.text,
+					waiting
+						? `${systemName()} needs something from you before it can go on. Open your direct message with it in Slack to answer there; a reply by email doesn't count as an OK.`
+						: "",
+				]
+					.filter(Boolean)
+					.join("\n\n") || "The files are attached.",
+				result.files,
+			)
+			const onlyMailed = mail?.reply === "email" && !!mailed
 			if (only || direct.matches(answer.text)) await reply.discard()
 			else {
 				const footer = [
@@ -1143,16 +1319,24 @@ async function handle(
 				]
 					.filter(Boolean)
 					.join(" · ")
-				await reply.finish(answer.text, footer || undefined)
+				await reply.finish(
+					onlyMailed ? "_Answered by email._" : answer.text,
+					footer || undefined,
+				)
 			}
+			// Waiting for a sign-in isn't a result yet, nor is a reaction.
+			answered = !only && !hasPendingSignIn(key, turnStarted)
 			void afterTurn(
 				config,
 				{ teamId: trigger.teamId, userId: trigger.userId },
 				{
 					place: turn.place,
-					audience: turn.audience,
+					channel: trigger.channel,
 					thread: `${trigger.channel}:${threadTs}`,
 					messages: [turn.transcript, ...steered.lines].join("\n"),
+					startedAt: turnStarted,
+					standing:
+						turn.standing ?? standingIn(steered.said.join("\n")),
 					reply: only
 						? `(reacted :${reaction}:)`
 						: answer.text ||
@@ -1164,11 +1348,15 @@ async function handle(
 
 			// After the answer is posted, so a failed upload doesn't replace it with an error.
 			const problems: string[] = []
+			if (mail && !mailed)
+				problems.push(
+					"Couldn't send this by email, so the answer is only here.",
+				)
 			await uploadFiles(
 				client,
 				trigger.channel,
 				threadTs,
-				result.files,
+				onlyMailed && mailed?.attached ? [] : result.files,
 				as,
 			).catch(error => {
 				console.error(`[${key}] upload failed`, error)
@@ -1312,6 +1500,9 @@ async function handle(
 					},
 				)
 				if (sent) {
+					await sendMail(
+						`${systemName()} needs you to connect your AI account first. Open your direct message with it in Slack and press the button there; it then starts on this email by itself.`,
+					)
 					if (usePicker) rememberAnyAgentSignIn(key, trigger)
 					else rememberTriggerSignIn(provider, key, trigger)
 					await reply?.discard().catch(() => {})
@@ -1358,6 +1549,9 @@ async function handle(
 					: !retry && failure.resetThread
 						? `${failure.message} It starts fresh now; send your message again.`
 						: failure.message
+			await sendMail(
+				`${systemName()} couldn't finish this. ${message.replace(/(send your) message again/gi, "$1 email again")}`,
+			)
 			if (reply)
 				await reply
 					.fail(message)
@@ -1398,6 +1592,7 @@ async function handle(
 		} finally {
 			clearTurnAttribution(turnTarget)
 			forgetWords(key)
+			doneHere(turnTarget)
 			if (agent.signal.aborted) {
 				withdrawQuestions(client, key)
 				withdrawApprovals(client, key)
@@ -1409,6 +1604,11 @@ async function handle(
 				agent.signal.aborted ? undefined : interruption,
 			).catch(() => {})
 			finishEngineRetryRequest(retryRequest)
+			if (trigger.firstJob)
+				await firstJobEnded(client, config, trigger, answered).catch(
+					error =>
+						console.warn("[onboarding] couldn't carry on", error),
+				)
 		}
 	})
 }
@@ -1455,6 +1655,7 @@ async function steerInto(
 		hearWords(key, trigger.text)
 		running.steered.lines.push(input.line)
 		if (explicit) {
+			running.steered.said.push(input.said)
 			await running.promote()
 			await react(client, trigger.channel, trigger.ts, "eyes")
 		}
@@ -1533,6 +1734,12 @@ export async function resumeInterrupted(
 	}
 }
 
+/** Runs an emailed request (email/intake.ts) like a message in the person's DM. */
+export const emailRunner =
+	(client: WebClient, config: BotConfig, botUserId: string) =>
+	(trigger: Trigger) =>
+		handle(client, config, botUserId, trigger)
+
 export function registerHandlers(
 	app: App,
 	config: BotConfig,
@@ -1549,6 +1756,15 @@ export function registerHandlers(
 			retry,
 		}),
 	)
+
+	// A new person's welcome and the first job they pick from it.
+	const onboarding = {
+		config,
+		isAllowed,
+		start: (trigger: Trigger) =>
+			handle(app.client, config, botUserId, trigger),
+	}
+	registerOnboarding(app, onboarding)
 
 	// Answers to `slack ask`, and decisions on risky actions: a turn of their own, or into theirs if
 	// one is running here.
@@ -1617,6 +1833,27 @@ export function registerHandlers(
 	// Shares (`share skill …`): the publisher's decision goes back to laddu like an answer.
 	registerShares(app, { config, isAllowed }, answer)
 
+	// The channels the web app offers to share into.
+	const moved = async (user: string, teamId?: string) =>
+		forgetChannels(
+			// Where the bot is counts for everyone.
+			user === botUserId || !teamId
+				? undefined
+				: { teamId, userId: user },
+		)
+	app.event("member_joined_channel", ({ event, context }) =>
+		moved(event.user, context.teamId),
+	)
+	app.event("member_left_channel", ({ event, context }) =>
+		moved(event.user, context.teamId),
+	)
+	app.event("channel_rename", async () => forgetChannels())
+	app.event("channel_archive", async () => forgetChannels())
+	// Channels set up for a repository: their form, and each person's OK to work on it.
+	registerRepoChannels(app, isAllowed, (client, trigger) => {
+		void handle(client, config, botUserId, trigger, { skipDedupe: true })
+	})
+
 	// Sign-ins laddu asked for mid-request: carry on once they finish connecting.
 	registerSignInResume(entry => {
 		const userId =
@@ -1633,6 +1870,12 @@ export function registerHandlers(
 				})
 			})().catch(error =>
 				console.warn("[sign-in] couldn't resume request", error),
+			)
+			return true
+		}
+		if (entry.firstJob) {
+			void startFirstJob(app.client, onboarding, entry.person).catch(
+				error => console.warn("[onboarding] couldn't resume", error),
 			)
 			return true
 		}
@@ -1699,6 +1942,15 @@ export function registerHandlers(
 				} catch (error) {
 					console.error(`[slack rules] ${name} failed`, error)
 				}
+				if (name === "message")
+					await collectMessage(
+						app.client,
+						context.teamId!,
+						event as unknown as Record<string, unknown>,
+						isAllowed,
+					).catch(error =>
+						console.error("[inbox] couldn't collect", error),
+					)
 			})
 		features.forms.register(
 			app,
@@ -1730,20 +1982,27 @@ export function registerHandlers(
 		isTheirCodeChannel(channel, { teamId, userId })
 			? WHOLE_CHANNEL
 			: undefined
+	/** Whether they're new to a thread others are in, and the thread if it was read for that. */
 	const handoffFor = async (
 		client: WebClient,
 		channel: string,
 		threadTs: string | undefined,
 		userId: string,
-	): Promise<boolean> => {
-		if (!threadTs) return false
-		const thread = await threadFor(client, channel, threadTs).catch(
+	): Promise<{ handoff: boolean; read?: ThreadRead }> => {
+		if (!threadTs) return { handoff: false }
+		// Their turn needs to know where it is too: asked meanwhile, instead of after.
+		const destination = threads.has(`${channel}:${threadTs}`)
+			? undefined
+			: slackDestination(client, channel, false)
+		destination?.catch(() => {})
+		const found = await threadFor(client, channel, threadTs).catch(
 			() => null,
 		)
-		if (!thread) return false
-		const handoff = thread.people.size > 0 && !thread.people.has(userId)
-		thread.people.add(userId)
-		return handoff
+		if (!found) return { handoff: false }
+		const { people } = found.thread
+		const handoff = people.size > 0 && !people.has(userId)
+		people.add(userId)
+		return { handoff, read: found.read && { ...found.read, destination } }
 	}
 	onCodeChannel((client, person, channel, ts, request) => {
 		void handle(client, config, botUserId, {
@@ -1760,23 +2019,30 @@ export function registerHandlers(
 	// @mentions in channels (and in threads inside channels).
 	app.event("app_mention", async ({ event, client, context }) => {
 		if (!isAllowed(event.user)) return
-		void handle(client, config, botUserId, {
-			channel: event.channel,
-			ts: event.ts,
-			threadTs:
-				event.thread_ts ??
-				wholeChannel(event.channel, context.teamId!, event.user),
-			isDm: false,
-			teamId: context.teamId!,
-			userId: event.user,
-			text: event.text,
-			handoff: await handoffFor(
-				client,
-				event.channel,
-				event.thread_ts,
-				event.user,
-			),
-		})
+		const { handoff, read } = await handoffFor(
+			client,
+			event.channel,
+			event.thread_ts,
+			event.user,
+		)
+		void handle(
+			client,
+			config,
+			botUserId,
+			{
+				channel: event.channel,
+				ts: event.ts,
+				threadTs:
+					event.thread_ts ??
+					wholeChannel(event.channel, context.teamId!, event.user),
+				isDm: false,
+				teamId: context.teamId!,
+				userId: event.user,
+				text: event.text,
+				handoff,
+			},
+			{ thread: read },
+		)
 	})
 
 	// Every message in a DM with the bot (no mention needed), mentions in group DMs, where Slack
@@ -1816,9 +2082,25 @@ export function registerHandlers(
 					userId: message.user,
 					text,
 				})
-			// Other top-level messages aren't laddu's business.
-			if (!threadTs || threadTs === message.ts) return
-			const thread = await threadFor(
+			// Other top-level messages aren't laddu's business, except where the channel works on a
+			// repository and they've used it there: laddu decides whether it's something to do.
+			if (!threadTs || threadTs === message.ts) {
+				const person = { teamId: context.teamId!, userId: message.user }
+				if (
+					!allowedRepo(message.channel, person)?.everyMessage ||
+					text.trim() === "STOP"
+				)
+					return
+				return void handle(client, config, botUserId, {
+					...person,
+					channel: message.channel,
+					ts: message.ts,
+					isDm: false,
+					text,
+					untagged: "group",
+				})
+			}
+			const found = await threadFor(
 				client,
 				message.channel,
 				threadTs,
@@ -1826,36 +2108,51 @@ export function registerHandlers(
 				console.warn("[untagged] couldn't read the thread", error)
 				return null
 			})
-			if (!thread?.laddu) return
+			if (!found?.thread.laddu) return
+			const { thread, read } = found
 			const handoff =
 				thread.people.size > 0 && !thread.people.has(message.user)
 			thread.people.add(message.user)
 			// Once laddu is in the thread, never drop untagged replies up front: let the model
 			// decide when other people are in the thread or mentioned in the message.
 			const mentionsOther = /<@[UW][A-Z0-9]+(?:\|[^>]*)?>/.test(text)
-			void handle(client, config, botUserId, {
+			void handle(
+				client,
+				config,
+				botUserId,
+				{
+					channel: message.channel,
+					ts: message.ts,
+					threadTs,
+					isDm: false,
+					teamId: context.teamId!,
+					userId: message.user,
+					text,
+					handoff,
+					untagged:
+						thread.people.size > 1 || mentionsOther
+							? "group"
+							: "alone",
+				},
+				{ thread: read },
+			)
+			return
+		}
+		void handle(
+			client,
+			config,
+			botUserId,
+			{
 				channel: message.channel,
 				ts: message.ts,
 				threadTs,
-				isDm: false,
+				isDm: message.channel_type === "im",
 				teamId: context.teamId!,
 				userId: message.user,
-				text,
-				handoff,
-				untagged:
-					thread.people.size > 1 || mentionsOther ? "group" : "alone",
-			})
-			return
-		}
-		void handle(client, config, botUserId, {
-			channel: message.channel,
-			ts: message.ts,
-			threadTs,
-			isDm: message.channel_type === "im",
-			teamId: context.teamId!,
-			userId: message.user,
-			text: message.text,
-		})
+				text: message.text,
+			},
+			{ arrived: justArrived(message) },
+		)
 	})
 
 	// Reacting with the trigger emoji to a user message asks laddu to handle that message.
@@ -1909,6 +2206,20 @@ export function registerHandlers(
 			return
 		}
 		const request = command.text.trim()
+		if (request.toLowerCase() === "code") {
+			await openRepoForm(
+				client,
+				{ teamId: context.teamId!, userId: command.user_id },
+				command.channel_id,
+				command.trigger_id,
+			).catch(error =>
+				respond({
+					response_type: "ephemeral",
+					text: slackFailure(error).message,
+				}),
+			)
+			return
+		}
 		if (!request) {
 			await respond({
 				response_type: "ephemeral",
@@ -2068,13 +2379,12 @@ export function scheduledRunner(
 	options: { sleep?: (ms: number) => Promise<void> } = {},
 ) {
 	const sleep = options.sleep ?? (ms => Bun.sleep(ms))
-	const run = async (job: Job): Promise<RunOutcome> => {
+	const run = async (job: Job, hooks: RunHooks = {}): Promise<RunOutcome> => {
 		// A shared task runs as its runner (shared-schedules.ts picks them), on their plan.
 		const user = { teamId: job.teamId, userId: runnerOf(job) }
-		const label = `_:alarm_clock: ${job.name}_`
+		const label = hooks.label ?? `_:alarm_clock: ${job.name}_`
 		const target = await jobTarget(client, job)
 		const direct = directReplies(target)
-		const { audience } = await slackDestination(client, target.channel)
 		const where =
 			job.post === "dm"
 				? "to them in a direct message"
@@ -2082,13 +2392,15 @@ export function scheduledRunner(
 					? "in the channel"
 					: "in the thread where it was set up"
 		const requester = await userName(client, job.userId)
-		const input = [
-			`Scheduled task "${job.name}", set up by ${requester} (<@${job.userId}>) on ${job.createdAt.slice(0, 10)}; ${describeWhen(job)}.${job.shared ? ` It's shared with everyone in <#${job.channel}>; you're running it for the channel as <@${user.userId}>.` : ""}`,
-			"",
-			`Task: ${job.task}`,
-			"",
-			`Do it now. Your reply is posted ${where} as-is${job.post === "dm" ? "" : `; mention <@${job.userId}> if it's a reminder or needs their attention`}. Do not call slack send or chat.postMessage to publish the report; return the report as your final reply so laddu posts it once. If there's nothing worth posting this time (e.g. nothing changed), reply exactly [SILENT].`,
-		].join("\n")
+		const input =
+			hooks.input ??
+			[
+				`Scheduled task "${job.name}", set up by ${requester} (<@${job.userId}>) on ${job.createdAt.slice(0, 10)}; ${describeWhen(job)}.${job.shared ? ` It's shared with everyone in <#${job.channel}>; you're running it for the channel as <@${user.userId}>.` : ""}`,
+				"",
+				`Task: ${job.task}`,
+				"",
+				`Do it now. Your reply is posted ${where} as-is${job.post === "dm" ? "" : `; mention <@${job.userId}> if it's a reminder or needs their attention`}. Do not call slack send or chat.postMessage to publish the report; return the report as your final reply so laddu posts it once. If there's nothing worth posting this time (e.g. nothing changed), reply exactly [SILENT].`,
+			].join("\n")
 		let agentName: BotConfig["agent"] | undefined
 		// What this run does outside: a usage pause after any of it means it can't simply run again.
 		const scheduledKey = sessionKey(job.channel, job.threadTs, user.userId)
@@ -2104,10 +2416,13 @@ export function scheduledRunner(
 			threadTs: job.threadTs,
 			scheduled: true,
 		}
+		// The task is what they asked for, so the channels it names are ones they pointed to.
+		heardHere(turnTarget, [job.said ?? job.task])
 		const notifyPauseOnce = async (
 			pauseAgent: BotConfig["agent"],
 			message: string,
 		) => {
+			if (hooks.onProblem) return hooks.onProblem(message)
 			if (willRetry(job) || !shouldNotifyUsagePause(user, pauseAgent))
 				return
 			markUsagePauseNotified(user, pauseAgent)
@@ -2160,17 +2475,19 @@ export function scheduledRunner(
 					try {
 						subturnSteps = 0
 						return await runTurn({
+							signal: hooks.signal,
 							config: personal,
 							user,
-							audience,
 							threadId: resumeId,
 							input: turnInput,
+							request: job.said ?? job.task,
 							onSlackPost: direct.record,
 							slack: {
 								channel: job.channel,
 								threadTs: job.threadTs,
 								timezone: job.timezone,
 								scheduled: true,
+								answersIn: target.channel,
 							},
 							onAttribution,
 							onStep: step => {
@@ -2180,6 +2497,7 @@ export function scheduledRunner(
 							},
 						})
 					} catch (error) {
+						if (hooks.signal?.aborted) throw error
 						const failure = classify(error)
 						if (failure.resetThread) resumeId = undefined
 						if (
@@ -2204,6 +2522,8 @@ export function scheduledRunner(
 
 			clearUsagePause(user, personal.agent)
 			for (let continuations = 0; ; continuations++) {
+				// "The deploy is still incomplete" is a watch's finding, not work left undone.
+				if (hooks.read) break
 				const nudge = earlyStopContinuation({
 					text: result.text,
 					steps: subturnSteps,
@@ -2227,6 +2547,15 @@ export function scheduledRunner(
 				})
 				result = { ...next, ...resolved }
 			}
+			// Paused or removed while it ran: they don't want to hear from it any more.
+			if (hooks.signal?.aborted) return "held"
+			const read = hooks.read?.(result.text)
+			if (read)
+				result = {
+					...result,
+					text: read.text || (result.files.length ? "" : "[SILENT]"),
+				}
+			const outcome = read?.outcome ?? "done"
 			// The card is the reply while approval is outstanding. Do not post a
 			// provider's premature completion or ask again on a retry.
 			const duplicate = direct.matches(result.text)
@@ -2239,7 +2568,7 @@ export function scheduledRunner(
 			console.log(
 				`[scheduler] ${job.id} "${job.name}" ran${silent ? " (silent)" : ""}`,
 			)
-			if (silent) return "done"
+			if (silent) return outcome
 			const footer = showAttribution
 				? formatAttribution(result.attribution ?? currentAttribution)
 				: undefined
@@ -2262,13 +2591,14 @@ export function scheduledRunner(
 			)
 			void afterTurn(config, user, {
 				place: `scheduled task "${job.name}"`,
-				audience,
+				channel: target.channel,
 				thread: `${job.channel}:${job.threadTs}`,
 				messages: `[scheduled] ${job.task}`,
 				reply: result.text,
 			}).catch(() => {})
-			return "done"
+			return outcome
 		} catch (error) {
+			if (hooks.signal?.aborted) return "held"
 			const failure =
 				error instanceof TurnFailed ? error.failure : classify(error)
 			console.error(
@@ -2296,7 +2626,8 @@ export function scheduledRunner(
 				}
 				return "paused"
 			}
-			if (!willRetry(job))
+			if (hooks.onProblem) hooks.onProblem(failure.message)
+			else if (!willRetry(job))
 				await postTo(
 					client,
 					target,
@@ -2307,6 +2638,7 @@ export function scheduledRunner(
 		} finally {
 			watched.stop()
 			clearTurnAttribution(turnTarget)
+			doneHere(turnTarget)
 		}
 	}
 

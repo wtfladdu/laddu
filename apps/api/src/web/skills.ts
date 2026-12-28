@@ -28,6 +28,7 @@ import { logoFinder, moveLogo, setLogo } from "../logos"
 import { object } from "../slack/api"
 import { skillText, splitSkill } from "../slack/home"
 import { people } from "../slack/messaging"
+import { channelsFor } from "../slack/my-channels"
 import {
 	approve,
 	AudienceChanged,
@@ -405,20 +406,10 @@ async function copy(deps: Deps, person: Person, id: string) {
 
 /** Who they could share with: people who use the bot, and channels they and the bot are in. */
 async function targets({ config, client }: Deps, person: Person) {
-	const channels: { id: string; name: string }[] = []
-	let cursor: string | undefined
-	do {
-		const page = await client.users.conversations({
-			user: person.userId,
-			types: "public_channel,private_channel",
-			exclude_archived: true,
-			limit: 200,
-			cursor,
-		})
-		for (const { id, name } of page.channels ?? [])
-			if (id && name) channels.push({ id, name })
-		cursor = page.response_metadata?.next_cursor || undefined
-	} while (cursor)
+	const [channels, everyone] = await Promise.all([
+		channelsFor(client, person),
+		people(client, person.teamId),
+	])
 	const { allowedUsers } = config
 	return {
 		groups: (await shares()).groups
@@ -429,7 +420,7 @@ async function targets({ config, client }: Deps, person: Person) {
 			)
 			.map(({ id, name, members }) => ({ id, name, members })),
 		everyone: isAdmin(config, person.userId),
-		people: (await people(client, person.teamId))
+		people: everyone
 			.filter(
 				({ id }) =>
 					id !== person.userId &&
@@ -441,7 +432,7 @@ async function targets({ config, client }: Deps, person: Person) {
 				picture: picture ?? null,
 			}))
 			.sort((a, b) => a.name.localeCompare(b.name)),
-		channels: channels.sort((a, b) => a.name.localeCompare(b.name)),
+		channels,
 	}
 }
 

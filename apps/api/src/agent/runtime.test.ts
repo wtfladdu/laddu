@@ -1,52 +1,56 @@
 import { expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
+import { launchMessage } from "./launch"
 import { turnEnv } from "./turn"
 
-test.each(["codex", "claude", "agy", "opencode"])(
-	"the %s wrapper forwards the turn audience to docker exec",
-	async provider => {
-		const directory = `/tmp/laddu-wrapper-${crypto.randomUUID()}`
-		const wrapper = Bun.fileURLToPath(
-			new URL(`../../scripts/${provider}-docker.sh`, import.meta.url),
-		)
+test.each(["codex", "claude", "agy", "opencode"] as const)(
+	"%s runs with the turn's audience, and only what the turn hands over",
+	async agent => {
+		const { root, start } = await launchSandbox()
 		try {
-			// Stop before the container and inspect just the environment options sent to Docker.
-			await Bun.write(
-				`${directory}/docker`,
-				`#!/bin/sh
-[ "$1" = exec ] && [ "$2" = -i ] || exit 1
-shift 2
-while [ "$1" = -e ]; do
-  if [ "$2" = LADDU_AUDIENCE ]; then echo "$LADDU_AUDIENCE"; fi
-  shift 2
-done
-[ "$1" = test-container ]
-`,
-				{ createPath: true },
-			)
-			await Bun.$`chmod +x ${directory}/docker`
 			for (const audience of [
 				"public",
 				"unknown",
 				"private-channel:C123",
+				undefined,
 			]) {
 				const env = turnEnv(
 					"test",
 					{ teamId: "T123", userId: "U123" },
+					audience
+						? {
+								channel:
+									audience === "public" ? "C111" : "D111",
+								threadTs: "1.0",
+								timezone: "UTC",
+							}
+						: undefined,
 					undefined,
 					audience,
 				)
-				const output = await Bun.$`${wrapper}`
-					.env({
-						...env,
-						PATH: directory,
-						LADDU_CONTAINER: "test-container",
-					})
-					.text()
-				expect(output.trim()).toBe(audience)
+				const { stdout } = await start(agent, REPORT_ENV, env)
+				const found = new Map(
+					stdout
+						.split("\n")
+						.map(
+							line =>
+								line.split(/=(.*)/s).slice(0, 2) as [
+									string,
+									string,
+								],
+						),
+				)
+				expect(found.get("LADDU_AUDIENCE")).toBe(audience ?? "unknown")
+				expect(found.get("LADDU_CONVERSATION")).toBe(
+					env.LADDU_CONVERSATION,
+				)
+				expect(found.get("name")).toBe(`${agent}[turn=test]`)
+				// Python may set this for itself; it's not the container's.
+				expect(found.has("LC_CTYPE")).toBe(false)
+				expect(found.get("LADDU_CALLER")).toBe(env.LADDU_CALLER)
 			}
 		} finally {
-			await Bun.$`rm -rf ${directory}`.quiet()
+			await Bun.$`rm -rf ${root}`.quiet()
 		}
 	},
 )
@@ -61,11 +65,6 @@ for (const tool of ["desktop", "memory", "recall", "research", "tailnet"]) {
 			const child = Bun.spawn(
 				[tool === "research" ? Bun.argv[0]! : "python3", command, flag],
 				{
-					env: {
-						...Bun.env,
-						LADDU_HISTORY_DIR: "/dev/null/history",
-						LADDU_MEMORY_DIR: "/dev/null/memory",
-					},
 					stdout: "pipe",
 					stderr: "pipe",
 				},
@@ -103,149 +102,24 @@ test.each(["--help", "-h", "help"])(
 	},
 )
 
-test("recall keeps private audiences out of default searches and shows them with --anywhere", async () => {
-	const command = Bun.fileURLToPath(
-		new URL("../../runtime/recall", import.meta.url),
-	)
-	const directory = `/tmp/laddu-recall-test-${crypto.randomUUID()}`
-	const env = { ...Bun.env, LADDU_HISTORY_DIR: directory }
-	const add = async (audience: string, text: string) => {
-		const child = Bun.spawn(["python3", command, "add"], {
-			env,
-			stdin: "pipe",
-			stdout: "pipe",
-			stderr: "pipe",
-		})
-		child.stdin.write(
-			JSON.stringify({
-				at: "2026-12-24T00:00:00Z",
-				place: audience,
-				thread: `${audience}:1`,
-				audience,
-				messages: text,
-				reply: `reply ${text}`,
-			}),
-		)
-		child.stdin.end()
-		const [code, stderr] = await Promise.all([
-			child.exited,
-			new Response(child.stderr).text(),
-		])
-		expect(code).toBe(0)
-		expect(stderr).toBe("")
-	}
-	const run = async (args: string[], audience: string) => {
-		const child = Bun.spawn(["python3", command, ...args], {
-			env: { ...env, LADDU_AUDIENCE: audience },
-			stdout: "pipe",
-			stderr: "pipe",
-		})
-		const [code, stdout, stderr] = await Promise.all([
-			child.exited,
-			new Response(child.stdout).text(),
-			new Response(child.stderr).text(),
-		])
-		expect(code).toBe(0)
-		expect(stderr).toBe("")
-		return stdout
-	}
-	try {
-		await add("private-channel:C_SECRET", "private decision")
-		await add("public", "public decision")
-		await add("unknown", "unverified decision")
-		// The previous writer also used public for a failed lookup.
-		const db = new Database(`${directory}/history.db`)
-		try {
-			db.run(
-				"INSERT INTO turns (at, place, thread, audience, messages, reply) VALUES ('2026-12-24', 'old', 'C1:1', 'public', 'legacy decision', 'ok')",
-			)
-		} finally {
-			db.close()
-		}
-		const unknown = await run(["recent"], "unknown")
-		expect(unknown).toContain("public decision")
-		expect(unknown).not.toContain("unverified decision")
-		expect(unknown).not.toContain("private decision")
-		const publicResults = await run(["search", "decision"], "public")
-		expect(publicResults).not.toContain("unverified")
-		expect(publicResults).not.toContain("legacy")
-		expect(publicResults).toContain("public [decision]")
-		expect(publicResults).not.toContain("private [decision]")
-		const privateResults = await run(
-			["search", "decision"],
-			"private-channel:C_SECRET",
-		)
-		expect(privateResults).toContain("private [decision]")
-		expect(privateResults).toContain("public [decision]")
-		const anywhere = await run(
-			["search", "decision", "--anywhere"],
-			"public",
-		)
-		expect(anywhere).toContain("private [decision]")
-		expect(anywhere).toContain("legacy [decision]")
-		const hidden = await Bun.$`python3 ${command} show 3`
-			.env({ ...env, LADDU_AUDIENCE: "unknown" })
-			.nothrow()
-			.quiet()
-		expect(hidden.exitCode).toBe(1)
-		expect(hidden.stdout.toString()).toBe("")
-		expect(hidden.stderr.toString()).toContain(
-			"no turn #3 in this audience",
-		)
-	} finally {
-		await Bun.$`rm -rf ${directory}`.quiet()
-	}
-})
-
-test.each(["public", "unknown"])(
-	"memory is unavailable for %s audiences",
-	async audience => {
+test.each(["memory", "recall"])(
+	"%s does nothing without the bot's credential for the turn",
+	async tool => {
 		const command = Bun.fileURLToPath(
-			new URL("../../runtime/memory", import.meta.url),
+			new URL(`../../runtime/${tool}`, import.meta.url),
 		)
-		const directory = `/tmp/laddu-memory-test-${crypto.randomUUID()}`
-		await Bun.write(`${directory}/USER.md`, "private profile", {
-			createPath: true,
-		})
-		try {
-			const shown = Bun.spawn(["python3", command, "show"], {
-				env: {
-					...Bun.env,
-					LADDU_MEMORY_DIR: directory,
-					LADDU_AUDIENCE: audience,
-				},
+		const child = Bun.spawn(
+			["python3", command, tool === "memory" ? "show" : "recent"],
+			{
+				env: { ...Bun.env, LADDU_API: "http://127.0.0.1:9" },
 				stdout: "pipe",
 				stderr: "pipe",
-			})
-			const [showCode, showOut] = await Promise.all([
-				shown.exited,
-				new Response(shown.stdout).text(),
-			])
-			expect(showCode).toBe(0)
-			expect(showOut).toContain("memory is unavailable")
-			expect(showOut).not.toContain("private profile")
-
-			const add = Bun.spawn(
-				["python3", command, "add", "notes", "new fact"],
-				{
-					env: {
-						...Bun.env,
-						LADDU_MEMORY_DIR: directory,
-						LADDU_AUDIENCE: audience,
-					},
-					stdout: "pipe",
-					stderr: "pipe",
-				},
-			)
-			const [addCode, addErr] = await Promise.all([
-				add.exited,
-				new Response(add.stderr).text(),
-			])
-			expect(addCode).not.toBe(0)
-			expect(addErr).toContain("memory is unavailable")
-		} finally {
-			await Bun.$`rm -rf ${directory}`.quiet()
-		}
+			},
+		)
+		expect(await child.exited).toBe(1)
+		expect(await new Response(child.stderr).text()).toContain(
+			"no connection to the bot",
+		)
 	},
 )
 
@@ -625,9 +499,18 @@ else:
 	)
 })
 
-/** The real wrappers, with a `docker` that runs their setup here: /opt/laddu and HOME are in a
- * temporary folder, and the agent only reports which of its skills it can't read. */
-async function wrapperSandbox() {
+/** What the stand-in agent reports: which of its skills it can't read, while others start. */
+const REPORT_SKILLS = `
+for round in 1 2 3 4 5; do
+  for skill in $EXPECTED; do [ -f "$HOME/$SKILLS/$skill/SKILL.md" ] || echo "missing $skill"; done
+  sleep 0.02
+done
+echo started`
+/** Or the name of its process and its environment. */
+const REPORT_ENV = `read -r -d "" name < /proc/$$/cmdline; echo "name=$name"; exec env`
+
+/** The real launch.py, with /opt/laddu and HOME in a temporary folder. */
+async function launchSandbox() {
 	const root = (await Bun.$`mktemp -d`.text()).trim()
 	const write = (path: string, text: string) =>
 		Bun.write(`${root}/${path}`, text, { createPath: true })
@@ -651,58 +534,46 @@ async function wrapperSandbox() {
 	await write("opt/runtime/config.toml", "")
 	await write("home/.laddu/claude-mcp.json", "{}")
 	await Bun.$`mkdir -p ${root}/home/workspace`
-	const share = await Bun.file(
-		new URL("../../runtime/share", import.meta.url),
-	).text()
-	await write(
-		"opt/runtime/bin/share",
-		share.replaceAll("/opt/laddu", `${root}/opt`),
-	)
-	await write(
-		"bin/docker",
-		`#!/bin/bash
-while [ "$1" != test-container ]; do shift; done
-script="\${4//\\/opt\\/laddu/$ROOT/opt}"
-exec bash -c "$script" "\${@:5}"
-`,
-	)
-	for (const agent of ["codex", "claude", "agy", "opencode"])
+	for (const [from, to] of [
+		["share", "bin/share"],
+		["plugins", "bin/plugins"],
+		["connections", "bin/connections"],
+		["inside/launch.py", "inside/launch.py"],
+	])
 		await write(
-			`bin/${agent}`,
-			`#!/bin/bash
-for round in 1 2 3 4 5; do
-  for skill in $EXPECTED; do [ -f "$HOME/$SKILLS/$skill/SKILL.md" ] || echo "missing $skill"; done
-  sleep 0.02
-done
-echo started
-`,
+			`opt/runtime/${to}`,
+			(
+				await Bun.file(
+					new URL(`../../runtime/${from}`, import.meta.url),
+				).text()
+			).replaceAll("/opt/laddu", `${root}/opt`),
 		)
-	await Bun.$`chmod -R +x ${root}/bin ${root}/opt/runtime/bin`
-	// The runtime image has GNU ln, whose -f swaps a link in whole. Ubuntu 26.04 (CI) has another ln
-	// by default, which fails when several run at once, and keeps GNU's as gnuln.
-	const gnuLn = Bun.which("gnuln")
-	if (gnuLn) await Bun.$`ln -s ${gnuLn} ${root}/bin/ln`
-	const start = async (agent: string, skills: string, expected: string[]) => {
+	await write("opt/runtime/bin/confine", "def confine(): pass\n")
+	// Each agent is a shell, told what to report by its arguments.
+	await Bun.$`mkdir -p ${root}/bin && chmod -R +x ${root}/opt/runtime/bin`
+	for (const agent of ["codex", "claude", "agy", "opencode"])
+		await Bun.$`ln -s ${Bun.which("bash")} ${root}/bin/${agent}`
+	const start = async (
+		agent: "codex" | "claude" | "agy" | "opencode",
+		script: string,
+		env: Record<string, string>,
+	) => {
 		const child = Bun.spawn(
 			[
-				Bun.fileURLToPath(
-					new URL(
-						`../../scripts/${agent}-docker.sh`,
-						import.meta.url,
-					),
-				),
+				"python3",
+				"-I",
+				"-S",
+				"-X",
+				"utf8",
+				`${root}/opt/runtime/inside/launch.py`,
 			],
 			{
 				env: {
 					PATH: `${root}/bin:${Bun.env.PATH}`,
-					ROOT: root,
 					HOME: `${root}/home`,
 					CODEX_HOME: `${root}/home/.codex`,
-					LADDU_CONTAINER: "test-container",
-					SKILLS: skills,
-					EXPECTED: expected.join(" "),
 				},
-				stdin: "ignore",
+				stdin: launchMessage(agent, ["-c", script], env),
 				stdout: "pipe",
 				stderr: "pipe",
 			},
@@ -727,7 +598,7 @@ const SKILL_FOLDERS = [
 test.each(SKILL_FOLDERS)(
 	"%s turns that start together all start, with every skill",
 	async (agent, skills) => {
-		const { root, names, start } = await wrapperSandbox()
+		const { root, names, start } = await launchSandbox()
 		try {
 			const expected = [
 				...names.map(name => `shared-${name}`),
@@ -739,7 +610,10 @@ test.each(SKILL_FOLDERS)(
 			for (let round = 0; round < 3; round++) {
 				const starts = await Promise.all(
 					Array.from({ length: 8 }, () =>
-						start(agent, skills, expected),
+						start(agent, REPORT_SKILLS, {
+							SKILLS: skills,
+							EXPECTED: expected.join(" "),
+						}),
 					),
 				)
 				for (const result of starts)
@@ -765,11 +639,14 @@ test.each(SKILL_FOLDERS)(
 test.each(SKILL_FOLDERS.slice(1))(
 	"%s doesn't start, and says why, when its skills can't be set up",
 	async (agent, skills) => {
-		const { root, start } = await wrapperSandbox()
+		const { root, start } = await launchSandbox()
 		const folder = `${root}/home/${skills}`
 		try {
 			await Bun.$`mkdir -p ${folder} && ln -s ${root}/gone ${folder}/removed && chmod 555 ${folder}`
-			const result = await start(agent, skills, [])
+			const result = await start(agent, REPORT_SKILLS, {
+				SKILLS: skills,
+				EXPECTED: "",
+			})
 			expect(result.code).not.toBe(0)
 			expect(result.stdout).toBe("")
 			// The bot shows the last line.
@@ -781,3 +658,71 @@ test.each(SKILL_FOLDERS.slice(1))(
 		}
 	},
 )
+
+test("their keys, shared keys and configuration reach the agent as they are now", async () => {
+	const { root, start } = await launchSandbox()
+	try {
+		const key = (name: string, value: string) =>
+			Bun.write(`${root}/home/.laddu/keys/${name}`, value, {
+				createPath: true,
+			})
+		await key("MY_KEY", "mine\n")
+		// Bash's own: in the environment it would change how every script runs.
+		await key("SHELLOPTS", "xtrace")
+		await key("lowercase", "no")
+		await Bun.write(`${root}/opt/shared/keys/x/TEAM_KEY`, "team")
+		await Bun.write(
+			`${root}/opt/shared/index.json`,
+			JSON.stringify({
+				items: [
+					{
+						kind: "key",
+						name: "TEAM_KEY",
+						id: "s1",
+						version: 2,
+						channel: "C1",
+						path: `${root}/opt/shared/keys/x/TEAM_KEY`,
+					},
+				],
+			}),
+		)
+		await Bun.write(`${root}/home/.laddu/mcp.toml`, "[mcp_servers.mine]\n")
+		await Bun.write(`${root}/opt/persona-local/AGENTS.local.md`, "local")
+		const caller = "T1.U1.C1.1.1.0.sig"
+		for (const agent of ["codex", "claude", "agy", "opencode"] as const) {
+			const { stdout, stderr, code } = await start(agent, REPORT_ENV, {
+				LADDU_CALLER: caller,
+			})
+			expect([agent, code, stderr]).toEqual([agent, 0, ""])
+			const lines = stdout.split("\n")
+			expect(lines).toContain("MY_KEY=mine")
+			expect(lines).toContain("TEAM_KEY=team")
+			expect(stdout).not.toContain("xtrace")
+			expect(stdout).not.toContain("lowercase=")
+		}
+		const home = (path: string) => Bun.file(`${root}/home/${path}`).text()
+		for (const path of [
+			".codex/AGENTS.md",
+			".claude/CLAUDE.md",
+			".gemini/AGENTS.md",
+			".config/opencode/AGENTS.md",
+		])
+			expect(await home(path)).toBe("persona\n\nlocal")
+		expect(await home(".codex/config.toml")).toBe("[mcp_servers.mine]\n")
+		// A key they picked for this turn that's gone since: no other is used instead.
+		for (const agent of ["codex", "claude", "agy", "opencode"] as const) {
+			const refused = await start(agent, REPORT_ENV, {
+				LADDU_CALLER: caller,
+				LADDU_KEY_CHOICE: JSON.stringify({
+					name: "MY_KEY",
+					id: "gone",
+					version: 1,
+				}),
+			})
+			expect(refused).toMatchObject({ code: 1, stdout: "" })
+			expect(refused.stderr).toContain("shared key is unavailable")
+		}
+	} finally {
+		await Bun.$`rm -rf ${root}`.quiet()
+	}
+})

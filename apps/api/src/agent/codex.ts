@@ -3,19 +3,20 @@
  * (account.ts), and the login stays in their container, in Codex's own `auth.json`: Codex calls
  * the model and refreshes the login itself, so all of Codex works, sub-agents included.
  *
- * Each turn starts a `codex app-server` in the person's container (scripts/codex-docker.sh stands
- * in for the codex binary); unlike `codex exec` it takes more input mid-turn (steering) and stops
- * a turn cleanly (app-server.ts).
+ * Each turn starts a `codex app-server` in the person's container (launch.ts); unlike `codex exec`
+ * it takes more input mid-turn (steering) and stops a turn cleanly (app-server.ts).
  */
 import type { Attribution } from "../attribution"
 import type { BotConfig } from "../config"
 import {
-	CODEX_DOCKER_WRAPPER,
 	CONTAINER_WORKDIR,
+	endInBackground,
 	ensureContainer,
+	runEnded,
 	stopRun,
 } from "./containers"
 import { AppServer, asThreadItem } from "./app-server"
+import { startAgent } from "./launch"
 import { ModelCache } from "./model-cache"
 import {
 	CODEX_AUTH_ERROR_PATTERN,
@@ -24,17 +25,16 @@ import {
 	NotSignedInError,
 } from "./errors"
 import { stepTracker, type Step } from "./steps"
-import { runTool } from "./tools"
 import {
-	childEnv,
+	asked,
 	collectOutbox,
-	containerWorkspace,
-	loadMemory,
-	memoryNote,
+	memoryGiven,
 	newTurnId,
 	outboxNote,
+	prepareTurn,
 	saveAttachments,
 	turnEnv as makeTurnEnv,
+	turnPrompt,
 	type ModelOption,
 	type TurnFile,
 	type TurnOptions,
@@ -75,8 +75,12 @@ export async function openCodex(
 	const container = await ensureContainer(config, user.teamId, user.userId)
 	signal?.throwIfAborted()
 	const server = new AppServer(
-		[CODEX_DOCKER_WRAPPER, "app-server", ...configArgs(overrides)],
-		childEnv({ LADDU_CONTAINER: container, ...env }),
+		startAgent(
+			container,
+			"codex",
+			["app-server", ...configArgs(overrides)],
+			env,
+		),
 	)
 	const cancel = () => {
 		server.close()
@@ -101,12 +105,11 @@ export async function openCodex(
 		server.notify("initialized")
 	} catch (error) {
 		server.close()
-		// Closing docker exec only ends the host-side process. The app-server inside
+		// Closing it only lets go of it on this machine. The app-server inside
 		// the user's container can otherwise survive a failed initialization and
 		// keep Codex's thread writer lock for the next request.
 		if (env.LADDU_TURN)
-			if (env.LADDU_TURN)
-				await stopRun(container, env.LADDU_TURN).catch(() => {})
+			await stopRun(container, env.LADDU_TURN).catch(() => {})
 		throw error
 	} finally {
 		signal?.removeEventListener("abort", cancel)
@@ -521,17 +524,31 @@ export function codexFastTier(
 
 export async function runCodexTurn(options: TurnOptions): Promise<TurnResult> {
 	options.signal?.throwIfAborted()
-	const { config, input, slack } = options
+	const { config, slack } = options
 	const track = stepTracker(
 		step => options.onStep?.(step),
 		todos => options.onTodos?.(todos),
 	)
 
 	const turnId = newTurnId()
-	const { server, container } = await openCodex(
+	const container = await ensureContainer(
+		config,
+		options.user.teamId,
+		options.user.userId,
+	)
+	await runEnded(options.threadId)
+	options.signal?.throwIfAborted()
+	const preparing = prepareTurn(container, turnId, options)
+	const { server } = await openCodex(
 		config,
 		options.user,
-		makeTurnEnv(turnId, options.user, slack, options.audience),
+		makeTurnEnv(
+			turnId,
+			options.user,
+			slack,
+			options.review,
+			options.audience,
+		),
 		{
 			...(config.fast ? { service_tier: "fast" } : {}),
 			model_reasoning_effort: config.reasoningEffort,
@@ -539,16 +556,16 @@ export async function runCodexTurn(options: TurnOptions): Promise<TurnResult> {
 			approval_policy: "never",
 		},
 	)
-	// Closing the app-server only ends `docker exec` on the host; the run inside needs ending too.
+	// Closing the app-server only lets go of it on this machine; the run inside needs ending too.
 	const stop = () => stopRun(container, turnId)
-	let workspace: Awaited<ReturnType<typeof containerWorkspace>>
+	let workspace: Awaited<typeof preparing>
 	try {
 		const account = await server.request<{ account: unknown }>(
 			"account/read",
 			{},
 		)
 		if (!account.account) throw new NotSignedInError()
-		workspace = await containerWorkspace(container, turnId)
+		workspace = await preparing
 		options.signal?.throwIfAborted()
 	} catch (error) {
 		server.close()
@@ -556,8 +573,7 @@ export async function runCodexTurn(options: TurnOptions): Promise<TurnResult> {
 		throwIfCodexAuthError(error, options.user)
 		throw error
 	}
-	const { saveFile, outbox, listOutbox } = workspace
-	options.onOutbox?.(outbox)
+	const { cwd, saveFile, outbox, listOutbox, memory } = workspace
 
 	// The CLI reads image paths itself, so files must exist where it runs (inside the container).
 	const attach = async (files: TurnFile[]) => {
@@ -582,6 +598,7 @@ export async function runCodexTurn(options: TurnOptions): Promise<TurnResult> {
 		)
 	})
 	let unlistenStderr: (() => void) | undefined
+	let answered = false
 	// Stopping: ask Codex to end the turn (it reports it as interrupted), then end the process.
 	let stopping: Promise<void> | undefined
 	const onAbort = () => {
@@ -603,7 +620,7 @@ export async function runCodexTurn(options: TurnOptions): Promise<TurnResult> {
 		const threadParams = {
 			// Unset: Codex's default model for their plan.
 			...(config.model ? { model: config.model } : {}),
-			cwd: CONTAINER_WORKDIR,
+			cwd,
 			// The container is the boundary (network is set on the container), so no nested sandbox.
 			sandbox: "danger-full-access",
 			approvalPolicy: "never",
@@ -623,6 +640,8 @@ export async function runCodexTurn(options: TurnOptions): Promise<TurnResult> {
 					}
 				: threadParams,
 		)
+		const { input, files: attached = [] } = await asked(options)
+
 		threadId = opened.thread.id
 		options.onThread?.(threadId)
 		const modelId = opened.model || config.model || undefined
@@ -642,18 +661,14 @@ export async function runCodexTurn(options: TurnOptions): Promise<TurnResult> {
 		options.onAttribution?.(attribution)
 		options.signal?.throwIfAborted()
 
-		const memory = await loadMemory(options.audience, () =>
-			runTool(config, options.user, ["memory", "show"]),
-		)
-		const { note, images } = await attach(options.files ?? [])
-		const recalled = memoryNote(memory)
-		const notes = [note, outboxNote(outbox)].filter(Boolean)
+		const { note, images } = await attach(attached)
 
 		let answer = ""
 		const commentaryItems = new Set<string>()
 		let lastError: string | null = null
 		let lastUsageLimit = false
 		let lastAuthError = false
+		let summarized = false
 		// Subscribed before the turn starts, so no event is missed.
 		unlistenStderr = server.listenStderr(line => {
 			if (finished) return
@@ -696,6 +711,7 @@ export async function runCodexTurn(options: TurnOptions): Promise<TurnResult> {
 					case "item/started":
 					case "item/completed": {
 						const raw = params.item as Record<string, unknown>
+						if (raw?.type === "contextCompaction") summarized = true
 						if (raw?.type !== "userMessage") retries.clear()
 						if (
 							method === "item/started" &&
@@ -828,9 +844,13 @@ export async function runCodexTurn(options: TurnOptions): Promise<TurnResult> {
 				threadId,
 				input: [
 					text(
-						[recalled, input, ...notes]
-							.filter(Boolean)
-							.join("\n\n"),
+						turnPrompt({
+							threadId: options.threadId,
+							memory,
+							input,
+							files: note,
+							outbox,
+						}),
 					),
 					...images,
 				],
@@ -894,7 +914,9 @@ export async function runCodexTurn(options: TurnOptions): Promise<TurnResult> {
 			throw new Error(
 				ended.error ?? `Codex ended the turn (${ended.status})`,
 			)
+		memoryGiven(threadId, summarized ? null : memory)
 		const { files, skipped } = await collectOutbox(await listOutbox())
+		answered = true
 		return {
 			threadId,
 			text:
@@ -918,6 +940,7 @@ export async function runCodexTurn(options: TurnOptions): Promise<TurnResult> {
 		// Always reap the in-container process, including normal completion and
 		// initialization failures. Otherwise a killed docker exec can leave an
 		// active Codex writer behind and make the next turn fail immediately.
-		await stop()
+		if (answered && threadId) endInBackground(threadId, stop())
+		else await stop()
 	}
 }

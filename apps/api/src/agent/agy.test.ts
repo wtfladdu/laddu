@@ -2,9 +2,9 @@ import { expect, test } from "bun:test"
 import type { AcpSessionInfo } from "./acp"
 import {
 	AGY_CREDENTIAL_CHECK,
-	agyLimitErrorFrom,
+	agyError,
+	agyReplyError,
 	agySignInLink,
-	assertNotAgyQuotaReply,
 	parseAgyModels,
 } from "./agy"
 import { AgyLimitError, classify, NotSignedInError } from "./errors"
@@ -157,37 +157,29 @@ test("Antigravity quota-reached reply text throws AgyLimitError instead of posti
 		":warning: Quota exceeded for this model.",
 		"Quota reached — resets in 20m.",
 	]) {
-		let caught: unknown
-		try {
-			assertNotAgyQuotaReply(reply, 0)
-		} catch (error) {
-			caught = error
-		}
+		const caught = agyReplyError(reply)
 		expect(caught).toBeInstanceOf(AgyLimitError)
 		expect(classify(caught).kind).toBe("usage_limit")
 	}
 
 	// Normal warnings without quota language, replies with outbox files, and regular answers pass through.
-	expect(() =>
-		assertNotAgyQuotaReply("⚠ Back up the database before migrating.", 0),
-	).not.toThrow()
-	expect(() =>
-		assertNotAgyQuotaReply(
+	expect(agyReplyError("⚠ Back up the database before migrating.")).toBeNull()
+	expect(
+		agyReplyError(
 			"⚠ Individual quota reached for Gemini 4 Neon (High).",
 			1,
 		),
-	).not.toThrow()
-	expect(() =>
-		assertNotAgyQuotaReply("Here is the weekly summary.", 0),
-	).not.toThrow()
+	).toBeNull()
+	expect(agyReplyError("Here is the weekly summary.")).toBeNull()
 
-	expect(
-		agyLimitErrorFrom(new Error("Individual quota reached")),
-	).toBeInstanceOf(AgyLimitError)
-	expect(agyLimitErrorFrom(new Error("RESOURCE_EXHAUSTED"))).toBeInstanceOf(
+	expect(agyError(new Error("Individual quota reached"))).toBeInstanceOf(
 		AgyLimitError,
 	)
-	expect(agyLimitErrorFrom(new Error("random network error"))).toBeNull()
+	expect(agyError(new Error("RESOURCE_EXHAUSTED"))).toBeInstanceOf(
+		AgyLimitError,
+	)
+	const other = new Error("random network error")
+	expect(agyError(other)).toBe(other)
 })
 
 test("Antigravity gets a private MCP config with only this turn's selected keys", async () => {
@@ -308,12 +300,19 @@ cat "$3/config/mcp_config.json"
 })
 
 test("Antigravity reports only its own email, even with another Gemini login", async () => {
-	const home = await Bun.$`mktemp -d`.text().then((s) => s.trim())
+	const home = await Bun.$`mktemp -d`.text().then(s => s.trim())
 	try {
 		const file = `${home}/.gemini/antigravity-cli/antigravity-oauth-token`
-		const check = () => Bun.$`HOME=${home} sh -c ${AGY_CREDENTIAL_CHECK}`.text()
-		await Bun.write(`${home}/.gemini/google_accounts.json`, '{"active":"other@example.org"}')
-		await Bun.write(file, '{"id_token_email":"agy@example.org","token":"private"}')
+		const check = () =>
+			Bun.$`HOME=${home} sh -c ${AGY_CREDENTIAL_CHECK}`.text()
+		await Bun.write(
+			`${home}/.gemini/google_accounts.json`,
+			'{"active":"other@example.org"}',
+		)
+		await Bun.write(
+			file,
+			'{"id_token_email":"agy@example.org","token":"private"}',
+		)
 		expect(await check()).toBe("1 0 agy@example.org\n")
 		await Bun.write(file, '{"token":"private"}')
 		expect(await check()).toBe("1 0 \n")
