@@ -1,6 +1,6 @@
 ---
 name: remote-tools
-description: Use remote tools or control a computer over SSH, including multi-hop access.
+description: Control computers over SSH.
 ---
 
 ## Pick the target

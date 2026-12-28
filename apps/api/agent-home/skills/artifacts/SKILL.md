@@ -1,6 +1,6 @@
 ---
 name: artifacts
-description: Publish interactive reports, charts and dashboards at a shareable link.
+description: Publish dashboards and reports.
 ---
 
 If there's no `laddu-artifact` command, publishing is turned off here: send the page as a file instead.

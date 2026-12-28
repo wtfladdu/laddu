@@ -9,6 +9,7 @@ send you this:".
   slack find "<name or email>"             people in the workspace: Slack ID, name, title, email
   slack dm <@U123 | U123 | email> "text" [--from-laddu] [--asked]
   slack methods [method] | capabilities
+  slack present <JSON|@file>   native chart, table, cards or details in this reply (guide blocks)
   slack api <method> '<JSON arguments>' [--as auto|user|laddu] [--asked]
   slack search "in:general decision" [--files] [--page 1]
   slack channels | history <channel> | thread <channel> <ts>
@@ -66,7 +67,7 @@ The answer to a form is JSON by field label: IDs for people and channels, ISO fo
 
 JSON arguments may be read from @filename. Run slack methods <method> for required/optional
 arguments and token requirements. Results include pagination cursors; continue explicitly.
-Free history is limited to 90 days. Lists, Workflow Builder and paid agent surfaces aren't tools.
+Check slack capabilities for available identities. Use slack connect --lists or --groups for optional grants.
 
 Use IDs from "People here" or `slack find`; never guess one. At most 20 DMs an hour per person.
 
@@ -262,7 +263,10 @@ def changes(checkout, base):
 def main():
     parser = argparse.ArgumentParser(prog="slack", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("status", "connect", "disconnect"):
+    connect = commands.add_parser("connect")
+    connect.add_argument("--lists", action="store_true")
+    connect.add_argument("--groups", action="store_true")
+    for name in ("status", "disconnect"):
         commands.add_parser(name)
     find = commands.add_parser("find")
     find.add_argument("query")
@@ -273,6 +277,7 @@ def main():
     methods = commands.add_parser("methods")
     methods.add_argument("method", nargs="?")
     commands.add_parser("capabilities")
+    commands.add_parser("present").add_argument("spec")
     api = commands.add_parser("api")
     api.add_argument("method")
     api.add_argument("arguments", nargs="?", default="{}")
@@ -361,7 +366,7 @@ def main():
     if args.command == "status":
         call("/slack/status", method="GET")
     elif args.command == "connect":
-        call("/slack/connect", {})
+        call("/slack/connect", {"lists": args.lists, "groups": args.groups})
     elif args.command == "disconnect":
         call("/slack/connect", method="DELETE")
     elif args.command == "find":
@@ -371,6 +376,8 @@ def main():
     elif args.command in ("methods", "capabilities"):
         query = urllib.parse.urlencode({"method": args.method}) if args.command == "methods" and args.method else ""
         call(f"/slack/{args.command}?{query}", method="GET")
+    elif args.command == "present":
+        call("/slack/present", json_input(args.spec))
     elif args.command == "api":
         call("/slack/api", {"method": args.method, "args": json_input(args.arguments), "as": args.identity})
     elif args.command == "search":

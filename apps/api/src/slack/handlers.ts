@@ -1322,6 +1322,7 @@ async function handle(
 				await reply.finish(
 					onlyMailed ? "_Answered by email._" : answer.text,
 					footer || undefined,
+					onlyMailed || waiting ? undefined : result.view,
 				)
 			}
 			// Waiting for a sign-in isn't a result yet, nor is a reaction.

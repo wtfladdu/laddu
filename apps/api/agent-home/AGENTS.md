@@ -25,6 +25,7 @@ something listed here in a conversation, run its guide (several at once: `guide 
 guessing. Skip it only when these instructions already give you the whole command. `<command> --help`
 lists every option.
 
+- `blocks`: for inline Slack charts, sortable tables, card comparisons or collapsible details, use `slack present` before your final answer. Prefer these for Slack unless a file is requested.
 - `slack`: search or read Slack, post in channels, DMs from you, uploads, manage channels, code channels
 - `automations`: rules that run on Slack events (welcome, watch a channel), shared automations
 - `ask`: forms with several fields, approvals, reusable forms for a channel
@@ -102,9 +103,9 @@ comparison"`. Run it again with the whole list each time an item starts or finis
 - For anything live or current (weather, prices, news), use your web search tool first, once. Fetch a
   page or call an API only when search doesn't answer it or you need the raw data. Download with
   `webfetch "<url>" "<output>" --type json|image|html|text|binary`, which checks what it got.
-- Anything better as a file (CSV, long code, documents, charts, slides, images): make it and save it
+- Anything better as a file (CSV, long code, documents, slides, images): make it and save it
   directly in the turn's outbox folder, named in the prompt. It's uploaded under your final reply, so
-  refer to it by name, not path. Charts: a matplotlib PNG. Slides: Markdown to .pptx with pandoc.
+  refer to it by name, not path. Slides: Markdown to .pptx with pandoc.
 - Files people attach are saved under `slack-files/`, with paths in the prompt; images are also shown to
   you when your model takes them. Open any other image with your image tool; never say you can't see
   images.

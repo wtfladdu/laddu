@@ -1,4 +1,5 @@
-/** Slack Free tools. Tokens stay on the host; the caller cannot select another person's identity. */
+/** Slack tools. Tokens stay on the host; the caller cannot select another person's identity. */
+import { formats } from "./presentation"
 import { nativeSend, needsMrkdwn } from "./native-send"
 import { systemName } from "./system"
 import type { App } from "@slack/bolt"
@@ -294,7 +295,30 @@ for (const verb of ["list", "info", "add", "delete", "complete"])
 		"",
 		!["list", "info"].includes(verb),
 	)
-// Free supports one canvas tab per channel. Standalone canvases and Lists are deliberately absent.
+add("slackLists.create", "user", "lists:write", "name", "schema", true)
+add("slackLists.items.list", "user", "lists:read", "list_id", "cursor limit")
+add(
+	"usergroups.list",
+	"either",
+	"usergroups:read",
+	"",
+	"include_count include_disabled",
+)
+add(
+	"usergroups.users.list",
+	"either",
+	"usergroups:read",
+	"usergroup",
+	"include_disabled",
+)
+add(
+	"usergroups.create",
+	"user",
+	"usergroups:write",
+	"name",
+	"description handle",
+	true,
+)
 add(
 	"conversations.canvases.create",
 	"user",
@@ -307,8 +331,8 @@ add(
 	"canvases.create",
 	"user",
 	"canvases:write",
-	"channel_id",
-	"title document_content",
+	"",
+	"channel_id title document_content",
 	true,
 )
 add("canvases.edit", "user", "canvases:write", "canvas_id changes", "", true)
@@ -401,6 +425,25 @@ export function slackFailure(error: unknown): SlackToolError {
 			`Slack needs ${data?.needed ?? "additional permissions"}. Reconnect with slack connect; the app installer may also need to reinstall laddu.`,
 			403,
 		)
+	if (
+		code === "not_allowed" ||
+		code === "restricted_action" ||
+		code === "not_admin" ||
+		code === "permission_denied"
+	)
+		return new SlackToolError(
+			"Slack denied this action. Check the account role and workspace policy.",
+			403,
+		)
+	if (
+		code === "token_revoked" ||
+		code === "invalid_auth" ||
+		code === "account_inactive"
+	)
+		return new SlackToolError(
+			`This Slack connection is no longer valid (${code}). Reconnect the account or reinstall the app.`,
+			403,
+		)
 	if (code === "not_allowed_token_type")
 		return new SlackToolError(
 			"Slack requires a different token type for this method. Try --as user and reconnect Slack.",
@@ -459,7 +502,7 @@ export async function callSlack(
 	const spec = methods[input.method]
 	if (!Object.hasOwn(methods, input.method) || !spec)
 		throw new SlackToolError(
-			"Method isn't exposed by laddu's Slack Free tools. Run slack methods.",
+			"Method isn't exposed by laddu's Slack tools. Run slack methods.",
 		)
 	if (input.as !== undefined && !["auto", "user", "laddu"].includes(input.as))
 		throw new SlackToolError("Identity must be auto, user or laddu.")
@@ -490,11 +533,68 @@ export async function callSlack(
 			`${input.method} requires --as ${spec.identity}.`,
 			403,
 		)
+	if (identity === "laddu" && paid(input.method)) {
+		const scopes = await botScopes(client, person)
+		if (scopes === null || (scopes && !granted(spec, scopes)))
+			throw new SlackToolError(
+				"The Slack app lacks access in this workspace. Check its installation and permissions.",
+				403,
+			)
+	}
 	if (identity === "user" && !saved)
 		throw new SlackToolError(
 			"Connect your Slack account with slack connect first.",
 			409,
 		)
+	if (
+		identity === "user" &&
+		!granted(
+			spec,
+			paid(input.method)
+				? ((await currentGrant(client, person, saved)) ?? [])
+				: saved!.scopes,
+		)
+	)
+		throw new SlackToolError(
+			"Reconnect with slack connect" +
+				(input.method.startsWith("slackLists.")
+					? " --lists"
+					: input.method.startsWith("usergroups.")
+						? " --groups"
+						: "") +
+				" to grant " +
+				spec.scopes.join(" or ") +
+				".",
+			403,
+		)
+	if (
+		paid(input.method) &&
+		!(
+			input.method === "canvases.create" &&
+			typeof args.channel_id === "string" &&
+			args.channel_id.trim()
+		)
+	) {
+		const plan = await workspacePlan(client)
+		if (plan === "free")
+			throw new SlackToolError(
+				"This action requires a paid Slack workspace.",
+				403,
+			)
+		if (
+			input.method === "usergroups.create" &&
+			!(await managesGroups(client, person))
+		)
+			throw new SlackToolError(
+				"Creating a user group requires a workspace administrator.",
+				403,
+			)
+	}
+	if (
+		input.method === "slackLists.items.list" &&
+		(typeof args.list_id !== "string" || !/^F[A-Z0-9]+$/.test(args.list_id))
+	)
+		throw new SlackToolError("Use a Slack List ID.")
 	const token = identity === "user" ? saved!.token : undefined
 	const options = { ...args }
 	if (
@@ -624,6 +724,30 @@ export async function callSlack(
 			}
 			result.channels = visible
 		}
+		// Group preferences can include private channel IDs. Only expose directory fields.
+		if (
+			input.method === "usergroups.list" &&
+			Array.isArray(result.usergroups)
+		)
+			result.usergroups = result.usergroups
+				.filter(object)
+				.map(
+					({
+						id,
+						name,
+						handle,
+						description,
+						user_count,
+						date_delete,
+					}) => ({
+						id,
+						name,
+						handle,
+						description,
+						user_count,
+						date_delete,
+					}),
+				)
 		console.info(
 			`[slack api] ${person.userId} ${input.method} as ${identity}`,
 		)
@@ -640,29 +764,152 @@ export async function callSlack(
 	}
 }
 
+function granted(spec: Method, scopes: string[]) {
+	return (
+		!spec.scopes.length || spec.scopes.some(scope => scopes.includes(scope))
+	)
+}
+function paid(name: string) {
+	return (
+		name.startsWith("slackLists.") ||
+		name.startsWith("usergroups.") ||
+		name === "canvases.create"
+	)
+}
+async function workspacePlan(client: SlackClient) {
+	try {
+		const result = await client.team.billing.info({})
+		const plan = result.plan
+		return result.ok &&
+			plan &&
+			["free", "std", "plus", "enterprise", "compliance"].includes(plan)
+			? plan
+			: "unknown"
+	} catch {
+		return "unknown"
+	}
+}
+async function managesGroups(client: SlackClient, person: Person) {
+	try {
+		const { user } = await client.users.info({ user: person.userId })
+		return (
+			user?.team_id === person.teamId &&
+			!user.deleted &&
+			!!(user.is_admin || user.is_owner)
+		)
+	} catch {
+		return false
+	}
+}
+// Check newly revoked or reduced grants without changing the identity of a pending call.
+async function currentGrant(
+	client: SlackClient,
+	person: Person,
+	saved: Awaited<ReturnType<typeof connection>>,
+) {
+	if (!saved) return null
+	try {
+		const result = await client.auth.test({ token: saved.token })
+		if (
+			(result.team_id && result.team_id !== person.teamId) ||
+			(result.user_id && result.user_id !== person.userId)
+		)
+			return null
+		const scopes = result.response_metadata?.scopes
+		return scopes
+			? saved.scopes.filter(scope => scopes.includes(scope))
+			: saved.scopes
+	} catch (error) {
+		const code = (error as { data?: { error?: string } }).data?.error
+		if (
+			code &&
+			["token_revoked", "invalid_auth", "account_inactive"].includes(code)
+		)
+			return null
+		return saved.scopes
+	}
+}
+async function botScopes(client: SlackClient, person: Person) {
+	try {
+		const result = await client.auth.test()
+		if (result.team_id && result.team_id !== person.teamId) return null
+		return result.response_metadata?.scopes
+	} catch (error) {
+		const code = (error as { data?: { error?: string } }).data?.error
+		if (
+			code &&
+			["token_revoked", "invalid_auth", "account_inactive"].includes(code)
+		)
+			return null
+		return undefined
+	}
+}
 export async function capabilities(
 	client: SlackClient,
 	person: Person,
 	method?: string,
 ) {
 	if (method && !Object.hasOwn(methods, method))
-		throw new SlackToolError("Unknown Slack Free method.")
-	const saved = await connection(person)
-	const catalog = method ? { [method]: methods[method] } : methods
+		throw new SlackToolError("Unknown Slack method.")
+	const [userScopes, plan, bot] = await Promise.all([
+		connection(person).then(saved => currentGrant(client, person, saved)),
+		workspacePlan(client),
+		botScopes(client, person),
+	])
+	const catalog: Record<
+		string,
+		Method & { availableAs: string[]; conditional: boolean }
+	> = {}
+	for (const [name, spec] of Object.entries(methods)) {
+		if (method && name !== method) continue
+		if (plan === "free" && paid(name) && name !== "canvases.create")
+			continue
+		const availableAs = []
+		if (
+			spec.identity !== "user" &&
+			name !== "conversations.replies" &&
+			bot !== null &&
+			(!bot || granted(spec, bot))
+		)
+			availableAs.push("laddu")
+		if (
+			spec.identity !== "laddu" &&
+			userScopes &&
+			granted(spec, userScopes)
+		)
+			availableAs.push("user")
+		if (!availableAs.length) continue
+		if (
+			name === "usergroups.create" &&
+			!(await managesGroups(client, person))
+		)
+			continue
+		const channelOnly = name === "canvases.create" && plan === "free"
+		catalog[name] = {
+			...spec,
+			availableAs,
+			conditional:
+				(paid(name) && plan === "unknown") ||
+				(!bot && availableAs.includes("laddu")),
+			...(channelOnly
+				? {
+						required: ["channel_id"],
+						optional: spec.optional.filter(k => k !== "channel_id"),
+					}
+				: {}),
+		}
+	}
+	if (method && !catalog[method])
+		throw new SlackToolError(
+			"Unavailable for this workspace, role or grant. Check slack status and reconnect if needed.",
+			403,
+		)
 	return {
-		planTarget: "free",
-		connected: !!saved,
-		userScopes: saved?.scopes ?? [],
-		historyLimitDays: 90,
+		presentations: formats,
+		connected: !!userScopes,
+		userScopes: userScopes ?? [],
+		...(plan === "free" ? { historyLimitDays: 90 } : {}),
 		methods: catalog,
-		excluded: [
-			"Lists",
-			"Workflow Builder",
-			"custom user groups",
-			"standalone canvases",
-			"Enterprise APIs",
-			"paid agent surfaces",
-		],
-		note: "Scopes shown are requirements, with alternatives for conversation types. Actual permissions and Slack availability are enforced on each call. Use returned cursors/pages to paginate.",
+		note: "Use availableAs to choose an identity explicitly. Conditional features need Slack confirmation. Slack checks resource access and grants on each call. Never use a write to test access.",
 	}
 }

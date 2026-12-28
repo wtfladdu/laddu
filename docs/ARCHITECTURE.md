@@ -152,7 +152,7 @@ apps/
                        `skills` (the Home tab's view of personal skills), `recall` (search this conversation's past turns), `schedule` (scheduled tasks),
                        `ado` (Azure DevOps), `code` (Azure Repos / CodeCommit coding tasks), `connections` (the person's keys,
                        their own MCP servers and accounts signed in on the container; the Home tab lists them),
-                       `ms` (Microsoft 365), `share` (sharing skills and keys), `laddu-artifact` (publishing pages), `slack` (Slack Free tools and event rules), `desktop` (laddu's computer:
+                       `ms` (Microsoft 365), `share` (sharing skills and keys), `laddu-artifact` (publishing pages), `slack` (Slack tools and event rules), `desktop` (laddu's computer:
                        skills.local/ (git-ignored) = the deployment's team skills;
                        plugins.local/ (git-ignored) = its own plugins
     plugins/           the plugins that ship with laddu, one folder each: microsoft-365 (`ms`),
@@ -606,11 +606,10 @@ Protocol and authentication: [Git smart HTTP](https://git-scm.com/docs/http-prot
 
 `slack/api.ts` is an explicit method catalog, exposed through signed `/slack/api` requests and
 `runtime/slack`. `slack methods [method]` describes arguments and scopes; `slack capabilities`
-reports the grant and Free-plan exclusions. The catalog covers search, channel/history/thread
-access, messaging/scheduling, reactions, pins, bookmarks, directory/profile/status/DND, files,
-reminders and channel canvases. It rejects unknown methods and arguments, caller-supplied tokens,
-other-person profile writes, standalone canvas creation, Lists, Workflow Builder and Enterprise
-methods. Each call reports the identity used. Auto uses the connected person's token where
+lists the current identities, grants and supported presentation formats. See
+[Slack capability coverage](SLACK-CAPABILITIES.md) for policy and deferred methods.
+The host rejects unknown arguments, caller-supplied tokens and other-person profile writes.
+Each call reports the identity used. Auto uses the connected person's token where
 supported; an explicit `--as laddu` uses the bot. User-only methods never fall back to bot access.
 Bot channel access requires the requester to be a member, including public-channel writes.
 Private channels in bot directory results are filtered by the requester's membership. Pagination

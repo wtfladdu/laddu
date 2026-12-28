@@ -188,7 +188,7 @@ test("scheduled Slack writes default to laddu while explicit user writes still u
 test("missing scopes produce reconnect guidance without discarding a valid token", async () => {
 	connection.mockResolvedValue({
 		token: "private-token",
-		scopes: ["chat:write"],
+		scopes: ["search:read"],
 		connectedAt: "2026-10-16",
 	})
 	apiCall.mockRejectedValueOnce({
@@ -202,7 +202,7 @@ test("missing scopes produce reconnect guidance without discarding a valid token
 	).rejects.toThrow("Reconnect with slack connect")
 })
 
-test("capability discovery never returns tokens or enables standalone canvases", async () => {
+test("capability discovery filters ungranted methods and keeps tokens private", async () => {
 	connection.mockResolvedValue({
 		token: "private-token",
 		scopes: ["chat:write"],
@@ -211,7 +211,7 @@ test("capability discovery never returns tokens or enables standalone canvases",
 	const catalog = await capabilities(client, person)
 	expect(catalog.connected).toBe(true)
 	expect(JSON.stringify(catalog)).not.toContain("private-token")
-	expect(methods["canvases.create"]?.required).toContain("channel_id")
+	expect(catalog.methods["canvases.create"]).toBeUndefined()
 	expect(methods["lists.create"]).toBeUndefined()
 })
 
@@ -574,4 +574,115 @@ test("a long report moves a complete link to the next Slack section", async () =
 		text: { text: string }
 	}[]
 	expect(blocks[1]!.text.text).toBe("<https://example.org/profile|Profile>")
+})
+
+test("plan, role and grant changes affect discovery and direct execution", async () => {
+	let plan = "free",
+		admin = false
+	const workspace = {
+		...client,
+		auth: {
+			test: async (args?: { token?: string }) =>
+				args?.token
+					? { user_id: person.userId, team_id: person.teamId }
+					: {
+							response_metadata: { scopes: ["chat:write"] },
+						},
+		},
+		team: { billing: { info: async () => ({ ok: true, plan }) } },
+		users: {
+			info: async () => ({
+				user: { team_id: person.teamId, is_admin: admin },
+			}),
+		},
+	} as unknown as SlackClient
+	connection.mockResolvedValue({
+		token: "private-token",
+		scopes: [
+			"lists:read",
+			"lists:write",
+			"canvases:write",
+			"usergroups:write",
+		],
+		connectedAt: "today",
+	})
+	const free = await capabilities(workspace, person)
+	expect(free.historyLimitDays).toBe(90)
+	expect(free.methods["canvases.create"]?.required).toEqual(["channel_id"])
+	expect(free.methods["chat.postMessage"]?.availableAs).toEqual(["laddu"])
+	expect(free.methods["slackLists.create"]).toBeUndefined()
+	const create = { method: "slackLists.create", args: { name: "Queue" } }
+	await expect(callSlack(workspace, person, create)).rejects.toThrow("paid")
+	expect(apiCall).not.toHaveBeenCalled()
+	plan = "std"
+	expect(
+		(await capabilities(workspace, person)).methods["slackLists.create"]
+			?.conditional,
+	).toBe(false)
+	await callSlack(workspace, person, create)
+	expect(apiCall).toHaveBeenCalledWith(create.method, {
+		name: "Queue",
+		token: "private-token",
+	})
+	plan = ""
+	expect(
+		(await capabilities(workspace, person)).methods["slackLists.create"]
+			?.conditional,
+	).toBe(true)
+	plan = "enterprise"
+	const group = { method: "usergroups.create", args: { name: "Support" } }
+	expect(
+		(await capabilities(workspace, person)).methods[group.method],
+	).toBeUndefined()
+	admin = true
+	expect(
+		(await capabilities(workspace, person)).methods[group.method]
+			?.availableAs,
+	).toEqual(["user"])
+	admin = false
+	await expect(callSlack(workspace, person, group)).rejects.toThrow(
+		"administrator",
+	)
+	connection.mockResolvedValue({
+		token: "private-token",
+		scopes: [],
+		connectedAt: "today",
+	})
+	await expect(callSlack(workspace, person, create)).rejects.toThrow(
+		"--lists",
+	)
+	expect(apiCall).toHaveBeenCalledTimes(1)
+})
+
+test("a changed workspace or reduced live grant cannot authorize a List write", async () => {
+	connection.mockResolvedValue({
+		token: "private-token",
+		scopes: ["lists:write"],
+		connectedAt: "today",
+	})
+	for (const auth of [
+		{ team_id: "OTHER", user_id: person.userId },
+		{
+			team_id: person.teamId,
+			user_id: person.userId,
+			response_metadata: { scopes: ["lists:read"] },
+		},
+	]) {
+		const workspace = {
+			...client,
+			auth: { test: async () => auth },
+		} as unknown as SlackClient
+		expect(
+			(await capabilities(workspace, person)).methods[
+				"slackLists.create"
+			],
+		).toBeUndefined()
+		await expect(
+			callSlack(workspace, person, {
+				method: "slackLists.create",
+				args: { name: "Orders" },
+			}),
+		).rejects.toThrow("--lists")
+	}
+	expect(apiCall).not.toHaveBeenCalled()
 })

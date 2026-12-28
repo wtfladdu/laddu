@@ -116,9 +116,14 @@ export function maskReply(reply: Reply, loading: Promise<Mask>): Reply {
 			textBuffer += delta
 			if (mask) flushText(mask)
 		},
-		async finish(text, footer) {
+		async finish(text, footer, view) {
 			textBuffer = ""
-			await reply.finish((await ready)(text), footer)
+			const mask = await ready
+			if (!view) return reply.finish(mask(text), footer)
+			const safe = JSON.parse(JSON.stringify(view), (_, v) =>
+				typeof v === "string" ? mask(v) : v,
+			)
+			await reply.finish(mask(text), footer, safe)
 		},
 		async fail(message) {
 			textBuffer = ""

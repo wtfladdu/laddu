@@ -109,7 +109,15 @@ beforeEach(async () => {
 	restore.push(
 		spyOn(userTokens, "connection").mockResolvedValue({
 			token: "xoxp-sam",
-			scopes: [],
+			scopes: [
+				"channels:history",
+				"groups:history",
+				"im:history",
+				"channels:read",
+				"search:read",
+				"files:read",
+				"lists:read",
+			],
 			connectedAt: "2026-12-25",
 		}),
 		spyOn(userTokens, "userToken").mockResolvedValue("xoxp-sam"),
@@ -369,6 +377,14 @@ test("in a channel, Slack reads stay in it until the person points somewhere els
 		])
 		expect(file.code).toBe(1)
 		expect(file.text).not.toContain("salary.pdf")
+		const rows = await run(GENERAL, [
+			"slack",
+			"api",
+			"slackLists.items.list",
+			'{"list_id":"FPRIVATE1"}',
+		])
+		expect(rows.code).toBe(1)
+		expect(slackCalls).not.toContain("slackLists.items.list")
 
 		// They name one, link another, and mention their DM with someone.
 		heardHere(turn, ["compare with #sales"])

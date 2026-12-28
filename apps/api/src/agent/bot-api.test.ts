@@ -410,9 +410,7 @@ test("expanded Slack CLI commands reach signed API tools and persisted rules", a
 		])
 		return { out, err, exit }
 	}
-	expect((await command(["capabilities"])).out).toContain(
-		'"planTarget":"free"',
-	)
+	expect((await command(["capabilities"])).out).toContain('"availableAs"')
 	const sent = await command([
 		"send",
 		"C00000001",
@@ -2353,4 +2351,32 @@ test("laddu-artifact publishes a folder, updates it, lists it and takes it down"
 	const linked = await run(caller, "publish", folder)
 	expect(linked.ok).toBe(false)
 	expect(linked.said).toContain("outside the folder")
+})
+
+test("native reply data stays with a single live attempt and never posts on its own", async () => {
+	const queue = (key: string, body: unknown) =>
+		fetch(api.url + "/slack/present", {
+			method: "POST",
+			headers: { "x-laddu-caller": key },
+			body: JSON.stringify(body),
+		})
+	const details = { kind: "details", title: "Trace", text: "Done" }
+	let stale = ""
+	const result = await withReaction(caller, async key => {
+		stale = key
+		expect((await queue(key, details)).status).toBe(200)
+		expect((await queue(key, { kind: "actions" })).status).toBe(400)
+		const other = await withReaction(caller, async () => ({
+			text: "other",
+		}))
+		expect(other.view).toBeUndefined()
+		return { text: "ok" }
+	})
+	expect(result.view?.blocks[0]?.type).toBe("container")
+	expect((await queue(stale, details)).status).toBe(403)
+	await withReaction({ ...caller, scheduled: true }, async key => {
+		expect((await queue(key, details)).status).toBe(403)
+		return {}
+	})
+	expect(posts).toHaveLength(0)
 })

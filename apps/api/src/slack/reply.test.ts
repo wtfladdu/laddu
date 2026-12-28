@@ -1,6 +1,8 @@
 import { expect, mock, spyOn, test } from "bun:test"
 import type { App } from "@slack/bolt"
 import { postAs, setAppearance } from "../appearance"
+import { presentation } from "./presentation"
+import { maskOf, maskReply } from "./key-mask"
 import { openReply, showTodos } from "./reply"
 
 type StreamArgs = Parameters<App["client"]["chat"]["appendStream"]>[0]
@@ -1650,4 +1652,105 @@ test("a new message refused from the start doesn't open another for every step",
 	}
 	await reply.finish("Done.")
 	expect(startStream).toHaveBeenCalledTimes(1)
+})
+
+test("only bounded, passive native replies reach the original thread", async () => {
+	const bar = {
+		kind: "bar",
+		title: "Sales",
+		columns: ["Sales"],
+		rows: [["Mon", 12]],
+	}
+	for (const invalid of [
+		{ ...bar, rows: [] },
+		{ ...bar, rows: Array(21).fill(["Mon", 2]) },
+		{
+			...bar,
+			rows: [
+				["Mon", 1],
+				["Mon", 2],
+			],
+		},
+		{ ...bar, kind: "pie", rows: [["Bad", 0]] },
+		[bar, bar, bar],
+		{ kind: "actions" },
+		{ kind: "details", title: "Log", text: "x".repeat(3001) },
+	])
+		expect(() => presentation(invalid)).toThrow()
+	for (const [input, kind] of [
+		[bar, "data_visualization"],
+		[{ ...bar, kind: "table", columns: ["Day", "Total"] }, "data_table"],
+		[
+			{
+				kind: "cards",
+				title: "Pick",
+				rows: [["A", "One"]],
+				actions: ["unsafe"],
+			},
+			"carousel",
+		],
+		[{ kind: "details", title: "More", text: "hidden-key" }, "container"],
+	] as const) {
+		const { client, postMessage } = streamingClient()
+		const reply = maskReply(
+			await openReply(client, target),
+			Promise.resolve(maskOf([{ name: "KEY", value: "hidden-key" }])),
+		)
+		await reply.finish("Summary", "Author", presentation(input))
+		const sent = postMessage.mock.calls[0]![0]
+		expect(sent.thread_ts).toBe(target.threadTs)
+		expect("blocks" in sent && sent.blocks?.map(b => b.type)).toEqual([
+			"markdown",
+			kind,
+			"context",
+		])
+		expect(JSON.stringify(sent)).not.toMatch(/unsafe|hidden-key/)
+	}
+})
+test("a rejected visual retries as readable text on the same stream, preserving the footer", async () => {
+	const { client, stopStream, postMessage } = streamingClient()
+	const reply = await openReply(client, target)
+	reply.text?.("Already shown.")
+	stopStream.mockRejectedValueOnce({ data: { error: "invalid_blocks" } })
+	await reply.finish(
+		"Already shown.",
+		"Author",
+		presentation({ kind: "pie", title: "Queue", rows: [["Open", 10]] }),
+	)
+	expect(postMessage).not.toHaveBeenCalled()
+	expect(stopStream).toHaveBeenCalledTimes(2)
+	const retry = stopStream.mock.calls[1]![0]
+	expect(retry.blocks?.map(b => b.type)).toEqual(["context"])
+	expect(JSON.stringify(retry.chunks)).toContain("Open")
+	expect(JSON.stringify(retry.chunks)).not.toContain("Already shown.")
+})
+
+test("a rejected direct chart keeps both the values and attribution", async () => {
+	const { client, postMessage } = streamingClient()
+	postMessage.mockRejectedValueOnce({ data: { error: "invalid_blocks" } })
+	const reply = await openReply(client, target)
+	await reply.finish(
+		"Trend",
+		"Author",
+		presentation([
+			{
+				kind: "line",
+				title: "Orders",
+				columns: ["Daily"],
+				rows: [["Mon", 7]],
+			},
+			{
+				kind: "area",
+				title: "Tickets",
+				columns: ["Open"],
+				rows: [["Mon", 3]],
+			},
+		]),
+	)
+	const [first, second] = postMessage.mock.calls
+	expect(JSON.stringify(first)).toContain("data_visualization")
+	expect(JSON.stringify(second)).toContain("Daily 7")
+	expect(JSON.stringify(second)).toContain("Open 3")
+	expect(JSON.stringify(second)).toContain("Author")
+	expect(postMessage).toHaveBeenCalledTimes(2)
 })
