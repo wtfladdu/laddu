@@ -2,9 +2,10 @@ import { AGENTS } from "../agent/agents"
 import { configFor } from "../preferences"
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import type { App } from "@slack/bolt"
-import * as tools from "../agent/tools"
+import * as memory from "../memory"
 import { type BotConfig, paths } from "../config"
 import { SlackAutomations } from "../slack/automations"
+import { inboxJob, startWatch, turnOnInbox } from "../slack/proactive"
 import { resetMembers } from "../slack/shares"
 import { inWords, automationsApi } from "./automations"
 import { logosApi } from "./logos"
@@ -18,6 +19,7 @@ const leo = { teamId, userId: "ULEO11111" }
 const config = {
 	agent: "codex",
 	allowedUsers: "*",
+	proactiveDailyRuns: 48,
 	adminUserIds: new Set(),
 } as unknown as BotConfig
 const channel = "CSALES222"
@@ -35,6 +37,7 @@ const client = {
 		open: async () => ({ channel: { id: "D1" } }),
 	},
 	users: {
+		info: async () => ({ user: { real_name: "Sam", tz: "UTC" } }),
 		list: async () => ({
 			members: Object.entries({ Sam: sam, Priya: priya, Leo: leo }).map(
 				([real_name, { userId }]) => ({
@@ -151,34 +154,77 @@ test("taking an automation over is refused if it changed since it was shown", as
 	expect((await list(sam))[0].runsAsMe).toBe(true)
 })
 
-test("a memory that changed meanwhile isn't edited or forgotten by its place in the list", async () => {
-	const entries = ["Likes tea", "Works in sales"]
-	const ran: string[][] = []
-	const tool = spyOn(tools, "runTool").mockImplementation(
-		async (_config, _person, args) => {
-			if (args[1] === "json")
-				return JSON.stringify({ user: entries, notes: [] })
-			ran.push(args.slice(1))
-			return ""
-		},
-	)
-	try {
-		const forget = (was: string) =>
-			call(sam, "/api/memory/forget", { store: "user", was })
-		expect((await forget("Works in sales")).status).toBe(200)
-		expect((await forget("Likes coffee")).status).toBe(409)
-		await call(sam, "/api/memory/save", {
-			store: "user",
-			was: "Likes tea",
-			entry: "Likes chai",
-		})
-		expect(ran).toEqual([
-			["forget", "user", "2"],
-			["set", "user", "1", "Likes chai"],
-		])
-	} finally {
-		tool.mockRestore()
-	}
+test("the Memory page keeps Global and each channel apart, and edits the one it's told to", async () => {
+	for (const person of [sam, priya]) await memory.legacyDone(person)
+	await memory.add(sam, memory.GLOBAL, "Likes tea")
+	await memory.add(sam, memory.DM, "Is looking for a new job")
+	await memory.add(sam, channel, "Reports go out on Fridays")
+	await memory.namePlace(sam, channel, "#sales")
+	const page = async () => (await call(sam, "/api/memory")).body
+	expect(await page()).toEqual({
+		global: ["Likes tea"],
+		channels: [
+			{ id: "dm", name: "", entries: ["Is looking for a new job"] },
+			{
+				id: channel,
+				name: "#sales",
+				entries: ["Reports go out on Fridays"],
+			},
+		],
+	})
+
+	const post = (what: string, body: object) =>
+		call(sam, `/api/memory/${what}`, body)
+	expect(
+		(await post("save", { scope: channel, entry: "Deals live in Attio" }))
+			.status,
+	).toBe(200)
+	await post("save", {
+		scope: "global",
+		was: "Likes tea",
+		entry: "Likes chai",
+	})
+	await post("forget", { scope: "dm", was: "Is looking for a new job" })
+	expect(await page()).toMatchObject({
+		global: ["Likes chai"],
+		channels: [
+			{ entries: [] },
+			{ entries: ["Reports go out on Fridays", "Deals live in Attio"] },
+		],
+	})
+
+	// Only the person can make a channel's memory Global.
+	expect(
+		(await post("global", { scope: channel, was: "Deals live in Attio" }))
+			.status,
+	).toBe(200)
+	expect(await page()).toMatchObject({
+		global: ["Likes chai", "Deals live in Attio"],
+		channels: [{}, { entries: ["Reports go out on Fridays"] }],
+	})
+
+	// Changed meanwhile, a channel they've never used laddu in, and one that's too long.
+	const stale = await post("forget", { scope: channel, was: "Likes chai" })
+	expect(stale.status).toBe(409)
+	expect(
+		(await post("save", { scope: "CSECRET99", entry: "Hello" })).status,
+	).toBe(404)
+	const long = await post("save", {
+		scope: "global",
+		entry: "a".repeat(501),
+	})
+	expect(long.body.error).toBe("Keep each memory under 500 characters.")
+
+	// Nobody else's page shows any of it.
+	expect((await call(priya, "/api/memory")).body).toEqual({
+		global: [],
+		channels: [{ id: "dm", name: "", entries: [] }],
+	})
+	await post("clear", {})
+	expect(await page()).toMatchObject({
+		global: [],
+		channels: [{ entries: [] }, { entries: [] }],
+	})
 })
 
 test("unknown agents and connections are refused", async () => {
@@ -307,4 +353,64 @@ test("an automation is edited on the page by its editors only, and never over a 
 		text: "Say hi.",
 		pending: { by: "Priya", text: "Say bye.", mine: true },
 	})
+})
+
+test("watches and the inbox check are listed, paused, edited and stopped like other automations", async () => {
+	const place = { channel, threadTs: "1.2" }
+	const started = await startWatch(config, sam, place, {
+		task: "Tell me when it's live.",
+		name: "Deploy",
+		timezone: "UTC",
+		watch: { every: "10m", for: "2h" },
+	})
+	if (typeof started === "string") throw new Error(started)
+	await turnOnInbox(client, config, sam, place, "UTC", {
+		channels: [channel],
+	})
+	const find = async (name: string) =>
+		(await list(sam)).find((item: { name: string }) => item.name === name)
+	const watch = await find("Deploy")
+	expect(watch).toMatchObject({
+		kind: "job",
+		proactive: "watch",
+		on: true,
+		shareable: false,
+		when: expect.stringContaining("Checks every 10 minutes until"),
+	})
+	const inbox = await find("Inbox check")
+	expect(inbox).toMatchObject({
+		proactive: "inbox",
+		when: expect.stringContaining("everything in #sales"),
+		text: expect.stringContaining("Tell me about a message when"),
+	})
+	expect(await list(priya)).toEqual([])
+
+	await call(sam, "/api/automations/toggle", { ...watch, on: false })
+	expect((await find("Deploy")).on).toBe(false)
+	await call(sam, "/api/automations/update", {
+		...inbox,
+		text: "Only deadlines.",
+	})
+	expect((await inboxJob(sam))!.task).toBe("Only deadlines.")
+	await call(sam, "/api/automations/remove", watch)
+	await call(sam, "/api/automations/remove", inbox)
+	expect(await find("Deploy")).toBeUndefined()
+	expect(await inboxJob(sam)).toBeUndefined()
+})
+
+test("the background switch and quiet hours are each person's own", async () => {
+	const path = "/api/automations/background"
+	const get = async (person: typeof sam) => (await call(person, path)).body
+	expect(await get(sam)).toMatchObject({
+		on: true,
+		quiet: "off",
+		used: 0,
+		limit: 48,
+	})
+	await call(sam, path, { on: false, quiet: "22:00-08:00" })
+	expect(await get(sam)).toMatchObject({ on: false, quiet: "22:00-08:00" })
+	expect(await get(priya)).toMatchObject({ on: true, quiet: "off" })
+	expect((await call(sam, path, { quiet: "whenever" })).status).toBe(400)
+	await call(sam, path, { on: true, quiet: "off" })
+	expect(await get(sam)).toMatchObject({ on: true, quiet: "off" })
 })

@@ -14,7 +14,7 @@ import {
 	Section,
 	SkeletonRows,
 } from "./parts"
-import { Choose } from "./picker"
+import { Choose } from "./choose"
 import { Button } from "./ui/button"
 import { DropdownMenuItem, DropdownMenuSeparator } from "./ui/dropdown-menu"
 import { Input } from "./ui/input"

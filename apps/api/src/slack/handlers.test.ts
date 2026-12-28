@@ -4,6 +4,7 @@ import type { BotConfig } from "../config"
 import * as inflight from "../inflight"
 import * as sessions from "../sessions"
 import * as agents from "../agent/agents"
+import { asked } from "../agent/turn"
 import * as context from "./context"
 import * as attachments from "./attachments"
 import * as replies from "./reply"
@@ -235,6 +236,7 @@ test.each([
 				}
 			},
 		)
+		const after = spyOn(learning, "afterTurn").mockResolvedValue(undefined)
 		extraSpies.push(
 			save,
 			run,
@@ -245,6 +247,8 @@ test.each([
 			}),
 			spyOn(replies, "openReply").mockResolvedValue(reply),
 			spyOn(context, "buildTurnInput").mockResolvedValue({
+				request: "Always use CSV",
+				standing: { quote: "Always use CSV", repeated: false },
 				text: "Do a task",
 				transcript: "Do a task",
 				attachments: [],
@@ -254,7 +258,7 @@ test.each([
 			spyOn(context, "userTimezone").mockResolvedValue("Asia/Kolkata"),
 			spyOn(attachments, "downloadAttachments").mockResolvedValue([]),
 			uploaded,
-			spyOn(learning, "afterTurn").mockResolvedValue(undefined),
+			after,
 		)
 		try {
 			let onMessage!: (args: unknown) => Promise<void>
@@ -326,6 +330,19 @@ test.each([
 				expect(signal.aborted).toBe(true)
 			}
 			await done
+			// What they said reaches the turn's brief, and the review if the turn doesn't save it.
+			const standing = { quote: "Always use CSV", repeated: false }
+			expect(
+				await (run.mock.calls[0]![0].reading ?? run.mock.calls[0]![0]),
+			).toMatchObject({
+				request: "Always use CSV",
+				standing,
+			})
+			if (outcome === "success")
+				expect(after.mock.calls[0]![2]).toMatchObject({
+					standing,
+					startedAt: expect.any(Number),
+				})
 			expect(apiCall).toHaveBeenLastCalledWith(
 				"agents.sessions.setStatus",
 				{
@@ -1305,9 +1322,9 @@ test("scheduled tasks include attribution by default and omit it when opted out"
 	try {
 		const runner = scheduledRunner(client, { agent: "codex" } as BotConfig)
 		await runner.run(job)
-		// Without conversations.info the scheduled turn and its stored history must agree.
-		expect(runSpy.mock.calls[0]?.[0].audience).toBe("unknown")
-		expect(learnSpy.mock.calls[0]?.[2].audience).toBe("unknown")
+		// The turn and what's kept of it belong to the conversation the answer goes to.
+		expect(runSpy.mock.calls[0]?.[0].slack?.answersIn).toBe("C_SCHED")
+		expect(learnSpy.mock.calls[0]?.[2].channel).toBe("C_SCHED")
 		expect(postMessage).toHaveBeenCalledWith(
 			expect.objectContaining({
 				channel: "C_SCHED",
@@ -1908,6 +1925,7 @@ test("explicit @mention steered into a quiet group turn promotes status and surf
 			text: "New message from Kamal: @you",
 			attachments: [],
 			line: "Kamal: @you",
+			said: "Kamal: @you",
 		}),
 		spyOn(context, "userTimezone").mockResolvedValue("UTC"),
 		spyOn(attachments, "downloadAttachments").mockResolvedValue([]),
@@ -2312,6 +2330,7 @@ test("untagged group message steered into a running turn does not add an eyes re
 			text: "New untagged message ... ignore it and keep working on your current task unchanged:\nKamal: @Colleague what do you think?",
 			attachments: [],
 			line: "Kamal: @Colleague what do you think?",
+			said: "Kamal: @Colleague what do you think?",
 		}),
 		spyOn(context, "userTimezone").mockResolvedValue("UTC"),
 		spyOn(attachments, "downloadAttachments").mockResolvedValue([]),
@@ -2598,6 +2617,121 @@ test("skips a normal message trigger when buildTurnInput produces an empty turn"
 		})
 		await done
 		expect(run).not.toHaveBeenCalled()
+		expect(save).not.toHaveBeenCalled()
+		expect(reply.discard).toHaveBeenCalledTimes(1)
+		expect(reply.finish).not.toHaveBeenCalled()
+	} finally {
+		for (const spy of extraSpies) spy.mockRestore()
+	}
+})
+
+test("an agent started before the thread was read is asked nothing if the message is gone", async () => {
+	serialized.mockImplementation(async (_key, task) => task())
+	const extraSpies: { mockRestore(): void }[] = []
+	let finished!: () => void
+	const done = new Promise<void>(resolve => {
+		finished = resolve
+	})
+	const reply = {
+		ts: "16.001",
+		streaming: true,
+		step: mock(() => {}),
+		todos: mock(() => {}),
+		latestTodos: () => undefined,
+		finish: mock(async () => {}),
+		fail: mock(async () => {}),
+		cancel: mock(async () => {}),
+		discard: mock(async () => {}),
+	}
+	let read = false
+	const prompted: string[] = []
+	const run = spyOn(agents, "runTurn").mockImplementation(async options => {
+		expect(read).toBe(false)
+		expect(options.audience).toBe("dm:D_DELETED")
+		prompted.push((await asked(options)).input)
+		return { threadId: "t", text: "?", files: [], skipped: [] }
+	})
+	const save = spyOn(sessions, "saveSession").mockResolvedValue(undefined)
+	const threadTs = `1793700000.${String(++sequence).padStart(6, "0")}`
+	const seenTs = `1793700001.${String(sequence).padStart(6, "0")}`
+	const deletedTs = `1793700002.${String(sequence).padStart(6, "0")}`
+	extraSpies.push(
+		run,
+		save,
+		spyOn(sessions, "getSession").mockResolvedValue({
+			agent: "codex",
+			threadId: "t-deleted",
+			lastSeenTs: seenTs,
+		}),
+		spyOn(inflight, "markDone").mockImplementation(async () => {
+			finished()
+		}),
+		spyOn(replies, "openReply").mockResolvedValue(reply),
+		spyOn(context, "userTimezone").mockResolvedValue("UTC"),
+		spyOn(attachments, "downloadAttachments").mockResolvedValue([]),
+		spyOn(attachments, "uploadFiles").mockResolvedValue(undefined),
+		spyOn(learning, "afterTurn").mockResolvedValue(undefined),
+	)
+	try {
+		let onMessage!: (args: unknown) => Promise<void>
+		const client = {
+			apiCall: mock(async () => ({ ok: true })),
+			reactions: { add: mock(async () => ({ ok: true })) },
+			users: {
+				info: mock(async ({ user }: { user: string }) => ({
+					user: { real_name: user, tz: "UTC" },
+				})),
+			},
+			conversations: {
+				info: mock(async () => ({
+					channel: { id: "D_DELETED", name: "general" },
+				})),
+				// Triggering message was already deleted before fetchMessages ran.
+				replies: mock(async () => {
+					await Bun.sleep(20)
+					read = true
+					return {
+						messages: [
+							{
+								ts: seenTs,
+								user: userId,
+								text: "already seen message",
+							},
+						],
+					}
+				}),
+			},
+		}
+		const app = {
+			event: () => {},
+			message: (handler: typeof onMessage) => {
+				onMessage = handler
+			},
+			action: () => {},
+			command: () => {},
+			shortcut: () => {},
+			view: () => {},
+		} as unknown as App
+		registerHandlers(
+			app,
+			{ allowedUsers: "*", agent: "codex" } as BotConfig,
+			botUserId,
+		)
+		await onMessage({
+			message: {
+				channel: "D_DELETED",
+				channel_type: "im",
+				user: userId,
+				text: "deleted right away",
+				ts: deletedTs,
+				thread_ts: threadTs,
+			},
+			client,
+			context: { teamId: "T_TEAM" },
+		})
+		await done
+		expect(run).toHaveBeenCalledTimes(1)
+		expect(prompted).toEqual([])
 		expect(save).not.toHaveBeenCalled()
 		expect(reply.discard).toHaveBeenCalledTimes(1)
 		expect(reply.finish).not.toHaveBeenCalled()

@@ -5,6 +5,7 @@ import { containerOptions } from "./containers"
 const baseConfig = (overrides: Partial<BotConfig> = {}): BotConfig =>
 	({
 		isolateNetwork: true,
+		isolateConversations: true,
 		desktop: true,
 		workdir: "/tmp/persona",
 		localDir: "/tmp/persona",
@@ -69,6 +70,27 @@ describe("containerOptions", () => {
 	})
 })
 
+test("conversations are hidden in the home folder, where every turn could open them", () => {
+	const options = (isolateConversations: boolean) =>
+		containerOptions({
+			config: baseConfig({ isolateConversations }),
+			teamId: "T1",
+			userId: "U2",
+			image: "laddu-runtime:test",
+		})
+	const opts = options(true)
+	const volumes = opts.filter((_, i) => opts[i - 1] === "--volume")
+	const [home, again] = volumes.map(volume => volume.split(":"))
+	expect(home).toEqual(["laddu-home-t1-u2", "/home/laddu"])
+	expect(again).toEqual(["laddu-home-t1-u2", "/laddu"])
+	expect(opts[opts.indexOf("--tmpfs") + 1]).toStartWith(
+		"/home/laddu/.conversations:",
+	)
+	expect(opts).not.toContain("--env")
+	// Turned off, they keep their own folders, and the container is recreated to say so.
+	expect(options(false)).toContain("LADDU_CONVERSATIONS_OPEN=1")
+})
+
 test("mounts what others shared with them read-only", () => {
 	const opts = containerOptions({
 		config: baseConfig(),
@@ -81,4 +103,26 @@ test("mounts what others shared with them read-only", () => {
 			/\/shares\/people\/t1-u2:\/opt\/laddu\/shared:ro$/,
 		),
 	)
+})
+
+test("only the local instructions and skills are mounted from an instance directory", async () => {
+	const dir = (await Bun.$`mktemp -d`.text()).trim()
+	try {
+		await Bun.$`mkdir ${dir}/skills.local ${dir}/.data`
+		await Bun.write(`${dir}/AGENTS.local.md`, "Example")
+		const options = containerOptions({
+			config: baseConfig({ localDir: dir }),
+			teamId: "T1",
+			userId: "U1",
+			image: "example",
+		})
+		expect(options.filter(option => option.includes(dir))).toEqual(
+			["AGENTS.local.md", "skills.local"].map(
+				name =>
+					`type=bind,src=${dir}/${name},dst=/opt/laddu/persona-local/${name},readonly`,
+			),
+		)
+	} finally {
+		await Bun.$`rm -rf ${dir}`
+	}
 })

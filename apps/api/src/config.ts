@@ -1,5 +1,6 @@
 import type { ModelReasoningEffort } from "@openai/codex-sdk"
 import type { AgentId } from "./agent/agents"
+import { emailSettings } from "./email/settings"
 
 /** apps/api/, as a directory URL; relative paths in env vars resolve against it. */
 const appRoot = new URL("../", import.meta.url)
@@ -76,6 +77,81 @@ export function interactionForwarding(value: string, secret: string) {
 			"INTERACTION_FORWARDS needs INTERACTION_FORWARD_SECRET, so the service can tell the clicks are real.",
 		)
 	return { routes, secret }
+}
+
+export type ArtifactSettings = {
+	/** The address the gateway serves published pages at. */
+	publicUrl: string
+	/** That address's host when it's only for them, so nothing else is served there. */
+	ownHost: string | null
+	/** How long they stay up unless asked otherwise; 0: until they're removed. */
+	days: number
+	/** Where their files go instead of this machine. */
+	s3: {
+		bucket: string
+		accessKeyId: string
+		secretAccessKey: string
+		endpoint?: string
+		region?: string
+		/** The bucket's own public address: links go straight there, not through the gateway. */
+		publicUrl?: string
+	} | null
+}
+
+/** ARTIFACTS_*: where published pages are kept and what their links look like; null when off. */
+export function artifactSettings(
+	env: Record<string, string | undefined>,
+	dashboardUrl: string,
+): ArtifactSettings | null {
+	const read = (name: string) => env[name]?.trim() || undefined
+	if ((read("ARTIFACTS") ?? "true") !== "true") return null
+	const address = (name: string) => {
+		const value = read(name)
+		if (!value) return undefined
+		if (!/^https?:\/\//.test(value) || !URL.canParse(value))
+			throw new Error(`${name} must be an http(s) address.`)
+		return value.replace(/\/+$/, "")
+	}
+	const own = address("ARTIFACTS_PUBLIC_URL")
+	if (own && new URL(own).pathname !== "/")
+		throw new Error("ARTIFACTS_PUBLIC_URL can't have a path.")
+	const days = Number(read("ARTIFACTS_EXPIRE_DAYS") ?? "90")
+	if (!Number.isInteger(days) || days < 0 || days > 3650)
+		throw new Error(
+			"ARTIFACTS_EXPIRE_DAYS must be a whole number of days, up to 3650; 0 keeps pages until they're removed.",
+		)
+	const bucket = read("ARTIFACTS_S3_BUCKET")
+	const accessKeyId = read("ARTIFACTS_S3_ACCESS_KEY_ID")
+	const secretAccessKey = read("ARTIFACTS_S3_SECRET_ACCESS_KEY")
+	const s3Url = address("ARTIFACTS_S3_PUBLIC_URL")
+	if (bucket && !(accessKeyId && secretAccessKey))
+		throw new Error(
+			"ARTIFACTS_S3_BUCKET needs ARTIFACTS_S3_ACCESS_KEY_ID and ARTIFACTS_S3_SECRET_ACCESS_KEY.",
+		)
+	// A bucket can't send the headers that keep a page away from laddu's cookies; its address has to.
+	if (s3Url && new URL(s3Url).hostname === new URL(dashboardUrl).hostname)
+		throw new Error(
+			"ARTIFACTS_S3_PUBLIC_URL must be on another host than DESKTOP_PUBLIC_URL, or published pages could act as whoever opens them.",
+		)
+	return {
+		publicUrl: own ?? dashboardUrl,
+		ownHost:
+			own && new URL(own).host !== new URL(dashboardUrl).host
+				? new URL(own).host
+				: null,
+		days,
+		s3:
+			bucket && accessKeyId && secretAccessKey
+				? {
+						bucket,
+						accessKeyId,
+						secretAccessKey,
+						endpoint: address("ARTIFACTS_S3_ENDPOINT"),
+						region: read("ARTIFACTS_S3_REGION"),
+						publicUrl: s3Url,
+					}
+				: null,
+	}
 }
 
 const dataDir = fromAppRoot(optional("DATA_DIR", ".data"))
@@ -180,6 +256,12 @@ export function loadBotConfig() {
 		 */
 		isolateNetwork: optional("ISOLATE_NETWORK", "true") === "true",
 		/**
+		 * A person's turns can only open files of the conversation they're in (runtime/confine). Needs
+		 * Landlock in the kernel; the bot doesn't start without it. Off: separate folders only.
+		 */
+		isolateConversations:
+			optional("ISOLATE_CONVERSATIONS", "true") === "true",
+		/**
 		 * Slack users whose containers run without Docker CPU, memory or PID caps ("*" for everyone,
 		 * or comma-separated member IDs). Default: none (every container is capped).
 		 */
@@ -199,6 +281,8 @@ export function loadBotConfig() {
 		 */
 		desktop: optional("DESKTOP", "true") === "true",
 		desktopViewer,
+		/** Pages people's agents publish at a link (artifacts.ts); null when off. */
+		artifacts: artifactSettings(Bun.env, desktopViewer.publicUrl),
 		/** Minutes without actions or viewers before a desktop is stopped (files and logins stay). */
 		desktopIdleMinutes: Number(optional("DESKTOP_IDLE_MINUTES", "10")),
 		workdir,
@@ -212,29 +296,8 @@ export function loadBotConfig() {
 		contextMessages: Number(optional("CONTEXT_MESSAGES", "20")),
 		/** Every this many turns per person, a background Codex run updates their memory; 0 turns it off. */
 		memoryReviewEvery: Number(optional("MEMORY_REVIEW_EVERY", "3")),
-		/**
-		 * Microsoft (Azure DevOps and Microsoft 365), per person: an Entra app registration's client
-		 * ID, with public client flows on. Unset: those integrations are off. The AZURE_DEVOPS_*
-		 * names are read too, from before Microsoft 365 was added.
-		 */
-		microsoft: (() => {
-			const clientId = (
-				Bun.env.MICROSOFT_CLIENT_ID || Bun.env.AZURE_DEVOPS_CLIENT_ID
-			)?.trim()
-			if (!clientId) return null
-			const tenant =
-				(
-					Bun.env.MICROSOFT_TENANT || Bun.env.AZURE_DEVOPS_TENANT
-				)?.trim() || "organizations"
-			/** Graph permissions asked for at sign-in (space or comma separated); see microsoft.ts. */
-			const graphScopes = (
-				Bun.env.MICROSOFT_GRAPH_SCOPES?.trim() ||
-				"User.Read User.ReadBasic.All Mail.ReadWrite Mail.Send Calendars.ReadWrite Files.ReadWrite.All Sites.ReadWrite.All Chat.ReadWrite ChannelMessage.Send Team.ReadBasic.All Channel.ReadBasic.All Tasks.ReadWrite"
-			)
-				.split(/[\s,]+/)
-				.filter(Boolean)
-			return { clientId, tenant, graphScopes }
-		})(),
+		/** Most watch and inbox checks one person's laddu runs a day (slack/proactive.ts); 0 turns them off. */
+		proactiveDailyRuns: whole("PROACTIVE_DAILY_RUNS", 48),
 		/**
 		 * Sending Slack DMs as people: the Slack app's client ID and secret (Basic Information), for
 		 * each person's own sign-in. Slack sends them back to /slack/oauth on DESKTOP_PUBLIC_URL,
@@ -250,27 +313,8 @@ export function loadBotConfig() {
 				redirectUrl: `${desktopViewer.publicUrl}/slack/oauth`,
 			}
 		})(),
-		/** Host AWS CLI profiles explicitly assigned to Slack users; no shared default credentials. */
-		codeCommit: (() => {
-			const raw = Bun.env.CODECOMMIT_PROFILES?.trim()
-			if (!raw) return null
-			const pairs = raw.split(",").map(pair => pair.trim().split("="))
-			if (
-				pairs.some(
-					pair =>
-						pair.length !== 2 ||
-						!/^[UW][A-Z0-9]+$/.test(pair[0]!) ||
-						!pair[1]?.trim(),
-				)
-			)
-				throw new Error(
-					"CODECOMMIT_PROFILES must map Slack user IDs to host AWS CLI profile names.",
-				)
-			return {
-				profiles: Object.fromEntries(pairs) as Record<string, string>,
-				cli: optional("AWS_CLI_PATH", "aws"),
-			}
-		})(),
+		/** Email as a way to talk to laddu; see src/email. Unset: off. */
+		email: emailSettings(Bun.env),
 		/** Reacting with this emoji (name without colons) to a message asks laddu to handle it. */
 		triggerEmoji: optional("TRIGGER_EMOJI", "robot_face"),
 		/** Clicks on messages other services post with this bot's token; see slack/forwarding.ts. */

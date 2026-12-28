@@ -5,7 +5,7 @@
  * at /opt/laddu/shared (containers.ts). Writing there needs no running container, the agent can't
  * change what it was given, and removing a folder takes it away from the container at once.
  *
- *   /opt/laddu/shared/index.json                      what's there, for `share list` and the wrappers
+ *   /opt/laddu/shared/index.json                      what's there, for `share list` and launch.py
  *   /opt/laddu/shared/skills/<share>/<name>/…         a shared skill; <share>: everyone-<publisher>,
  *                                                     channel-<id>-<publisher> or person-<publisher>,
  *                                                     one folder per share, so a #team share and an
@@ -406,7 +406,7 @@ export const reservedKeyName = (name: string) =>
 	RESERVED_KEYS.has(name) ||
 	RESERVED_PREFIXES.some(prefix => name.startsWith(prefix))
 
-// A later sync can replace the keys directory between key-env and the wrapper's read.
+// A later sync can replace the keys directory between launch.py choosing a key and reading it.
 // A rotated or republished key must never occupy the path of a previously selected version.
 export const keyPath = (item: SharedItem, version: number) =>
 	`${folderOf(item)}/${slug(item.id)}-v${version}/${item.name}`

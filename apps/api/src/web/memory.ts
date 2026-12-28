@@ -1,38 +1,37 @@
-/** The web app's Memory page: what's remembered about the person, which they can read and change. */
-import { runTool } from "../agent/tools"
+/** The web app's Memory page: Global and each channel's memory, which the person can read and change. */
+import { adoptLegacy } from "../agent/legacy-memory"
+import * as memory from "../memory"
 import { answering, type Deps, Problem } from "./api"
 import type { Person } from "./sessions"
 
-type Memory = { user: string[]; notes: string[] }
-
-const read = async ({ config }: Deps, person: Person) =>
-	JSON.parse(await runTool(config, person, ["memory", "json"])) as Memory
+const read = async ({ config }: Deps, person: Person) => {
+	await adoptLegacy(config, person)
+	return memory.overview(person)
+}
 
 /** Its reasons for refusing an entry (too long, looks like an injection) are for people to read. */
-async function write({ config }: Deps, person: Person, args: string[]) {
+async function change(run: () => Promise<unknown>) {
 	try {
-		await runTool(config, person, ["memory", ...args])
+		await run()
 	} catch (error) {
-		const said = String((error as { stderr?: unknown }).stderr ?? "")
-			.trim()
-			.replace(/^error:\s*/, "")
-		if (!said) throw error
-		throw new Problem(said.slice(0, 300))
+		if (error instanceof memory.MemoryProblem)
+			throw new Problem(error.message, error.status)
+		throw error
 	}
 }
 
-/** Entries are numbered, and their agent changes them too: `was` makes sure it's still that one. */
-async function numbered(
+/** Global, or a conversation they've had with laddu. */
+async function scopeIn(
 	deps: Deps,
 	person: Person,
 	input: Record<string, unknown>,
 ) {
-	const store = input.store === "notes" ? "notes" : "user"
-	const at = (await read(deps, person))[store].indexOf(
-		String(input.was ?? ""),
+	const { channels } = await read(deps, person)
+	const scope = [memory.GLOBAL, ...channels.map(({ id }) => id)].find(
+		id => id === input.scope,
 	)
-	if (at < 0) throw new Problem("That changed meanwhile. Check again.", 409)
-	return [store, String(at + 1)] as const
+	if (!scope) throw new Problem("That channel isn’t there any more.", 404)
+	return scope
 }
 
 /** Answers the app's /api/memory requests; null for anything else. */
@@ -40,28 +39,31 @@ export const memoryApi = answering("memory", {
 	get: { "": read },
 	post: {
 		async save(deps, person, input) {
-			const entry = String(input.entry ?? "").trim()
-			if (!entry) throw new Problem("Write something to remember.")
-			await write(
-				deps,
-				person,
+			const scope = await scopeIn(deps, person, input)
+			const entry = String(input.entry ?? "")
+			await change(() =>
 				typeof input.was === "string"
-					? ["set", ...(await numbered(deps, person, input)), entry]
-					: [
-							"add",
-							input.store === "notes" ? "notes" : "user",
-							entry,
-						],
+					? memory.replace(person, scope, input.was, entry)
+					: memory.add(person, scope, entry),
 			)
 		},
 		async forget(deps, person, input) {
-			await write(deps, person, [
-				"forget",
-				...(await numbered(deps, person, input)),
-			])
+			const scope = await scopeIn(deps, person, input)
+			await change(() =>
+				memory.remove(person, scope, String(input.was ?? "")),
+			)
+		},
+		async global(deps, person, input) {
+			const scope = await scopeIn(deps, person, input)
+			if (scope === memory.GLOBAL)
+				throw new Problem("That’s global already.")
+			await change(() =>
+				memory.makeGlobal(person, scope, String(input.was ?? "")),
+			)
 		},
 		async clear(deps, person) {
-			await write(deps, person, ["clear"])
+			await read(deps, person)
+			await memory.clear(person)
 		},
 	},
 })

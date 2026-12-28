@@ -1,10 +1,13 @@
+import { childEnv } from "./turn"
+import { CONTAINER_CONVERSATIONS } from "./containers"
+import { folderOf } from "./turn"
 /**
  * OpenCode (https://opencode.ai) as laddu's agent: its free models with no sign-in, or everything
  * the person's own OpenCode account covers. It runs as an ACP agent inside the person's container
- * (scripts/opencode-docker.sh, acp.ts), with the same persona, commands, skills and computer as
+ * (launch.ts, acp.ts), with the same persona, commands, skills and computer as
  * Codex.
  *
- * An account is one key (`OPENCODE_API_KEY` in `connections`, which the wrapper puts in OpenCode's
+ * An account is one key (`OPENCODE_API_KEY` in `connections`, which launch.py puts in OpenCode's
  * environment): it works for their Go plan (`opencode-go/…` models) and for paying per use
  * (`opencode/…`). OpenCode offers no sign-in that works from another computer's browser.
  *
@@ -13,29 +16,32 @@
 import type { ContentBlock, McpServer } from "@agentclientprotocol/sdk"
 import type { Attribution } from "../attribution"
 import type { BotConfig } from "../config"
+import { AccountCache } from "./account-cache"
 import { runAcpTurn } from "./acp"
 import {
 	CONTAINER_TOOLS_DIR,
 	CONTAINER_WORKDIR,
-	OPENCODE_DOCKER_WRAPPER,
 	ensureContainer,
+	inConversation,
 	runtimeImage,
 	stopRun,
 } from "./containers"
 import { NotSignedInError, OpenCodeLimitError } from "./errors"
+import { execIn } from "./exec"
+import { startAgent } from "./launch"
 import { ModelCache } from "./model-cache"
 import { stepTracker } from "./steps"
 import { runTool } from "./tools"
 import {
-	childEnv,
+	asked,
 	collectOutbox,
-	containerWorkspace,
-	loadMemory,
-	memoryNote,
+	memoryGiven,
 	newTurnId,
 	outboxNote,
+	prepareTurn,
 	saveAttachments,
 	turnEnv,
+	turnPrompt,
 	type ModelOption,
 	type TurnFile,
 	type TurnOptions,
@@ -79,26 +85,17 @@ export async function checkOpenCodeKey(
 	throw new Error(`OpenCode answered ${response.status}`)
 }
 
-const ACCOUNT_MS = 10 * 60_000
-const accounts = new Map<
-	string,
-	{ account: Promise<OpenCodeAccount | null>; at: number }
->()
-const personKey = (user: TurnUser) => `${user.teamId}-${user.userId}`
+const accounts = new AccountCache<OpenCodeAccount>()
 
 /** Forgets what's cached about their OpenCode account (after its key changes). */
-export const forgetOpenCode = (user: TurnUser) =>
-	void accounts.delete(personKey(user))
+export const forgetOpenCode = (user: TurnUser) => accounts.forget(user)
 
-/** How their OpenCode account is paid for, or null without one; cached for a few minutes. */
+/** How their OpenCode account is paid for, or null without one; cached (AccountCache). */
 export function openCodeAccount(
 	config: BotConfig,
 	user: TurnUser,
 ): Promise<OpenCodeAccount | null> {
-	const id = personKey(user)
-	const cached = accounts.get(id)
-	if (cached && Date.now() - cached.at < ACCOUNT_MS) return cached.account
-	const account = (async () => {
+	return accounts.get(user, async () => {
 		const { keys } = JSON.parse(
 			await runTool(config, user, ["connections", "json"]),
 		) as { keys: { name: string }[] }
@@ -111,13 +108,7 @@ export function openCodeAccount(
 				OPENCODE_KEY,
 			]),
 		)
-	})()
-	const entry = { account, at: Date.now() }
-	accounts.set(id, entry)
-	account.catch(() => {
-		if (accounts.get(id) === entry) accounts.delete(id)
 	})
-	return account
 }
 
 export async function signOutOpenCode(
@@ -264,6 +255,44 @@ const IMAGE_TYPES: Record<string, string> = {
 	webp: "image/webp",
 }
 
+/**
+ * New lines of a conversation's OpenCode log. `docker exec` passes on neither signals nor its own end,
+ * so killing it here left `tail` running in the container for good. What does get through is its
+ * input closing, however this end goes, a killed bot included: the shell waits for that, then ends
+ * `tail`.
+ */
+function followLog(container: string, scope: string) {
+	const log = `${CONTAINER_CONVERSATIONS}/${scope}/data/opencode/log/opencode.log`
+	const child = Bun.spawn(
+		[
+			"docker",
+			"exec",
+			"-i",
+			...inConversation(container, scope),
+			"sh",
+			"-c",
+			'tail -n0 -F "$1" 2>/dev/null & read -r _; kill $!',
+			"sh",
+			log,
+		],
+		{
+			env: childEnv({}),
+			stdin: "pipe",
+			stdout: "pipe",
+			stderr: "ignore",
+		},
+	)
+	return {
+		stdout: child.stdout,
+		/** Ends it on both sides; not waited for, as the answer is ready. */
+		stop: () => {
+			child.stdin.end()
+			const late = setTimeout(() => child.kill(), 5000)
+			void child.exited.finally(() => clearTimeout(late))
+		},
+	}
+}
+
 export async function runOpenCodeTurn(
 	options: TurnOptions,
 ): Promise<TurnResult> {
@@ -278,17 +307,14 @@ export async function runOpenCodeTurn(
 		ensureContainer(config, user.teamId, user.userId),
 		allModels(),
 	])
-	const { outbox, saveFile, listOutbox } = await containerWorkspace(
-		container,
-		turnId,
-	)
-	options.onOutbox?.(outbox)
 	options.signal?.throwIfAborted()
+	const preparing = prepareTurn(container, turnId, options)
 	const seesImages =
 		models.find(model => model.id === config.model)?.images ?? false
 
 	// Images go in as data when the model takes them; every file is also saved in the workspace.
 	const attach = async (files: TurnFile[]) => {
+		const { saveFile } = await preparing
 		const { note, images } = await saveAttachments(
 			files,
 			saveFile,
@@ -317,11 +343,27 @@ export async function runOpenCodeTurn(
 		type: "text",
 		text: value,
 	})
+	const prompt = async () => {
+		const [{ outbox, memory }, { input, files = [] }] = await Promise.all([
+			preparing,
+			asked(options),
+		])
 
-	const memory = await loadMemory(options.audience, () =>
-		runTool(config, user, ["memory", "show"]),
-	)
-	const { note, images } = await attach(options.files ?? [])
+		const { note, images } = await attach(files)
+		return [
+			text(
+				turnPrompt({
+					threadId: options.threadId,
+					memory,
+					input,
+					files: note,
+					outbox,
+				}),
+			),
+			...images,
+		]
+	}
+
 	const mcpServers: McpServer[] = config.desktop
 		? [
 				{
@@ -336,17 +378,7 @@ export async function runOpenCodeTurn(
 	// so); its log does, so the turn ends with that instead of hanging.
 	const limited = new AbortController()
 	let limit: string | null = null
-	const watch = Bun.spawn(
-		[
-			"docker",
-			"exec",
-			container,
-			"sh",
-			"-c",
-			"tail -n0 -F ~/.local/share/opencode/log/opencode.log 2>/dev/null",
-		],
-		{ stdout: "pipe", stderr: "ignore" },
-	)
+	const watch = followLog(container, folderOf(options))
 	void (async () => {
 		const lines = watch.stdout.pipeThrough(new TextDecoderStream())
 		for await (const chunk of lines)
@@ -381,13 +413,18 @@ export async function runOpenCodeTurn(
 	}
 	const result = await runAcpTurn(
 		{
-			command: [OPENCODE_DOCKER_WRAPPER],
-			env: childEnv({
-				LADDU_CONTAINER: container,
-				OPENCODE_CONFIG_CONTENT: CONFIG,
-				...turnEnv(turnId, user, options.slack, options.audience),
-			}),
-			cwd: CONTAINER_WORKDIR,
+			start: () =>
+				startAgent(container, "opencode", ["acp"], {
+					OPENCODE_CONFIG_CONTENT: CONFIG,
+					...turnEnv(
+						turnId,
+						user,
+						options.slack,
+						options.review,
+						options.audience,
+					),
+				}),
+			cwd: (await preparing).cwd,
 			mcpServers,
 			model: config.model,
 			effort: config.reasoningEffort,
@@ -396,19 +433,7 @@ export async function runOpenCodeTurn(
 		{
 			sessionId: options.threadId,
 			onThread: options.onThread,
-			prompt: [
-				text(
-					[
-						memoryNote(memory),
-						options.input,
-						note,
-						outboxNote(outbox),
-					]
-						.filter(Boolean)
-						.join("\n\n"),
-				),
-				...images,
-			],
+			prompt,
 			signal,
 			onItem: track,
 			onText: options.onText,
@@ -436,7 +461,9 @@ export async function runOpenCodeTurn(
 				throw new NotSignedInError("opencode")
 			throw error
 		})
-		.finally(() => watch.kill())
+		.finally(() => watch.stop())
+	const { listOutbox, memory } = await preparing
+	memoryGiven(result.sessionId, memory)
 	const { files, skipped } = await collectOutbox(await listOutbox())
 	return {
 		threadId: result.sessionId,

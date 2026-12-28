@@ -14,7 +14,7 @@ setup, for development from this repo.
 
 ## Manual setup
 
-Needs Bun ≥ 1.4 and Docker (your user in the `docker` group); each person who uses Codex signs in with their own ChatGPT account. All
+Needs Linux 5.13 or newer with Landlock (Ubuntu 22.04, Debian 12 and later have it), Bun ≥ 1.4 and Docker (your user in the `docker` group); each person who uses Codex signs in with their own ChatGPT account. All
 commands run from `apps/api` unless noted. The first start downloads the `laddu-runtime` image, or builds it if it isn't published for your
 version.
 
@@ -105,7 +105,7 @@ References: [agent development](https://docs.slack.dev/ai/developing-agents/),
 ## 3. ChatGPT: everyone signs in themselves
 
 Nothing to do here. Codex runs on each person's own ChatGPT plan: the first time someone asks
-laddu (or picks *Sign in* under Settings on its Home tab), laddu DMs them a link and a code. Their
+laddu (or picks _Sign in_ under Settings on its Home tab), laddu DMs them a link and a code. Their
 login stays in their own container. If OpenAI says device codes are off for their account, they
 turn on device code sign-in for Codex in ChatGPT's security settings.
 
@@ -137,7 +137,13 @@ Skills are how-to guides laddu follows when a task matches. Put your organizatio
 `agent-home/skills/README.md`. laddu also writes personal skills for each person on its own. New
 or edited skills apply from the next message.
 
-### Microsoft: Azure DevOps and Microsoft 365 (optional)
+### Plugins (optional)
+
+Microsoft 365, Azure DevOps, AWS CodeCommit and KDE desktop come with laddu, all off. An admin turns
+them on on the web app's **Plugins** page, where people also make their own:
+[docs/PLUGINS.md](PLUGINS.md). Setting one's variables in `.env` turns it on too.
+
+### Microsoft 365 and Azure DevOps
 
 Each person connects their own account by asking laddu something that needs it; laddu DMs them a
 Microsoft sign-in code. One app registration in your Microsoft Entra tenant serves both (for Azure
@@ -158,7 +164,8 @@ Entra):
    tenant doesn't let people approve apps themselves). Without it, each person approves the
    permissions at their own sign-in.
 
-4. From **Overview**, copy the IDs into `.env` and restart:
+4. From **Overview**, copy the IDs into either plugin on the **Plugins** page (they share them), and
+   turn on the ones you want. Or put them in `.env` and restart, which turns on both:
 
    ```sh
    MICROSOFT_CLIENT_ID="<Application (client) ID>"
@@ -218,6 +225,50 @@ To try it without a domain, `cloudflared tunnel --url http://localhost:6900` pri
 Keep `DESKTOP_VIEWER_HOST` on `127.0.0.1`: every request needs a signed-in person, but the tunnel or
 proxy is what should face the network. `DESKTOP="false"` turns the computer off.
 
+### Pages people publish (artifacts)
+
+laddu can publish a report, dashboard or chart as a web page and reply with its link. It works with
+nothing to set up: pages are kept in `.data/artifacts/` and served at `DESKTOP_PUBLIC_URL/a/…`. Anyone
+with a link can open the page without signing in, so links only work for others once that address is
+public (above). `ARTIFACTS="false"` turns it off.
+
+Pages can't reach the web app or anyone's session, even on its address. To keep them off that address
+altogether, which is better when others will see it, point a second hostname at the same port
+(6900), passing the `Host` header on as Caddy and Cloudflare tunnels do:
+
+```sh
+ARTIFACTS_PUBLIC_URL="https://pages.example.net"
+```
+
+**In a bucket.** Any S3-compatible storage (AWS S3, Cloudflare R2, MinIO…). The key needs to read,
+write and delete objects under `a/`. The bucket can stay private: laddu still serves the pages.
+
+```sh
+ARTIFACTS_S3_BUCKET="laddu-pages"
+ARTIFACTS_S3_REGION="ap-south-1"
+ARTIFACTS_S3_ENDPOINT="https://<account>.r2.cloudflarestorage.com"  # leave out for AWS
+ARTIFACTS_S3_ACCESS_KEY_ID="..."
+ARTIFACTS_S3_SECRET_ACCESS_KEY="..."
+```
+
+**Straight from the bucket or its CDN.** If objects can be read publicly, links can go there, such as
+`https://s3.laddu.wtf/a/<id>/index.html`:
+
+```sh
+ARTIFACTS_S3_PUBLIC_URL="https://s3.laddu.wtf"
+```
+
+- Allow public reads of objects, but not listing: a list of the bucket is a list of every link.
+- Use a domain that shares no parent with the web app's (not `pages.example.com` beside
+  `laddu.example.com`), or have the CDN add the header
+  `Content-Security-Policy: sandbox allow-scripts allow-forms allow-modals allow-downloads allow-popups allow-popups-to-escape-sandbox`.
+  Without either, a page can set cookies for the parent domain. laddu refuses to start if the host is
+  the web app's own.
+- Don't let the CDN cache `a/*` for long: a deleted page stays up until its cached copy expires.
+
+Pages already published stay in the store they were published to, so keep the bucket's settings until
+those have expired.
+
 ### A small server
 
 For about 4 GB of memory, leave out the computer and let a few people's requests run at a time:
@@ -235,6 +286,28 @@ Tested on a simulated server with 4 GB, 2 CPUs and no swap: 20 people, each aski
 spreadsheet, a chart, a document or a web page at the same moment. All 20 finished within 90 seconds
 using 1.6 GB, and the longest wait was 76 seconds. Bigger tasks take longer and hold their place in
 line for longer.
+
+Smaller still, without the computer (`laddu setup` picks these):
+
+| Memory | People        | Settings                                    | Swap         |
+| ------ | ------------- | ------------------------------------------- | ------------ |
+| 1 GB   | up to about 5 | `MAX_TURNS="1"`, `CONTAINER_MEMORY="600m"`  | add 2 GB     |
+| 2 GB   | about 10      | `MAX_TURNS="1"`, `CONTAINER_MEMORY="1200m"` | worth adding |
+
+The system, Docker and the bot use about 350 MB, an idle person's container about 10 MB, and a request
+at work roughly 100 MB (Codex), 200 MB (Claude Code) or 500 MB (OpenCode) plus whatever its commands
+need. On 2 GB, `MAX_TURNS="2"` halves the wait and used 1.5 GB at its peak with 10 people asking at
+once. On 1 GB, one request nearly fills the server, so add swap, and expect a task with large files to
+be stopped at its limit:
+
+```sh
+sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
+echo "/swapfile none swap sw 0 0" | sudo tee -a /etc/fstab
+```
+
+Give it a 20 GB disk: the image takes about 4.5 GB, and older ones stay after an update.
+`docker images laddu-runtime` lists them and `docker rmi laddu-runtime:<tag>` removes one; Docker
+refuses if someone's container still uses it.
 
 ### Slack Free tools and sending as people (optional)
 
@@ -282,9 +355,17 @@ Ask laddu "welcome everyone joining #general" to save a welcome rule; `slack aut
 registering the relevant unfurl domains in the Slack app's settings. Forms use ordinary Slack
 buttons and modals, and event rules run in our service rather than paid Workflow Builder.
 
+### GitHub repositories in channels
+
+Nothing to configure. Someone in a channel types `/laddu code` (or your bot's own command name) and
+fills in the repository. Each person connects their own GitHub account when laddu first needs it: a
+token added on a private form, or `gh auth login`. The token needs read and write access to the
+repository's contents and pull requests. Protect the default branch on GitHub if it must only change
+through reviewed pull requests.
+
 ### Azure Repos coding tasks
 
-Uses the existing per-person Microsoft connection above; no PAT or new env settings. The person
+Part of the Azure DevOps plugin. Uses the per-person Microsoft connection above; no PAT or new env settings. The person
 needs permission to read the repository, create a branch, contribute code and create PRs.
 
 Ask laddu: "In `https://dev.azure.com/<org>/<project>/_git/<repo>`, fix <specific bug> and open a PR."
@@ -294,7 +375,7 @@ another branch in the request when needed. Follow-ups in the same thread can upd
 It doesn't merge the PR.
 
 The underlying commands are `code checkout <url> [--base <branch>]` and, from its directory,
-`code pr --title "…" --body-file /tmp/pr-description.md`. PR publication needs committed changes
+`code pr --title "…" --body-file "$TMPDIR/pr-description.md"`. PR publication needs committed changes
 and a clean checkout. Task files persist inside the person's container, under `~/workspace/code/`.
 One clone per repo is cached privately under `~/workspace/code/.repos/`; new tasks fetch the latest
 target branch and share the cached history through separate worktrees. Their files and indexes
@@ -307,14 +388,15 @@ Tasks needing macOS/Xcode, a physical device or unavailable private services rep
 couldn't run. Private submodules and Git LFS need additional support. Restart the bot after
 updating its backend and runtime commands, once no turns are in progress.
 
-### AWS CodeCommit coding tasks
+### AWS CodeCommit
 
 Install AWS CLI v2 on the bot host and sign each person into their own named profile (`aws login
 --profile <name>` or `aws sso login --profile <name>` for an IAM Identity Center profile). Keep its
 AWS configuration and credentials on the host. The profile needs repository read, Git push,
 repository metadata, PR list/read/create and PR title/description update permissions.
 
-Assign profiles explicitly in the same `.env` (comma-separated `SlackID=profile` pairs):
+Assign profiles explicitly in `.env` (comma-separated `SlackID=profile` pairs) and restart; that turns
+the plugin on:
 
 ```sh
 CODECOMMIT_PROFILES="U0123456789=default,U0987654321=teammate"
@@ -327,11 +409,50 @@ host when they expire; no AWS keys or login codes go through Slack.
 
 Ask laddu to make a specific change in
 `https://git-codecommit.<region>.amazonaws.com/v1/repos/<repo>`, naming the target branch when
-needed. `code checkout <url> [--base <branch>]` and `code pr --title "…" --body-file /tmp/pr.md`
+needed. `code checkout <url> [--base <branch>]` and `code pr --title "…" --body-file "$TMPDIR/pr.md"`
 use the same cached-repo and per-task worktree workflow. CodeCommit creates an open review PR,
 since it has no draft state.
 Repeated publication updates that PR; closed PRs need a fresh task. Azure's `ado checkout` and
 `ado pr` remain aliases for the unified commands.
+
+### Email (optional)
+
+People can forward or write emails to an address you pick, and laddu answers them. It sees only the
+mail sent to that address, never anyone's inbox. Each email runs as its sender's own request, in a
+thread of their DM with laddu, where they follow progress and approve anything risky.
+
+1. Pick an address on a **subdomain** that has no mail yet, like `laddu@mail.example.com`, so your
+   domain's own mail stays where it is.
+2. laddu's web address (`DESKTOP_PUBLIC_URL`, see "laddu's computer") has to be reachable over HTTPS.
+   Mail arrives at `/email/inbound` there. The gateway runs for this even with `DESKTOP="false"`.
+3. Receive the mail, either way:
+   - **Resend**: add the subdomain with sending and receiving on, and its DNS records. Under
+     **Webhooks**, add `https://laddu.example.com/email/inbound` for the `email.received` event and
+     copy its signing secret. Create an API key with full access (reading received mail needs it).
+   - **Cloudflare Email Routing**: create an Email Worker from
+     [`apps/api/scripts/email-worker.js`](../apps/api/scripts/email-worker.js) with the variable
+     `LADDU_URL` and the secret `EMAIL_WEBHOOK_SECRET` (make one with
+     `echo "whsec_$(openssl rand -base64 32)"`), and route the address to it. Set
+     `EMAIL_INBOUND="webhook"`. Answers still go out through Resend, so verify the subdomain there
+     for sending, or set `EMAIL_REPLY="slack"`.
+4. Fill in `.env` and restart:
+
+   ```sh
+   EMAIL_ADDRESS="laddu@mail.example.com"
+   EMAIL_ALLOWED_SENDERS="example.com"
+   EMAIL_WEBHOOK_SECRET="whsec_..."
+   EMAIL_RESEND_API_KEY="re_..."
+   ```
+
+An email is taken only if SPF, DKIM and DMARC all pass, its sender is in `EMAIL_ALLOWED_SENDERS`, and
+that address is the confirmed one of an active Slack member who may use laddu. Your senders' domain
+therefore needs a DMARC record, and laddu's address has to be in To or Cc. Anything else is dropped
+without an answer; the bot's log says why (`[email] not taken: …`).
+
+Another relay works with `EMAIL_INBOUND="webhook"` too: post each raw message, signed as
+[Standard Webhooks](https://www.standardwebhooks.com) describes, and set `EMAIL_AUTHSERV_ID` to the
+name your mail server writes in `Authentication-Results`. That server must always put its own header
+on top, or senders could write their own.
 
 ### Run as a service (Linux, systemd)
 
@@ -398,10 +519,12 @@ The service decides who may click: `ALLOWED_SLACK_USERS` doesn't apply.
 | `CODEX_REASONING_EFFORT` | `medium`                | `minimal` … `xhigh`                                                                                              |
 | `CODEX_FAST`             | `false`                 | `true`: fast mode, quicker answers that use more of each plan's limits                                           |
 | `ISOLATE_NETWORK`           | `true`                  | Docker: every container (yours too) gets internet only, not this machine's services, the LAN or other containers |
+| `ISOLATE_CONVERSATIONS`     | `true`                  | Docker: a command in one channel or DM can't open the same person's files from another; needs Landlock in the kernel |
 | `UNLIMITED_CONTAINER_USERS` | nobody                  | Docker: `"*"` for everyone, or comma-separated member IDs whose containers run without CPU, memory or PID caps   |
-| `CODEX_WORKDIR`          | `agent-home`            | Codex's working directory; its `AGENTS.md` is the persona                                                        |
+| `CODEX_WORKDIR`          | `agent-home`            | Codex's working directory; its `AGENTS.md` is the persona, `guides/` what `guide` prints                         |
 | `CONTEXT_MESSAGES`       | `20`                    | Channel messages read before a top-level tag                                                                     |
-| `MEMORY_REVIEW_EVERY`    | `3`                     | Turns per person between background memory reviews; `"0"` turns them off                                         |
+| `MEMORY_REVIEW_EVERY`    | `3`                     | Turns per person in a conversation between memory reviews; `"0"` = off                                           |
+| `PROACTIVE_DAILY_RUNS`   | `48`                    | Most watch and inbox checks a day per person, on their own plan; `"0"` turns them off                            |
 | `TRIGGER_EMOJI`          | `robot_face`            | Reacting with this emoji to a message asks laddu to handle it                                                      |
 | `INTERACTION_FORWARDS` | none | `prefix=url,…`: clicks and forms whose action or callback ID starts with the prefix go to that service; see above |
 | `INTERACTION_FORWARD_SECRET` | none | Signs those requests; required with `INTERACTION_FORWARDS` |
@@ -418,6 +541,20 @@ The service decides who may click: `ALLOWED_SLACK_USERS` doesn't apply.
 | `DESKTOP_TAILNET_PORT`   | viewer port + 1         | The gateway's local port for `tailscale serve`; only it should reach this one                                    |
 | `DESKTOP_TAILNET_USERS`  | nobody                  | `U0123=name@github,…`: Slack member → Tailscale login. Their links point to the tailnet address (much faster than a tunnel), which also opens for them without a link|
 | `DESKTOP_IDLE_MINUTES`   | `10`                    | A desktop with no actions and no viewers this long is stopped (files and logins stay)                            |
+| `EMAIL_ADDRESS` | none | The address people email laddu at; unset: off (see "Email") |
+| `EMAIL_ALLOWED_SENDERS` | required with email | Domains (subdomains not included) or addresses, comma-separated |
+| `EMAIL_INBOUND` | `resend` | `resend`, or `webhook` for a Cloudflare Email Worker or another relay |
+| `EMAIL_WEBHOOK_SECRET` | required with email | Signing secret of the inbound webhook (`whsec_…`) |
+| `EMAIL_RESEND_API_KEY` | none | Reads mail Resend received and sends answers |
+| `EMAIL_REPLY` | `both` | Where answers go: `both`, `email` or `slack`. Progress and approvals are always in Slack |
+| `EMAIL_AUTHSERV_ID` | `mx.cloudflare.net` | With `webhook`: whose `Authentication-Results` count |
+| `ARTIFACTS` | `true` | `false`: people can't publish pages; see "Pages people publish" above |
+| `ARTIFACTS_PUBLIC_URL` | `DESKTOP_PUBLIC_URL` | Another address of this gateway, only for published pages |
+| `ARTIFACTS_EXPIRE_DAYS` | `90` | How long a page stays up after it was last published; `0`: until it's removed |
+| `ARTIFACTS_S3_BUCKET` | none (this machine) | Keeps pages in an S3-compatible bucket; needs the two keys below |
+| `ARTIFACTS_S3_ACCESS_KEY_ID`, `ARTIFACTS_S3_SECRET_ACCESS_KEY` | none | Read, write and delete under `a/` in the bucket |
+| `ARTIFACTS_S3_ENDPOINT`, `ARTIFACTS_S3_REGION` | AWS | For other providers, or a bucket's region |
+| `ARTIFACTS_S3_PUBLIC_URL` | none | The bucket's own public address: links go straight there. Must be on another host than the web app |
 | `DATA_DIR`               | `.data`                 | Credentials, sessions, the bot's `CODEX_HOME`                                                                    |
 | `APP_NAME`               | `slack-codex-bot`       | Name shown on the ChatGPT consent screen at first registration                                                   |
 

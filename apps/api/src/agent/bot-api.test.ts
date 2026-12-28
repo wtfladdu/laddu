@@ -9,9 +9,9 @@ const previousDataDir = Bun.env.DATA_DIR
 Bun.env.DATA_DIR = dataDir
 const { callerCredential, startBotApi } = await import("./bot-api")
 const { withReaction } = await import("./bot-api")
-const { sendDesktopLink } = await import("./desktop")
+const { computerInUse, sendDesktopLink } = await import("./desktop")
 const { oauthCallback } = await import("../slack/user-tokens")
-const microsoft = await import("../integrations/microsoft")
+const microsoft = await import("../../plugins/lib/microsoft")
 const {
 	clearApprovals,
 	forgetWords,
@@ -24,6 +24,8 @@ const { setPreferences } = await import("../preferences")
 const { clearTurnAttribution, setTurnAttribution } =
 	await import("../attribution")
 const { setSystemName } = await import("../slack/system")
+const { repoChannel, setRepoChannel } = await import("../slack/repo-channels")
+const inflight = await import("../inflight")
 const { clearSignInContinuations, registerSignInResume } =
 	await import("../slack/continuations")
 if (previousDataDir === undefined) delete Bun.env.DATA_DIR
@@ -87,6 +89,7 @@ const client = {
 			channel: { id: caller.channel, is_member: true },
 		}),
 		members: async () => ({ members: [caller.userId] }),
+		replies: async () => ({ messages: [] }),
 		open: async (args: Record<string, unknown>) => {
 			opens.push(args)
 			return { channel: { id: "D00000002" } }
@@ -101,6 +104,15 @@ const slackFeatures = {
 	}),
 	forms: new SlackForms(client, `${dataDir}/forms.json`),
 }
+// Set up in the environment, as on bots from before plugins: they're on without anyone doing anything.
+const pluginEnv = {
+	MICROSOFT_CLIENT_ID: "test-ms-client",
+	CODECOMMIT_PROFILES: `${caller.userId}=test-aws`,
+	AWS_CLI_PATH: `${dataDir}/aws`,
+}
+Object.assign(Bun.env, pluginEnv)
+const { loadPlugins } = await import("../plugins/registry")
+await loadPlugins({ localDir: dataDir })
 const api = startBotApi("127.0.0.1", {
 	client,
 	slack: slackFeatures,
@@ -110,16 +122,14 @@ const api = startBotApi("127.0.0.1", {
 			publicUrl: "https://desktop.example.com",
 			tailnetUsers: new Map<string, string>(),
 		},
+		artifacts: {
+			publicUrl: "https://desktop.example.com",
+			ownHost: null,
+			days: 90,
+			s3: null,
+		},
 		slackSignIn: settings,
-		microsoft: {
-			clientId: "test-ms-client",
-			tenant: "organizations",
-			graphScopes: [],
-		},
-		codeCommit: {
-			profiles: { [caller.userId]: "test-aws" },
-			cli: `${dataDir}/aws`,
-		},
+		proactiveDailyRuns: 48,
 	} as unknown as BotConfig,
 })
 const credential = callerCredential(caller)
@@ -132,6 +142,8 @@ beforeEach(() => {
 	slackCalls.length = 0
 })
 afterAll(async () => {
+	for (const name of Object.keys(pluginEnv)) delete Bun.env[name]
+	await loadPlugins({ localDir: dataDir }, { dir: `${dataDir}/no-plugins` })
 	await Bun.$`rm -rf ${dataDir}`.quiet()
 })
 
@@ -576,7 +588,14 @@ test("coding tasks share cached repos, isolate worktrees and update PRs in both 
 			{ preconnect: nativeFetch.preconnect },
 		),
 	)
-	const ado = Bun.fileURLToPath(new URL("../../runtime/ado", import.meta.url))
+	// As in their container: every command of the plugins they have on, in one folder.
+	const { layoutFor } = await import("../plugins/layout")
+	for (const [path, text] of await layoutFor(caller))
+		if (path.startsWith("bin/")) {
+			await Bun.write(`${dataDir}/${path}`, text)
+			await Bun.$`chmod +x ${dataDir}/${path}`.quiet()
+		}
+	const ado = `${dataDir}/bin/ado`
 	const env = {
 		...Bun.env,
 		LADDU_API: api.url,
@@ -1019,9 +1038,7 @@ else if (action === "create-pull-request") {
 `,
 		)
 		await Bun.$`chmod 755 ${`${dataDir}/aws`}`.quiet()
-		const code = Bun.fileURLToPath(
-			new URL("../../runtime/code", import.meta.url),
-		)
+		const code = `${dataDir}/bin/code`
 		const awsClone = await checked([
 			"python3",
 			code,
@@ -1106,6 +1123,321 @@ else if (action === "create-pull-request") {
 		upstream.mockRestore()
 		token.mockRestore()
 		account.mockRestore()
+	}
+}, 30_000)
+
+/** A stand-in for GitHub's CLI: people by token, and pull requests kept in a file. */
+const FAKE_GH = `#!/usr/bin/env python3
+import json, os, subprocess, sys, urllib.parse
+STATE = os.environ["FAKE_GITHUB"]
+state = json.load(open(STATE))
+args, token = sys.argv[1:], os.environ.get("GH_TOKEN")
+state["calls"].append([token, args])
+def done(value=None, error=None):
+    json.dump(state, open(STATE, "w"))
+    if error: sys.exit(error)
+    if value is not None: print(json.dumps(value))
+    sys.exit(0)
+me = state["people"].get(token)
+if not me: done(error="To get started with GitHub CLI, please run: gh auth login")
+if args[:2] == ["pr", "ready"]:
+    next(pr for pr in state["prs"] if str(pr["number"]) == args[2])["draft"] = False
+    done()
+method, path = args[args.index("--method") + 1], urllib.parse.urlsplit(args[args.index("--method") + 2])
+query = dict(urllib.parse.parse_qsl(path.query))
+body = json.load(sys.stdin) if "--input" in args else None
+head = lambda branch: subprocess.run(["git", "-C", state["bare"], "rev-parse", branch], capture_output=True, text=True).stdout.strip()
+if path.path == "user": done(me)
+if not path.path.lower().startswith("repos/acme/web"): done(error="gh: Not Found (HTTP 404)")
+rest = path.path[len("repos/acme/web"):]
+if rest == "": done({"full_name": "acme/web", "default_branch": "main", "permissions": {"push": True}})
+if rest.endswith("/check-runs"): done({"check_runs": [{"name": "ci", "status": "completed", "conclusion": "success"}, {"name": "e2e", "status": "in_progress", "conclusion": None}]})
+if rest == "/pulls" and method == "GET":
+    owner, branch = query["head"].split(":")
+    done([{**pr, "head": {"sha": head(branch)}} for pr in reversed(state["prs"]) if owner == "acme" and pr["branch"] == branch])
+if rest == "/pulls" and method == "POST":
+    if not head(body["head"]): done(error="gh: Validation Failed (HTTP 422)")
+    number = len(state["prs"]) + 1
+    state["prs"].append({"number": number, "state": "open", "merged_at": None, "by": me["login"], "branch": body["head"], "base": body["base"],
+        "title": body["title"], "body": body["body"], "draft": body["draft"], "html_url": f"https://github.com/acme/web/pull/{number}"})
+    done(state["prs"][-1])
+if rest.startswith("/pulls/") and method == "PATCH":
+    pr = state["prs"][int(rest.split("/")[-1]) - 1]
+    pr.update(body)
+    done(pr)
+done(error="gh: Unexpected request " + method + " " + path.path)
+`
+
+test("in a channel with a repository, each thread is a branch and pull request of its own", async () => {
+	const root = `${dataDir}/repo-channel`
+	const [bare, seed, github] = [
+		`${root}/web.git`,
+		`${root}/seed`,
+		`${root}/github.json`,
+	]
+	await Bun.write(`${root}/bin/gh`, FAKE_GH)
+	await Bun.$`chmod 755 ${root}/bin/gh`.quiet()
+	await Bun.write(
+		`${root}/gitconfig`,
+		`[url "${bare}"]\n\tinsteadOf = https://github.com/acme/web.git\n[user]\n\tname = Seed\n\temail = seed@example.com\n[init]\n\tdefaultBranch = main\n`,
+	)
+	const state = () => Bun.file(github).json()
+	await Bun.write(
+		github,
+		JSON.stringify({
+			bare,
+			prs: [],
+			calls: [],
+			people: {
+				"token-ana": { id: 1, login: "ana", name: "Ana" },
+				"token-ben": { id: 2, login: "ben", name: "Ben" },
+			},
+		}),
+	)
+	const channel = "C0CODEWEB"
+	const [ana, ben] = [caller.userId, "U00000002"]
+	type Who = { user?: string; thread?: string; channel?: string }
+	const run = async (command: string[], cwd: string, who: Who = {}) => {
+		const user = who.user ?? ana
+		const child = Bun.spawn(command, {
+			cwd,
+			env: {
+				PATH: `${root}/bin:${Bun.env.PATH}`,
+				HOME: `${root}/home-${user}`,
+				GIT_CONFIG_GLOBAL: `${root}/gitconfig`,
+				GIT_CONFIG_NOSYSTEM: "1",
+				FAKE_GITHUB: github,
+				SETUP_LOG: `${root}/setup-${user}.log`,
+				GH_TOKEN: user === ana ? "token-ana" : "token-ben",
+				LADDU_API: api.url,
+				LADDU_CALLER: callerCredential({
+					...caller,
+					userId: user,
+					channel: who.channel ?? channel,
+					threadTs: who.thread ?? "1797000000.000100",
+				}),
+			},
+			stdout: "pipe",
+			stderr: "pipe",
+		})
+		const [out, err, exit] = await Promise.all([
+			new Response(child.stdout).text(),
+			new Response(child.stderr).text(),
+			child.exited,
+		])
+		return { out: out.trim(), err: err.trim(), exit }
+	}
+	const ok = async (command: string[], cwd: string, who?: Who) => {
+		const result = await run(command, cwd, who)
+		expect(result.exit, `${command.join(" ")}: ${result.err}`).toBe(0)
+		return result.out
+	}
+	const code = (...args: string[]) => [
+		"python3",
+		Bun.fileURLToPath(new URL("../../plugins/lib/code", import.meta.url)),
+		...args,
+	]
+	const checkout = (out: string) => /^Checkout: (.+)$/m.exec(out)![1]!
+	const tip = (branch: string) => ok(["git", "rev-parse", branch], bare)
+	const commit = async (
+		path: string,
+		file: string,
+		text: string,
+		who?: Who,
+	) => {
+		await Bun.write(`${path}/${file}`, text)
+		await ok(["git", "add", file], path, who)
+		await ok(["git", "commit", "-m", `Change ${file}`], path, who)
+	}
+	await Bun.$`mkdir -p ${seed} ${root}/home-${ana} ${root}/home-${ben}`
+	await ok(["git", "init", "--bare", bare], root)
+	await ok(["git", "init"], seed)
+	await commit(seed, "README.md", "Original\n")
+	await ok(["git", "push", bare, "main"], seed)
+	const main = await tip("main")
+
+	const members = spyOn(client.conversations, "members").mockResolvedValue({
+		ok: true,
+		members: [ana, ben],
+	})
+	const marked = spyOn(inflight, "markAction").mockResolvedValue(undefined)
+	const setup = {
+		repo: "https://github.com/Acme/web",
+		base: "",
+		setup: 'echo ran >> "$SETUP_LOG"',
+		checks: 'test -f tested.txt && test -z "$LADDU_CALLER"',
+		draft: false,
+		everyMessage: true,
+	}
+	const team = { teamId: caller.teamId }
+	try {
+		// Nothing about another channel's repository is told anywhere else, or to a scheduled run.
+		await setRepoChannel(channel, { ...team, userId: ana }, setup)
+		const elsewhere = await run(code("start"), root, {
+			channel: "C0OTHER11",
+		})
+		expect(elsewhere.err).toContain("has no repository")
+		expect(elsewhere.err).not.toMatch(/acme/i)
+		const scheduled = await fetch(`${api.url}/repo/binding`, {
+			headers: {
+				"x-laddu-caller": callerCredential({
+					...caller,
+					channel,
+					scheduled: true,
+				}),
+			},
+		})
+		expect(scheduled.status).toBe(403)
+
+		// Two threads: two checkouts and branches from one clone, apart from each other.
+		const one = checkout(await ok(code("start"), root))
+		const two = checkout(
+			await ok(code("start"), root, { thread: "1797000000.000200" }),
+		)
+		expect(two).not.toBe(one)
+		const branch = await ok(["git", "branch", "--show-current"], one)
+		expect(branch).toBe("laddu/c0codeweb-1797000000-000100")
+		expect(await ok(["git", "branch", "--show-current"], two)).toBe(
+			"laddu/c0codeweb-1797000000-000200",
+		)
+		await Bun.write(`${one}/README.md`, "Fixed\n")
+		expect(await Bun.file(`${two}/README.md`).text()).toBe("Original\n")
+		expect(await ok(["git", "config", "user.email"], one)).toBe(
+			"1+ana@users.noreply.github.com",
+		)
+
+		// Publishing needs commits, and the thread it belongs to; a plain push goes nowhere.
+		const body = `${root}/pr.md`
+		await Bun.write(body, "The title was wrong. Now it's right.")
+		const publish = code("pr", "--title", "Fix title", "--body-file", body)
+		expect((await run(publish, one)).err).toContain("must be clean")
+		await commit(one, "README.md", "Fixed\n")
+		expect(
+			(await run(publish, one, { thread: "1797000000.000200" })).err,
+		).toContain("another Slack thread")
+		expect(
+			(await run(publish, one, { channel: "C0OTHER11" })).err,
+		).toContain("another Slack thread")
+		expect(
+			(await run(["git", "push", "origin", "HEAD:main"], one)).exit,
+		).not.toBe(0)
+		expect(marked).not.toHaveBeenCalled()
+
+		// Checks that fail leave the pull request a draft that says so.
+		expect((await run(code("check"), one)).err).toContain("checks failed")
+		const opened = await ok(publish, one)
+		expect(opened).toContain("https://github.com/acme/web/pull/1 (draft)")
+		expect(opened).toContain("1 file changed")
+		expect(opened).toContain("Say plainly that the checks failed.")
+		expect((await state()).prs).toMatchObject([
+			{
+				branch,
+				base: "main",
+				draft: true,
+				title: "Fix title",
+				by: "ana",
+			},
+		])
+		// On record with the bot before it happened, so a restart doesn't repeat it.
+		expect(marked).toHaveBeenCalledWith(
+			`${channel}:1797000000.000100:${ana}`,
+			expect.stringContaining("GitHub"),
+		)
+
+		// A follow-up in the thread: same checkout, branch and pull request, and ready once checks pass.
+		expect(checkout(await ok(code("start"), root))).toBe(one)
+		await commit(one, "tested.txt", "yes\n")
+		expect(await ok(code("status"), one)).toContain("not run")
+		await ok(code("check"), one)
+		const updated = await ok(code("pr"), one)
+		expect(updated).toContain("https://github.com/acme/web/pull/1 (open)")
+		expect(updated).toContain("passed on this version")
+		expect(await ok(code("status"), one)).toContain("1 passed, 1 running")
+		const [pr] = (await state()).prs
+		expect(pr).toMatchObject({ draft: false, title: "Fix title" })
+		expect(pr.body).toStartWith("The title was wrong.")
+		expect(pr.body.match(/Checks:/g)).toHaveLength(1)
+		expect(await tip(branch)).toBe(
+			await ok(["git", "rev-parse", "HEAD"], one),
+		)
+		expect(await Bun.file(`${root}/setup-${ana}.log`).text()).toBe("ran\n")
+
+		// Someone else carries on there: only once they've allowed it, on their own computer and
+		// account, with the same branch.
+		const asBen = { user: ben }
+		expect((await run(code("start"), root, asBen)).err).toContain(
+			"haven't allowed",
+		)
+		repoChannel(channel, caller.teamId)!.allowed.push(ben)
+		const theirs = checkout(await ok(code("start"), root, asBen))
+		expect(theirs).toStartWith(`${root}/home-${ben}/`)
+		expect(await Bun.file(`${theirs}/tested.txt`).text()).toBe("yes\n")
+		expect((await run(code("pr"), one, asBen)).err).toContain(
+			"different person",
+		)
+		await commit(theirs, "ben.txt", "Ben\n", asBen)
+		await ok(code("pr"), theirs, asBen)
+		expect((await state()).calls.at(-1)[0]).toBe("token-ben")
+		// Ana can't overwrite that, and gets it by starting again.
+		await commit(one, "ana.txt", "Ana\n")
+		expect((await run(code("pr"), one)).err).toContain(
+			"someone else pushed",
+		)
+		expect(await ok(code("start"), root)).toContain("Others pushed")
+		await ok(
+			["git", "merge", "--no-edit", `refs/remotes/origin/${branch}`],
+			one,
+		)
+		await ok(code("pr"), one)
+		expect(await Bun.file(`${one}/ben.txt`).text()).toBe("Ben\n")
+		expect(await ok(code("start"), root, asBen)).toContain("Brought in")
+		expect(await Bun.file(`${theirs}/ana.txt`).text()).toBe("Ana\n")
+		expect((await state()).prs).toHaveLength(1)
+		expect(await tip("main")).toBe(main)
+
+		// Merged: what's asked next in the thread is a new branch from the latest code.
+		await ok(
+			["git", "update-ref", "refs/heads/main", await tip(branch)],
+			bare,
+		)
+		const merged = await state()
+		merged.prs[0] = { ...pr, state: "closed", merged_at: "2026-12-25" }
+		await Bun.write(github, JSON.stringify(merged))
+		await commit(one, "late.txt", "late\n")
+		expect((await run(code("pr"), one)).err).toContain("already merged")
+		const next = checkout(await ok(code("start"), root))
+		expect(await ok(["git", "branch", "--show-current"], next)).toBe(
+			`${branch}-2`,
+		)
+		expect(await Bun.file(`${next}/ben.txt`).text()).toBe("Ben\n")
+
+		// The channel moved to another repository, or they left it: nothing more goes out.
+		await commit(next, "more.txt", "more\n")
+		await setRepoChannel(
+			channel,
+			{ ...team, userId: ana },
+			{ ...setup, repo: "acme/other" },
+		)
+		expect((await run(publish, next)).err).toContain("another repository")
+		expect((await run(code("start"), root)).err).toContain("can't see")
+		expect((await run(code("start"), root, asBen)).err).toContain(
+			"haven't allowed",
+		)
+		members.mockResolvedValue({ ok: true, members: [ben] })
+		expect((await run(code("start"), root)).err).toContain(
+			"aren't a member",
+		)
+		expect(
+			(await run(["git", "rev-parse", `${branch}-2`], bare)).exit,
+		).not.toBe(0)
+	} finally {
+		members.mockRestore()
+		marked.mockRestore()
+		await setRepoChannel(
+			channel,
+			{ ...team, userId: ana },
+			{ ...setup, repo: "" },
+		)
 	}
 }, 30_000)
 
@@ -1334,6 +1666,26 @@ test("slack ask CLI reads stdin (-), styles --danger buttons, and supports --rad
 	)
 	expect(await radio.exited).toBe(0)
 	expect(JSON.stringify(posts.at(-1)?.blocks)).toContain('"radio_buttons"')
+})
+
+test("without a computer, a step that tries one sends no link to it", async () => {
+	await computerInUse(
+		client,
+		{
+			desktop: false,
+			desktopViewer: {
+				publicUrl: "https://laddu.example.com",
+				tailnetUsers: new Map<string, string>(),
+			},
+		} as unknown as BotConfig,
+		{
+			teamId: caller.teamId,
+			userId: caller.userId,
+			channel: "D00000001",
+		},
+	)
+	expect(posts).toHaveLength(0)
+	expect(ephemerals).toHaveLength(0)
 })
 
 test("desktop link sends a durable DM from channels, posts in-thread in DMs, and falls back to ephemeral", async () => {
@@ -1622,6 +1974,101 @@ test("a scheduled run's request that isn't a known read counts as outside, whate
 	}
 })
 
+test("a plugin someone turned off answers nothing for them, not even what waited for their OK", async () => {
+	const { turnOn, turnOnForAll } = await import("../plugins/registry")
+	const { watchScheduled } = await import("../inflight")
+	const send = (
+		path: string,
+		body: object,
+		who = caller,
+		scheduled = false,
+	) =>
+		fetch(`${api.url}${path}`, {
+			method: "POST",
+			headers: {
+				"content-type": "application/json",
+				"x-laddu-caller": callerCredential({ ...who, scheduled }),
+			},
+			body: JSON.stringify(body),
+		})
+	const upstream = spyOn(globalThis, "fetch")
+	const remove = { method: "DELETE", path: "me/events/1" }
+	const account = spyOn(microsoft, "accessToken").mockResolvedValue("token")
+	const answer = async (response: Response) =>
+		((await response.json()) as { text: string }).text
+	try {
+		expect((await send("/ms/request", remove)).status).toBe(428)
+		const value = JSON.stringify(posts.at(-1)?.blocks)
+		expect(value).toContain("Delete a calendar event")
+
+		await turnOn(caller, "microsoft-365", false)
+		const watching = watchScheduled(
+			sessionKey(caller.channel, caller.threadTs, caller.userId),
+		)
+		const refused = await send("/ms/request", remove, caller, true)
+		expect(refused.status).toBe(403)
+		expect(await answer(refused)).toContain(
+			"turned the Microsoft 365 plugin off",
+		)
+		// Nothing was done, so nothing stops the run from starting over.
+		expect(watching.actions).toEqual([])
+		watching.stop()
+		// Someone else still has it, and so does this person's other plugin.
+		const other = { ...caller, userId: "U00000003" }
+		expect((await send("/ms/request", remove, other)).status).toBe(428)
+		expect((await send("/ado/nothing", {})).status).toBe(404)
+		await turnOnForAll(caller, "aws-codecommit", false)
+		const gone = await send("/codecommit/check", {})
+		expect(gone.status).toBe(403)
+		expect(await answer(gone)).toContain("An admin can turn it on")
+		expect(
+			upstream.mock.calls.filter(([url]) =>
+				String(url).includes("graph.microsoft.com"),
+			),
+		).toEqual([])
+	} finally {
+		await turnOn(caller, "microsoft-365", true)
+		await turnOnForAll(caller, "aws-codecommit", true)
+		upstream.mockRestore()
+		account.mockRestore()
+	}
+})
+
+test("with no plugins at all the bot answers its own requests, and nothing else", async () => {
+	const send = (path: string, method = "GET") =>
+		fetch(`${api.url}${path}`, {
+			method,
+			headers: { "x-laddu-caller": credential },
+		})
+	await loadPlugins({ localDir: dataDir }, { dir: `${dataDir}/no-plugins` })
+	try {
+		expect((await send("/schedule")).status).toBe(200)
+		expect((await send("/slack/status")).status).toBe(200)
+		for (const path of ["/ms/status", "/ado/status", "/codecommit/pr"])
+			expect((await send(path)).status).toBe(404)
+	} finally {
+		await loadPlugins({ localDir: dataDir })
+	}
+	expect((await send("/ms/nothing")).status).toBe(404)
+	expect((await send("/ms/status")).status).toBe(200)
+})
+
+test("core never imports a plugin, so it can't need one", async () => {
+	const src = Bun.fileURLToPath(new URL("../", import.meta.url))
+	const found: string[] = []
+	for await (const path of new Bun.Glob("**/*.ts").scan({ cwd: src }))
+		if (
+			!path.endsWith(".test.ts") &&
+			new Bun.Transpiler({ loader: "ts" })
+				.scanImports(await Bun.file(`${src}${path}`).text())
+				.some(({ path }) =>
+					/plugins\/(lib|aws-|azure-|kde-|microsoft-)/.test(path),
+				)
+		)
+			found.push(path)
+	expect(found).toEqual([])
+})
+
 test("slack react is scoped to one successful attempt, even in the same thread", async () => {
 	const { withReaction } = await import("./bot-api")
 	const react = (key: string, name: string) =>
@@ -1677,4 +2124,233 @@ test("slack react is scoped to one successful attempt, even in the same thread",
 		}),
 	).rejects.toThrow("stopped")
 	expect((await react(stale, "eyes")).status).toBe(403)
+})
+
+/** Runs `schedule …` the way an agent in the container does. */
+async function schedule(args: string[], scheduled = false) {
+	const command = Bun.spawn(
+		[
+			"python3",
+			Bun.fileURLToPath(
+				new URL("../../runtime/schedule", import.meta.url),
+			),
+			...args,
+		],
+		{
+			env: {
+				...Bun.env,
+				LADDU_API: api.url,
+				LADDU_CALLER: callerCredential({ ...caller, scheduled }),
+				LADDU_TIMEZONE: "UTC",
+			},
+			stdout: "pipe",
+			stderr: "pipe",
+		},
+	)
+	const [out, problem, code] = await Promise.all([
+		new Response(command.stdout).text(),
+		new Response(command.stderr).text(),
+		command.exited,
+	])
+	return { code, out, problem }
+}
+
+test("an agent can start, see and stop a watch, within its bounds", async () => {
+	const watch = ["watch", "--task", "Tell me when build 41 is live"]
+	const started = await schedule([...watch, "--every", "10m", "--for", "2h"])
+	expect(started.code).toBe(0)
+	const id = /Watching (\w+):/.exec(started.out)![1]!
+	expect(started.out).toContain("every 10 minutes")
+	expect(started.out).toContain("0 of 12 checks used")
+	const listed = await schedule(["background", "status"])
+	expect(listed.out).toContain(id)
+	expect(listed.out).toContain("of 48")
+	expect((await schedule(["remove", id])).out).toContain(`Removed ${id}`)
+
+	const tooOften = await schedule([...watch, "--every", "1m"])
+	expect(tooOften.code).not.toBe(0)
+	expect(tooOften.problem).toContain("Give --every as 5m")
+	expect((await schedule([...watch, "--for", "30d"])).problem).toContain(
+		"at most 14 days",
+	)
+})
+
+test("an agent can set up the inbox, quiet hours and the pause", async () => {
+	const on = await schedule([
+		"inbox",
+		"on",
+		"--digest",
+		"17:00",
+		"--checklist",
+		"Only deadlines.",
+	])
+	expect(on.out).toContain("daily at 17:00")
+	expect(on.out).toContain("Only deadlines.")
+	expect((await schedule(["inbox", "on", "--every", "3m"])).code).not.toBe(0)
+	expect(
+		(await schedule(["background", "quiet", "22:00-08:00"])).out,
+	).toContain("Quiet from 22:00 to 08:00")
+	expect((await schedule(["background", "quiet", "late"])).code).not.toBe(0)
+	await schedule(["background", "pause"])
+	const status = await schedule(["inbox", "status"])
+	expect(status.out).toMatch(/^Background work .*: paused/)
+	expect(status.out).toContain("22:00-08:00")
+	await schedule(["background", "resume"])
+	await schedule(["background", "quiet", "off"])
+	expect((await schedule(["inbox", "off"])).out).toContain("inbox is off")
+	expect((await schedule(["inbox", "status"])).out).toContain("No watches")
+})
+
+test("an agent can snooze, run and add a follow-up that waits for a reply", async () => {
+	const add = ["add", "--at", "2099-01-01 09:00", "--task", "Remind them"]
+	const added = await schedule(add)
+	const id = /Scheduled (\w+):/.exec(added.out)![1]!
+	expect((await schedule(["snooze", id, "tomorrow"])).out).toContain(
+		`Snoozed ${id} until`,
+	)
+	expect((await schedule(["list"])).out).toContain("[snoozed]")
+	expect((await schedule(["snooze", id, "ages"])).problem).toContain(
+		"14 days at most",
+	)
+	expect((await schedule(["resume", id])).code).toBe(0)
+	expect((await schedule(["run", id])).out).toContain("Running")
+	await schedule(["remove", id])
+
+	expect((await schedule(["background", "snooze", "1h"])).out).toContain(
+		"off until",
+	)
+	expect((await schedule(["background", "status"])).out).toContain("snoozed")
+	expect((await schedule(["background", "snooze"])).code).not.toBe(0)
+	await schedule(["background", "resume"])
+
+	const nudge = await schedule([
+		...add,
+		"--if-no-reply",
+		"https://acme.slack.com/archives/C00000009/p1792100000000001",
+		"--from",
+		"U00000009",
+	])
+	expect(nudge.out).toContain("skipped if someone replies first")
+	const { teamJobs } = await import("../scheduler")
+	const [job] = (await teamJobs(caller.teamId)).filter(({ unless }) => unless)
+	expect(job!.unless).toEqual({
+		channel: "C00000009",
+		since: "1792100000.000001",
+		from: "U00000009",
+	})
+	expect((await schedule(["list"])).out).toContain(
+		"only if <@U00000009> hasn't replied",
+	)
+	await schedule(["remove", job!.id])
+
+	// Refused before anything is saved, so nobody counts on a check that can't work.
+	const wrong = await schedule([...add, "--if-no-reply", "that message"])
+	expect(wrong.problem).toContain("link of a Slack message")
+	expect((await schedule([...add, "--from", "U123"])).problem).toContain(
+		"--if-no-reply",
+	)
+	expect((await schedule(["list"])).out).not.toContain("Remind them")
+})
+
+test("a run nobody asked for can't start more proactive work", async () => {
+	for (const args of [
+		["background", "snooze", "1h"],
+		["run", "abc"],
+		["watch", "--task", "Keep going"],
+		["inbox", "on"],
+		["background", "resume"],
+	]) {
+		const refused = await schedule(args, true)
+		expect(refused.code).not.toBe(0)
+		expect(refused.problem).toContain("A scheduled run can't")
+	}
+	expect((await schedule(["background", "status"], true)).code).toBe(0)
+})
+
+test("laddu-artifact publishes a folder, updates it, lists it and takes it down", async () => {
+	const folder = `${dataDir}/page`
+	const run = async (as: typeof caller, ...args: string[]) => {
+		const process = Bun.spawn(
+			[
+				"python3",
+				new URL("../../runtime/laddu-artifact", import.meta.url)
+					.pathname,
+				...args,
+			],
+			{
+				env: {
+					PATH: Bun.env.PATH,
+					LADDU_API: api.url,
+					LADDU_CALLER: callerCredential(as),
+				},
+				stdout: "pipe",
+				stderr: "pipe",
+			},
+		)
+		const said =
+			(await process.stdout.text()) + (await process.stderr.text())
+		return { ok: (await process.exited) === 0, said }
+	}
+	const { openArtifact } = await import("../artifacts")
+	const artifacts = {
+		publicUrl: "https://desktop.example.com",
+		ownHost: null,
+		days: 90,
+		s3: null,
+	}
+	const read = async (id: string, path = "") =>
+		(await openArtifact(artifacts, id, path))?.body.text()
+
+	await Bun.write(
+		`${folder}/index.html`,
+		'<title>Sales</title><img src="chart.png">',
+	)
+	await Bun.write(`${folder}/chart.png`, "png")
+	await Bun.write(`${folder}/.env`, 'KEY="secret"')
+
+	// On its own the page would come out without its picture.
+	const alone = await run(caller, "publish", `${folder}/index.html`)
+	expect(alone.ok).toBe(false)
+	expect(alone.said).toContain("uses chart.png")
+
+	const made = await run(caller, "publish", folder, "--expires", "7d")
+	expect(made.said).toMatch(
+		/^Published "Sales": https:\/\/desktop\.example\.com\/a\/[a-z2-7]{26}\/\n/,
+	)
+	const id = made.said.match(/ID ([a-z2-7]{26})/)![1]!
+	expect(await read(id, "chart.png")).toBe("png")
+	expect(await read(id, ".env")).toBeUndefined()
+
+	await Bun.write(`${folder}/index.html`, "<title>Sales, March</title>")
+	expect(
+		(await run(caller, "publish", folder, "--update", id)).said,
+	).toStartWith(
+		`Updated "Sales, March": https://desktop.example.com/a/${id}/`,
+	)
+
+	// In another conversation, that it exists is all that's said unless they ask.
+	const elsewhere = { ...caller, channel: "C00000009" }
+	const there = (await run(elsewhere, "list")).said
+	expect(there).toContain("1 more published")
+	expect(there).not.toContain("Sales")
+	expect((await run(elsewhere, "list", "--all")).said).toContain(id)
+	expect((await run(caller, "list")).said).toContain("Sales, March")
+
+	// Someone else's turn can't touch it.
+	const other = { ...caller, userId: "U00000002" }
+	expect((await run(other, "remove", id)).ok).toBe(false)
+	expect((await run(other, "publish", folder, "--update", id)).ok).toBe(false)
+	expect(await read(id)).toContain("March")
+
+	expect((await run(caller, "remove", id)).said).toContain(
+		"its link no longer works",
+	)
+	expect(await read(id)).toBeUndefined()
+
+	// A link in the folder could point at a key.
+	await Bun.write(`${dataDir}/key`, "secret")
+	await Bun.$`ln -s ${dataDir}/key ${folder}/notes.txt`
+	const linked = await run(caller, "publish", folder)
+	expect(linked.ok).toBe(false)
+	expect(linked.said).toContain("outside the folder")
 })

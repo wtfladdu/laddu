@@ -5,6 +5,7 @@
  */
 import { systemName } from "../slack/system"
 import { LostSessionError } from "./acp"
+import { ContainerCommandError } from "./inside"
 
 /**
  * A turn for someone who hasn't connected their agent yet: ChatGPT for Codex (account.ts), their
@@ -131,7 +132,12 @@ export function classify(error: unknown): Failure {
 			"auth",
 			`ChatGPT isn't connected. Connect it under Settings on ${systemName()}'s Home tab, then send your message again.`,
 		)
-	if (error instanceof LostSessionError)
+	if (
+		error instanceof LostSessionError ||
+		// Codex's words for it.
+		(error instanceof Error &&
+			/no rollout found for thread/i.test(error.message))
+	)
 		return fail(
 			"lost_thread",
 			`${systemName()} lost track of this conversation.`,
@@ -140,7 +146,10 @@ export function classify(error: unknown): Failure {
 				resetThread: true,
 			},
 		)
-	if (error instanceof Bun.$.ShellError) {
+	if (
+		error instanceof Bun.$.ShellError ||
+		error instanceof ContainerCommandError
+	) {
 		// Docker commands (creating the container, copying files in): usually a hiccup worth one retry.
 		const detail = firstLine(error.stderr.toString() || error.message)
 		return fail(
@@ -197,7 +206,11 @@ export function classify(error: unknown): Failure {
 			"Hit the model's rate limit (429). Wait a moment and send your message again.",
 			{
 				retry: true,
-				retryAfterMs: 15_000,
+				// Antigravity passes on how long Google said to wait (agy.ts).
+				retryAfterMs:
+					Number(
+						text.match(/rate limit, retry in (\d+)s/)?.[1] ?? 15,
+					) * 1000,
 			},
 		)
 	}

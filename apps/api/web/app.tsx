@@ -10,6 +10,8 @@ import {
 	MenuIcon,
 	MonitorIcon,
 	MonitorSmartphoneIcon,
+	PanelsTopLeftIcon,
+	PuzzleIcon,
 	SettingsIcon,
 	SparklesIcon,
 	UsersIcon,
@@ -29,13 +31,17 @@ import {
 import { createRoot } from "react-dom/client"
 import { toast } from "sonner"
 import "./app.css"
+import { Artifacts } from "./artifacts"
 import { Automations } from "./automations"
 import { Computer } from "./computer"
+import { preparePicker } from "./choose"
+import { prepareEditor } from "./editor"
 import { Groups, type Targets } from "./groups"
 import { Keys } from "./keys"
 import { go, prefetch, signIn, useData } from "./lib"
 import { Memory } from "./memory"
 import { Empty, Initials, Pictures } from "./parts"
+import { Plugins } from "./plugins"
 import { Settings } from "./settings"
 import { Skills } from "./skills"
 import { Button } from "./ui/button"
@@ -58,6 +64,7 @@ type Me = {
 	name: string
 	picture: string | null
 	computer: boolean
+	artifacts: boolean
 	canSignOut: boolean
 }
 
@@ -65,10 +72,16 @@ type Me = {
 const PAGES = {
 	"/computer": { label: "Computer", icon: MonitorIcon, reads: [] },
 	"/skills": { label: "Skills", icon: SparklesIcon, reads: ["/api/skills"] },
+	"/plugins": { label: "Plugins", icon: PuzzleIcon, reads: ["/api/plugins"] },
 	"/automations": {
 		label: "Automations",
 		icon: ZapIcon,
 		reads: ["/api/automations"],
+	},
+	"/artifacts": {
+		label: "Artifacts",
+		icon: PanelsTopLeftIcon,
+		reads: ["/api/artifacts"],
 	},
 	"/keys": { label: "Keys", icon: KeyRoundIcon, reads: ["/api/keys"] },
 	"/memory": { label: "Memory", icon: BrainIcon, reads: ["/api/memory"] },
@@ -92,6 +105,14 @@ const PAGES = {
 	{ label: string; icon: typeof MonitorIcon; reads: string[] }
 >
 type Path = keyof typeof PAGES
+
+/** The pages this bot has: some can be turned off. */
+const pagesOf = (me: Me) =>
+	(Object.keys(PAGES) as Path[]).filter(
+		path =>
+			(path !== "/computer" || me.computer) &&
+			(path !== "/artifacts" || me.artifacts),
+	)
 
 /** The page in the address bar, and what's after it (/skills/<name>). */
 const here = () => {
@@ -144,23 +165,21 @@ function Nav({ me, path, follow }: { me: Me; path: Path; follow: Follow }) {
 					style={{ transform: `translateY(${at.y}px)`, height: at.h }}
 				/>
 			)}
-			{(Object.keys(PAGES) as Path[])
-				.filter(to => to !== "/computer" || me.computer)
-				.map(to => {
-					const { label, icon: Icon } = PAGES[to]
-					return (
-						<a
-							key={to}
-							href={to}
-							onClick={follow}
-							aria-current={to === path ? "page" : undefined}
-							className={`flex h-10 items-center gap-2.5 rounded-md px-2 font-medium transition-colors lg:h-8 ${to === path ? "text-foreground" : "text-muted-foreground hover:text-foreground"}`}
-						>
-							<Icon className="size-4" aria-hidden />
-							{label}
-						</a>
-					)
-				})}
+			{pagesOf(me).map(to => {
+				const { label, icon: Icon } = PAGES[to]
+				return (
+					<a
+						key={to}
+						href={to}
+						onClick={follow}
+						aria-current={to === path ? "page" : undefined}
+						className={`flex h-10 items-center gap-2.5 rounded-md px-2 font-medium transition-colors lg:h-8 ${to === path ? "text-foreground" : "text-muted-foreground hover:text-foreground"}`}
+					>
+						<Icon className="size-4" aria-hidden />
+						{label}
+					</a>
+				)
+			})}
 		</nav>
 	)
 }
@@ -304,9 +323,11 @@ function App() {
 	}, [])
 	useEffect(() => void load(), [load])
 	useEffect(() => {
-		if (me)
-			for (const page of Object.values(PAGES))
-				page.reads.forEach(prefetch)
+		if (!me) return
+		for (const path of pagesOf(me)) PAGES[path].reads.forEach(prefetch)
+		// Once the page has settled.
+		const idle = window.requestIdleCallback ?? (run => setTimeout(run, 1))
+		idle(() => void Promise.all([preparePicker(), prepareEditor()]))
 	}, [me])
 	useEffect(() => {
 		if (!me) return
@@ -353,9 +374,11 @@ function App() {
 							{
 								"/computer": null,
 								"/skills": <Skills bot={me.bot} name={rest} />,
+								"/plugins": <Plugins bot={me.bot} id={rest} />,
 								"/automations": (
 									<Automations bot={me.bot} id={rest} />
 								),
+								"/artifacts": <Artifacts bot={me.bot} />,
 								"/keys": <Keys />,
 								"/memory": <Memory bot={me.bot} />,
 								"/groups": <Groups />,

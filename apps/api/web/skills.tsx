@@ -18,7 +18,7 @@ import {
 import { type ReactNode, useEffect, useState } from "react"
 import { ask, attempt, forget, go, useData, useTask } from "./lib"
 import type { Shared as Has } from "./audience"
-import { MarkdownEditor } from "./markdown-editor"
+import { MarkdownEditor } from "./editor"
 import {
 	Busy,
 	Confirm,

@@ -1,8 +1,7 @@
 /**
  * Google Antigravity CLI (`agy`) as laddu's agent, on each person's own Google account (or their
  * own Gemini API key). It's Google's own `agy`, unmodified, run over ACP inside the person's
- * container (scripts/agy-docker.sh, acp.ts) with the same persona, commands, skills and computer
- * as Codex.
+ * container (launch.ts, acp.ts) with the same persona, commands, skills and computer as Codex.
  *
  * Sign-in uses `agy acp --login` (paste-code OAuth): the person signs in in their own browser,
  * copies the code (or callback URL) Antigravity shows, and pastes it in the Connect Antigravity
@@ -13,6 +12,7 @@ import type { App } from "@slack/bolt"
 import type { Attribution } from "../attribution"
 import type { BotConfig } from "../config"
 import { sendNotice, systemName, type Where } from "../slack/system"
+import { AccountCache } from "./account-cache"
 import {
 	AuthRequiredError,
 	logoutAcp,
@@ -23,26 +23,28 @@ import {
 	type AcpSessionInfo,
 } from "./acp"
 import {
-	AGY_DOCKER_WRAPPER,
 	CONTAINER_TOOLS_DIR,
 	CONTAINER_WORKDIR,
 	ensureContainer,
 	stopRun,
 } from "./containers"
 import { AgyLimitError, NotSignedInError } from "./errors"
+import { outputInside, runInside } from "./inside"
+import type { ContainerProcess } from "./exec"
+import { startAgent } from "./launch"
 import { ModelCache } from "./model-cache"
 import { stepTracker } from "./steps"
 import { runTool } from "./tools"
 import {
-	childEnv,
+	asked,
 	collectOutbox,
-	containerWorkspace,
-	loadMemory,
-	memoryNote,
+	memoryGiven,
 	newTurnId,
 	outboxNote,
+	prepareTurn,
 	saveAttachments,
 	turnEnv,
+	turnPrompt,
 	type ModelOption,
 	type TurnFile,
 	type TurnOptions,
@@ -66,18 +68,24 @@ const key = (user: TurnUser) => `${user.teamId}-${user.userId}`
 // ---- account ---------------------------------------------------------------------------------
 
 export type AgyAccount = {
-	/** Their Google account (OAuth), or their Gemini API key. */
+	/** Their Google account (OAuth), or a Gemini API key. */
 	method: "plan" | "key"
 	email: string | null
+	/** The key is one a teammate shared; they have none of their own to remove. */
+	shared?: boolean
+	/** Google refused the key the last time a turn used it. */
+	rejected?: boolean
 }
 
-const ACCOUNT_MS = 10 * 60_000
-const accounts = new Map<
-	string,
-	{ account: Promise<AgyAccount | null>; at: number }
->()
+const accounts = new AccountCache<AgyAccount>()
 
 const models = new ModelCache<ModelOption[]>()
+
+/**
+ * People whose Gemini key Google refused. `agy` takes any key until it runs a prompt, so without
+ * this a key that can't work keeps showing as connected. Turns still try it: it may work again.
+ */
+const rejectedKeys = new Set<string>()
 
 // Gemini CLI's google_accounts.json can belong to a different Google account.
 // Only return the display email to the host, never the OAuth token.
@@ -90,46 +98,51 @@ if [ -s "$file" ]; then
     oauth=1
     email="$(jq -r '.id_token_email | strings | select(test("^[^[:space:]@]+@[^[:space:]@]+$"))' "$file" 2>/dev/null || true)"
 fi
-[ -s "$HOME/.laddu/keys/GEMINI_API_KEY" ] && key=1
+if [ -s "$HOME/.laddu/keys/GEMINI_API_KEY" ]; then
+    key=1
+elif /opt/laddu/runtime/bin/share key-env 2>/dev/null | grep -q '^GEMINI_API_KEY=.'; then
+    key=2
+fi
 printf '%s %s %s\\n' "$oauth" "$key" "$email"
 `
 
-/** Checks quickly inside the container whether an OAuth token or GEMINI_API_KEY is stored. */
+/** Checks quickly inside the container for an OAuth token and a GEMINI_API_KEY, theirs or shared. */
 async function storedCredentials(
 	container: string,
 	signal?: AbortSignal,
 ): Promise<{
 	oauth: boolean
 	key: boolean
+	shared: boolean
 	email: string | null
 }> {
-	const proc = Bun.spawn(
-		["docker", "exec", container, "sh", "-c", AGY_CREDENTIAL_CHECK],
-		{
-			stdout: "pipe",
-			stderr: "ignore",
-			signal: signal ?? AbortSignal.timeout(20_000),
-		},
+	const stdout = await outputInside(
+		container,
+		["sh", "-c", AGY_CREDENTIAL_CHECK],
+		{ again: true },
 	)
-	const [out] = await Promise.all([
-		new Response(proc.stdout).text(),
-		proc.exited,
-	])
+	signal?.throwIfAborted()
+	const out = new TextDecoder().decode(stdout)
 	const [oauth, hasKey, ...rest] = out.trim().split(" ")
 	const email = rest.join(" ").trim() || null
-	return { oauth: oauth === "1", key: hasKey === "1", email }
+	return {
+		oauth: oauth === "1",
+		key: hasKey === "1" || hasKey === "2",
+		shared: hasKey === "2",
+		email,
+	}
 }
 
-/** How they're connected to Antigravity, or null; cached for a few minutes. */
-export function agyAccount(
+/** How they're connected to Antigravity, or null; a connection is cached for a few minutes. */
+export async function agyAccount(
 	config: BotConfig,
 	user: TurnUser,
 	signal?: AbortSignal,
+	lastKnown?: boolean,
 ): Promise<AgyAccount | null> {
-	const cached = accounts.get(key(user))
-	if (!signal && cached && Date.now() - cached.at < ACCOUNT_MS)
-		return cached.account
-	const account = (async (): Promise<AgyAccount | null> => {
+	const id = key(user)
+	const epoch = signInEpoch.get(id)
+	const check = async (): Promise<AgyAccount | null> => {
 		const container = await ensureContainer(
 			config,
 			user.teamId,
@@ -144,29 +157,40 @@ export function agyAccount(
 			try {
 				const session = await probeAcpSession({
 					signal,
-					command: [AGY_DOCKER_WRAPPER, ...ACP_ARGS],
-					env: childEnv({
-						LADDU_CONTAINER: container,
-						LADDU_TURN: turnId,
-					}),
+					start: () =>
+						startAgent(container, "agy", ACP_ARGS, {
+							LADDU_TURN: turnId,
+						}),
 					cwd: CONTAINER_WORKDIR,
 					stop: () => stopRun(container, turnId),
 				})
 				const parsed = parseAgyModels(session)
-				if (parsed.length) models.set(key(user), parsed)
+				// Not if they disconnected or changed accounts meanwhile.
+				if (parsed.length && (signal || signInEpoch.get(id) === epoch))
+					models.set(id, parsed)
 				return { method: "plan", email: stored.email }
 			} catch (error) {
-				if (!(error instanceof AuthRequiredError)) throw error
+				if (
+					!(error instanceof AuthRequiredError) &&
+					!AUTH_ERROR.test(String(error))
+				)
+					throw error
 				if (!stored.key) return null
 			}
 		}
-		return stored.key ? { method: "key", email: null } : null
-	})()
-	// A retry probe is cancellable and must not affect another caller's cached account.
-	if (signal) return account
-	accounts.set(key(user), { account, at: Date.now() })
-	account.catch(() => accounts.delete(key(user)))
-	return account
+		return {
+			method: "key",
+			email: null,
+			...(stored.shared ? { shared: true } : {}),
+		}
+	}
+	const account = await (signal
+		? check()
+		: accounts.get(user, check, lastKnown))
+	if (!signal && !account) accounts.forget(user)
+	return account?.method === "key" && rejectedKeys.has(key(user))
+		? { ...account, rejected: true }
+		: account
 }
 
 /** Forgets their cached model list (e.g. on manual refresh). */
@@ -176,8 +200,37 @@ export function forgetAgyModels(user: TurnUser) {
 
 /** Forgets what's cached about their Antigravity connection (after it changes). */
 export function forgetAgy(user: TurnUser) {
-	accounts.delete(key(user))
+	accounts.forget(user)
 	forgetAgyModels(user)
+}
+
+/** Their Gemini key was added, replaced or removed: nothing known about the old one holds. */
+export function agyKeyChanged(user: TurnUser) {
+	rejectedKeys.delete(key(user))
+	forgetAgy(user)
+}
+
+/**
+ * Whether Google takes this Gemini API key: why not, or null if it does (or it can't be told now,
+ * which the first turn will). Asks the API `agy` itself uses; listing models costs nothing.
+ */
+export async function geminiKeyProblem(value: string): Promise<string | null> {
+	if (/\s/.test(value)) return "Paste only the key, without spaces."
+	const response = await fetch(
+		"https://generativelanguage.googleapis.com/v1beta/models?pageSize=1",
+		{
+			headers: { "x-goog-api-key": value },
+			redirect: "error",
+			signal: AbortSignal.timeout(10_000),
+		},
+	).catch(() => null)
+	if (!response) return null
+	const body = await response.text().catch(() => "")
+	if (response.status === 401 || AUTH_ERROR.test(body))
+		return "Google didn't accept that key. Copy it again from aistudio.google.com/apikey."
+	if (response.status === 403)
+		return "Google says that key can't use the Gemini API. Check its restrictions, or make a new one at aistudio.google.com/apikey."
+	return null
 }
 
 /** A sign-in waiting in their container: its link, and where the code they paste goes. */
@@ -210,10 +263,20 @@ async function cancelAgySignIn(user: TurnUser): Promise<void> {
 	])
 }
 
-/** They connected another way (their Gemini API key): a sign-in still waiting ends quietly. */
-export async function connectedAgy(user: TurnUser): Promise<void> {
+const removeLogin = (container: string) =>
+	Bun.$`docker exec ${container} rm -f ${"/home/laddu/.gemini/antigravity-cli/antigravity-oauth-token"}`.quiet()
+
+/**
+ * They chose to connect with their Gemini API key: a sign-in still waiting ends quietly, and a
+ * Google login still stored goes, since `agy` would keep using it instead of the key.
+ */
+export async function connectedAgy(
+	config: BotConfig,
+	user: TurnUser,
+): Promise<void> {
 	await cancelAgySignIn(user)
-	forgetAgy(user)
+	await removeLogin(await ensureContainer(config, user.teamId, user.userId))
+	agyKeyChanged(user)
 }
 
 /** How long a sign-in waits for them. */
@@ -239,11 +302,8 @@ export function agySignIn(config: BotConfig, user: TurnUser): Promise<SignIn> {
 		)
 		if ((signInEpoch.get(id) ?? 0) !== epoch)
 			throw new Error("Antigravity sign-in was cancelled")
-		const proc = Bun.spawn([AGY_DOCKER_WRAPPER, "acp", "--login"], {
-			env: childEnv({ LADDU_CONTAINER: container, LADDU_TURN: turnId }),
-			stdin: "pipe",
-			stdout: "pipe",
-			stderr: "pipe",
+		const proc = startAgent(container, "agy", ["acp", "--login"], {
+			LADDU_TURN: turnId,
 		})
 		let stderr = ""
 		void (async () => {
@@ -346,10 +406,15 @@ export async function signInAgy(
 	user: TurnUser,
 	where: Where,
 ): Promise<void> {
+	const rejected = rejectedKeys.has(key(user))
 	await sendNotice(client, user, where, {
 		icon: ":key:",
-		title: "Connect Antigravity",
-		text: `${systemName()} runs Antigravity on your own Google account, or on a Gemini API key.`,
+		title: rejected
+			? "Google didn't accept the Gemini API key"
+			: "Connect Antigravity",
+		text: rejected
+			? "It may be mistyped, expired or restricted. Add a new key, or connect your Google account instead."
+			: `${systemName()} runs Antigravity on your own Google account, or on a Gemini API key.`,
 		buttons: [
 			{
 				label: "Connect Antigravity",
@@ -372,7 +437,7 @@ export async function signInAgy(
  * link: once nobody reads it, post-login output can end `docker exec` with SIGPIPE.
  */
 export async function agySignInLink(
-	stdout: Bun.Subprocess<"pipe", "pipe", "pipe">["stdout"],
+	stdout: ContainerProcess["stdout"],
 ): Promise<string> {
 	const { promise, resolve, reject } = Promise.withResolvers<string>()
 	void (async () => {
@@ -420,20 +485,22 @@ export async function signOutAgy(
 	const container = await ensureContainer(config, user.teamId, user.userId)
 	const turnId = `ask-${crypto.randomUUID().slice(0, 8)}`
 	await logoutAcp({
-		command: [AGY_DOCKER_WRAPPER, ...ACP_ARGS],
-		env: childEnv({ LADDU_CONTAINER: container, LADDU_TURN: turnId }),
+		start: () =>
+			startAgent(container, "agy", ACP_ARGS, { LADDU_TURN: turnId }),
 		stop: () => stopRun(container, turnId),
 	}).catch(() => {})
-	await Bun.$`docker exec ${container} rm -f ${"/home/laddu/.gemini/antigravity-cli/antigravity-oauth-token"}`
-		.quiet()
-		.nothrow()
-	await runTool(config, user, [
-		"connections",
-		"key",
-		"remove",
-		AGY_KEY,
-	]).catch(() => {})
-	forgetAgy(user)
+	try {
+		await removeLogin(container)
+		await runTool(config, user, [
+			"connections",
+			"key",
+			"remove",
+			AGY_KEY,
+			"--if-present",
+		])
+	} finally {
+		agyKeyChanged(user)
+	}
 }
 
 // ---- models ----------------------------------------------------------------------------------
@@ -551,11 +618,10 @@ export function listAgyModels(
 			)
 			const turnId = `ask-${crypto.randomUUID().slice(0, 8)}`
 			const session = await probeAcpSession({
-				command: [AGY_DOCKER_WRAPPER, ...ACP_ARGS],
-				env: childEnv({
-					LADDU_CONTAINER: container,
-					LADDU_TURN: turnId,
-				}),
+				start: () =>
+					startAgent(container, "agy", ACP_ARGS, {
+						LADDU_TURN: turnId,
+					}),
 				cwd: CONTAINER_WORKDIR,
 				authMethod:
 					account.method === "key" ? "gemini-api-key" : undefined,
@@ -591,15 +657,12 @@ export async function runAgyTurn(options: TurnOptions): Promise<TurnResult> {
 	)
 	const turnId = newTurnId()
 	const container = await ensureContainer(config, user.teamId, user.userId)
-	const { outbox, saveFile, listOutbox } = await containerWorkspace(
-		container,
-		turnId,
-	)
-	options.onOutbox?.(outbox)
 	options.signal?.throwIfAborted()
+	const preparing = prepareTurn(container, turnId, options)
 
 	// Images go in as data; every file is also saved in the workspace.
 	const attach = async (files: TurnFile[]) => {
+		const { saveFile } = await preparing
 		const { note, images } = await saveAttachments(files, saveFile, true)
 		return {
 			note,
@@ -624,11 +687,27 @@ export async function runAgyTurn(options: TurnOptions): Promise<TurnResult> {
 		type: "text",
 		text: value,
 	})
+	const prompt = async () => {
+		const [{ outbox, memory }, { input, files = [] }] = await Promise.all([
+			preparing,
+			asked(options),
+		])
 
-	const memory = await loadMemory(options.audience, () =>
-		runTool(config, user, ["memory", "show"]),
-	)
-	const { note, images } = await attach(options.files ?? [])
+		const { note, images } = await attach(files)
+		return [
+			text(
+				turnPrompt({
+					threadId: options.threadId,
+					memory,
+					input,
+					files: note,
+					outbox,
+				}),
+			),
+			...images,
+		]
+	}
+
 	const mcpServers: AcpMcpServer[] = config.desktop
 		? [
 				{
@@ -657,14 +736,29 @@ export async function runAgyTurn(options: TurnOptions): Promise<TurnResult> {
 		}
 	}
 
+	const failed = (error: unknown) => {
+		if (error instanceof NotSignedInError) {
+			forgetAgy(user)
+			if (account.method === "key") rejectedKeys.add(key(user))
+		}
+		return error
+	}
 	const result = await runAcpTurn(
 		{
-			command: [AGY_DOCKER_WRAPPER, ...ACP_ARGS],
-			env: childEnv({
-				LADDU_CONTAINER: container,
-				...turnEnv(turnId, user, options.slack, options.audience),
-			}),
-			cwd: CONTAINER_WORKDIR,
+			start: () =>
+				startAgent(
+					container,
+					"agy",
+					ACP_ARGS,
+					turnEnv(
+						turnId,
+						user,
+						options.slack,
+						options.review,
+						options.audience,
+					),
+				),
+			cwd: (await preparing).cwd,
 			mcpServers,
 			authMethod: account.method === "key" ? "gemini-api-key" : undefined,
 			model: config.model || undefined,
@@ -674,22 +768,10 @@ export async function runAgyTurn(options: TurnOptions): Promise<TurnResult> {
 		{
 			sessionId: options.threadId,
 			onThread: options.onThread,
-			prompt: [
-				text(
-					[
-						memoryNote(memory),
-						options.input,
-						note,
-						outboxNote(outbox),
-					]
-						.filter(Boolean)
-						.join("\n\n"),
-				),
-				...images,
-			],
+			prompt,
 			signal: options.signal,
 			onItem: track,
-			onText: options.onText,
+			onText: options.onText && holdErrors(options.onText),
 			onModel: resolved =>
 				options.onAttribution?.(buildAttribution(resolved)),
 			onSteerable: steer =>
@@ -705,25 +787,18 @@ export async function runAgyTurn(options: TurnOptions): Promise<TurnResult> {
 				),
 		},
 	).catch(error => {
-		if (error instanceof AuthRequiredError) {
-			forgetAgy(user)
-			throw new NotSignedInError("agy")
-		}
-		const message = error instanceof Error ? error.message : String(error)
-		if (
-			/authentication required|invalid api key|api key not valid|unauthenticated/i.test(
-				message,
-			)
-		) {
-			forgetAgy(user)
-			throw new NotSignedInError("agy")
-		}
-		const limit = agyLimitErrorFrom(error)
-		if (limit) throw limit
-		throw error
+		throw failed(
+			error instanceof AuthRequiredError
+				? new NotSignedInError("agy")
+				: agyError(error),
+		)
 	})
+	const { listOutbox, memory } = await preparing
+	memoryGiven(result.sessionId, memory)
 	const { files, skipped } = await collectOutbox(await listOutbox())
-	assertNotAgyQuotaReply(result.text, files.length)
+	const problem = agyReplyError(result.text, files.length)
+	if (problem) throw failed(problem)
+	if (account.method === "key") rejectedKeys.delete(key(user))
 	return {
 		threadId: result.sessionId,
 		text:
@@ -735,32 +810,98 @@ export async function runAgyTurn(options: TurnOptions): Promise<TurnResult> {
 	}
 }
 
-/** Converts an ACP error from Antigravity into an `AgyLimitError` when it indicates quota/usage exhaustion. */
-export function agyLimitErrorFrom(error: unknown): AgyLimitError | null {
-	const message = error instanceof Error ? error.message : String(error)
-	return /resource_exhausted|quota exceeded|quota reached|usage limit/i.test(
-		message,
-	)
-		? new AgyLimitError(message)
-		: null
+/** What Google and `agy` say when a login or key is missing, expired, revoked or refused. */
+const AUTH_ERROR =
+	/authentication required|unauthenticated|invalid authentication credentials|invalid_grant|api[ _]key[ _](?:not valid|invalid|expired)|invalid api key|key was reported as leaked/i
+
+/** The longest wait for a per-minute limit that's worth sitting out in the turn. */
+const MAX_WAIT_S = 60
+
+/** What went wrong, from Google's or `agy`'s message, as an error errors.ts knows what to do with. */
+export function agyError(error: unknown): unknown {
+	const text = error instanceof Error ? error.message : String(error)
+	if (AUTH_ERROR.test(text)) return new NotSignedInError("agy")
+	// Google's own errors: "Error 429, Message: …, Status: RESOURCE_EXHAUSTED, Details: […]".
+	const [, code, said] =
+		text.match(/\bError (\d{3}), Message:\s*([\s\S]*?)(?:,\s*Status:|$)/) ??
+		[]
+	const detail = said?.trim()
+	if (
+		/resource_exhausted|quota exceeded|quota reached|usage limit/i.test(
+			text,
+		)
+	) {
+		// Too many requests this minute clears by itself; a day's or a plan's quota doesn't.
+		const wait = Number(text.match(/retry in ([\d.]+)s/i)?.[1])
+		if (wait <= MAX_WAIT_S && !/per ?day/i.test(text))
+			return new Error(`429 rate limit, retry in ${Math.ceil(wait)}s`)
+		return new AgyLimitError(detail ?? text)
+	}
+	if (detail)
+		return new Error(
+			code!.startsWith("5")
+				? `unexpected status ${code}: ${detail}`
+				: `${detail} (${code})`,
+		)
+	return error
 }
 
+/** How `agy` starts an error it gives as ordinary reply text, ending the turn as if it had worked. */
+const EXECUTOR_ERROR = "agent executor error:"
+const REPLY_ERRORS = [
+	EXECUTOR_ERROR,
+	"individual quota reached",
+	"quota reached",
+	"quota exceeded",
+]
+const warned = (text: string) =>
+	text.trimStart().match(/^(?:⚠\uFE0F?|:warning:)\s*([\s\S]*)$/)?.[1]
+
 /**
- * Antigravity sometimes returns quota warnings (`⚠ Individual quota reached…`) as normal reply
- * text instead of an ACP error. Catch them before laddu posts them publicly as an answer.
+ * Antigravity gives some errors (a refused key, a quota, an overloaded model) as reply text instead
+ * of an ACP error. The error in a reply, so laddu doesn't post it as an answer; null for an answer.
  */
-export function assertNotAgyQuotaReply(text: string, fileCount = 0): void {
-	if (fileCount > 0) return
+export function agyReplyError(text: string, fileCount = 0): unknown {
+	if (fileCount > 0) return null
+	// An answer can break off with one.
+	const failure = text.match(
+		/(?:^|\n)\s*⚠\uFE0F?\s*agent executor error:\s*([\s\S]+)$/i,
+	)?.[1]
+	if (failure) return agyError(failure.trim())
 	const trimmed = text.trim()
-	if (!trimmed) return
-	const hasWarning = /^(?:⚠\uFE0F?|:warning:)/i.test(trimmed)
 	const matchesQuota =
 		/individual quota reached|quota reached.*resets|quota exceeded/i.test(
 			trimmed,
 		)
-	if (
-		(hasWarning && /quota|usage limit/i.test(trimmed)) ||
+	return (warned(trimmed) !== undefined &&
+		/quota|usage limit/i.test(trimmed)) ||
 		(matchesQuota && trimmed.length <= 500)
-	)
-		throw new AgyLimitError(trimmed)
+		? new AgyLimitError(trimmed)
+		: null
+}
+
+/**
+ * Streams the answer, holding back text while it may be one of those errors: once on screen it
+ * can't be taken back. Held text that turns out to be the answer is posted when the turn finishes.
+ */
+export function holdErrors(
+	onText: (delta: string) => void,
+): (delta: string) => void {
+	let held = ""
+	return delta => {
+		held += delta
+		const start = held.trimStart()
+		const said = warned(held)?.toLowerCase()
+		const maybe =
+			said === undefined
+				? !start || ":warning:".startsWith(start)
+				: REPLY_ERRORS.some(
+						known =>
+							known.startsWith(said) || said.startsWith(known),
+					)
+		if (maybe) return
+		const text = held
+		held = ""
+		onText(text)
+	}
 }

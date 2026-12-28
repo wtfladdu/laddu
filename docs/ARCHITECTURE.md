@@ -31,7 +31,7 @@ See [Roadmap](#roadmap).
 
 ## Repository layout
 
-Turborepo monorepo on Bun workspaces. Bun APIs only, no `node:*` imports (see `AGENTS.md`).
+Turborepo monorepo on Bun workspaces. Bun APIs only, no `node:*` imports but one (see `AGENTS.md`).
 
 ```text
 apps/
@@ -43,15 +43,29 @@ apps/
     src/
       index.ts         boot: config, runtime image, Slack Socket Mode
       config.ts        env + paths
-      files.ts         JSON / private-file helpers (atomic writes: temp file, then rename)
+      files.ts         JSON / private-file helpers (atomic writes: temp file, then rename; changes that
+                       come while a write runs share the next one)
       sessions.ts      (Slack thread, user) ↔ agent conversation map, per-key queue
       preferences.ts   each person's picks from the Home tab (agent, model, effort, speed, model attribution)
       attribution.ts   harness/model/effort/speed footer labels, active-turn tracking and context blocks
       appearance.ts    the name and picture each person gives laddu (Home tab or `appearance`),
                        on every message it posts for them; pictures served by the gateway
+      artifacts.ts     pages people's agents publish at a link: whose they are, when they end, and
+                       where their files are (this machine or an S3 bucket)
       inflight.ts      turns in progress, so a restart can resume them, and what each already did outside
+      email/intake.ts  mail to laddu's address: signed webhook → verified sender → their turn
+      email/webhook.ts signature check, and the raw message from Resend or a relay
+      email/verify.ts  SPF, DKIM and DMARC results, and which senders are taken
+      email/message.ts the sender's own words apart from what they forwarded; attachments
+      email/send.ts    answers by email, in the same email thread
+      email/store.ts   accepted mail on disk, for retries, restarts and follow-ups
+      email/settings.ts the EMAIL_* settings
       agent/agents.ts  the agents a person can pick, and the one entry point for a turn
       agent/turn.ts    what every agent shares: turn inputs/result, env, workspace, outbox, memory
+      memory.ts        Global and channel memory, past conversations: one SQLite file per person
+      memory-text.ts   how entries, skills and requests are compared and scored, without a model
+      agent/brief.ts   what a turn is given from memory and skills, and why
+      slack/compaction.ts what of a long thread is shown
       agent/codex.ts   runs Codex turns on the person's own ChatGPT plan or OpenAI key (in their container)
       agent/app-server.ts one Codex app-server per turn: JSON-RPC over stdio (steer, interrupt)
       agent/account.ts each person's ChatGPT sign-in (device code via Codex's app-server), or their key
@@ -60,30 +74,56 @@ apps/
       agent/claude.ts  Claude Code on the person's own Claude plan: sign-in, models, headless turns
       agent/agy.ts     Antigravity CLI on the person's Google account or Gemini key, over ACP
       agent/containers.ts runtime image + one Docker container per Slack user
+      agent/docker.ts  quick questions to the Docker engine over its socket (is it still running?)
+      agent/exec.ts    programs that stay open in a container, over that socket: no `docker` command with each
+      agent/inside.ts  small commands in a container through one helper kept open there
+      agent/launch.ts  starts agents in a container, from a process waiting there when there is one (more
+                       of them for someone who has several turns at once)
+      agent/warm.ts    how long those two are kept, and for how many people
+      agent/account-cache.ts who's signed in to each agent, shown while it's checked again
       agent/codex-config.ts the containers' Codex config.toml
       agent/steps.ts   agent items → plain-language progress steps
       agent/errors.ts  failure classes → message + recovery (retry, fresh thread, per-person quota pause)
       agent/learning.ts turn log + background review (memory, personal skills)
       agent/tools.ts   runs runtime/ commands in a user's container
       agent/bot-api.ts API for container commands that need the bot (`schedule`, `ado`, `ms`,
-                       `slack`, `desktop link`, `appearance`, `share`), signed per turn
+                       `slack`, `desktop link`, `appearance`, `share`, `laddu-artifact`),
+                       signed per turn
       agent/desktop.ts laddu's computer, bot side: signed watch/control links, viewer gateway, idle stop
       scheduler.ts     scheduled tasks: store, cron/time-zone maths, 30-second check
+      proactive.ts     each person's switch for background work, quiet hours, watch and inbox limits, log
+      inbox.ts         each person's event inbox: Slack messages waiting for the next check
       integrations/microsoft.ts one Microsoft sign-in per person: device code, tokens per API
       integrations/azure-devops.ts Azure DevOps requests as the person
       integrations/codecommit.ts CodeCommit Git + PRs using each person's assigned host AWS profile
       integrations/git-http.ts shared Git smart HTTP relay and task branch validation
       integrations/graph.ts Microsoft 365 (Graph) requests, downloads and uploads as the person
+      agent/bot-api.ts API for container commands that need the bot (`schedule`, `slack`,
+                       `desktop link`, `appearance`, `share`, and plugins'), signed per turn
+      agent/desktop.ts laddu's computer, bot side: signed watch/control links, viewer gateway, idle stop
+      scheduler.ts     scheduled tasks: store, cron/time-zone maths, 30-second check
+      plugins/manifest.ts what a plugin.json may say, checked; the website reads the same files
+      plugins/contract.ts what a plugin's server.ts gives the bot; sdk.ts what it can use of it
+      plugins/registry.ts which plugins there are, who has which on, their settings (`plugins.json`)
+      plugins/layout.ts each person's plugin commands, MCP servers and instructions, as files in
+                       their container
       slack/context.ts Slack messages → transcript for the agent
       slack/attachments.ts Slack files in (downloads) and out (outbox uploads)
       slack/handlers.ts mention/DM handling
-      slack/home.ts    the Home tab: Overview, Skills, Memory and Settings, each person's own page
+      slack/home.ts    the Home tab: Overview, Skills, Memory and Settings, each person's own page; parts
+                       slower than 0.3 s are filled in after the rest is shown
       slack/system.ts  the bot's own notices (sign-ins, failures), never in a person's look for laddu
       slack/questions.ts `slack ask`: questions in the thread; question-fields.ts the form fields
+      slack/my-channels.ts the channels the web app offers to share into, shown while Slack is asked again
+      slack/repo-channels.ts channels set up for a GitHub repository (`/laddu code`)
       slack/messaging.ts `slack find` / `slack dm`: laddu DMs people for the person
       slack/api.ts      Slack Free method catalog + bot/user identity and channel access checks
       slack/transfers.ts user-authorized file downloads and external uploads
       slack/automations.ts persisted event rules, delivery queue, retries and history
+      slack/onboarding.ts a new person's one welcome and the first job they pick from it
+      slack/proactive.ts fills the inboxes; runs watches and inbox checks; checks follow-ups' conditions
+      slack/ready-made.ts the four ready-made jobs and setting one up from its form
+      slack/no-reply.ts whether anyone replied to a message, read from Slack without an agent
       slack/forms.ts    persistent button/modal forms; submissions run as their submitter
       slack/approvals.ts the person's Allow / Don't allow before risky actions as them
       agent/actions.ts which bot API requests need that OK, and which changed something outside
@@ -105,23 +145,35 @@ apps/
                        needs undici's `ping`, which Bun's undici lacks)
     agent-home/        AGENTS.md = bot persona (mounted read-only into containers); an optional,
                        git-ignored AGENTS.local.md holds per-deployment private instructions,
-                       appended to the persona every turn. skills/ = built-in skills;
+                       appended to the persona every turn. guides/ = how to use each tool, printed
+                       by `guide <topic>` when the agent needs it; skills/ = built-in skills;
                        skills.local/ (git-ignored) = the deployment's team skills
-    runtime/           commands for Codex (Python, stdlib): `memory` (per-user memory),
-                       `skills` (the Home tab's view of personal skills), `recall` (search past conversations), `schedule` (scheduled tasks),
+    runtime/           commands for Codex (Python, stdlib): `memory` (Global and channel memory, why a turn got what it did),
+                       `skills` (the Home tab's view of personal skills), `recall` (search this conversation's past turns), `schedule` (scheduled tasks),
                        `ado` (Azure DevOps), `code` (Azure Repos / CodeCommit coding tasks), `connections` (the person's keys,
                        their own MCP servers and accounts signed in on the container; the Home tab lists them),
-                       `ms` (Microsoft 365), `share` (sharing skills and keys), `slack` (Slack Free tools and event rules), `desktop` (laddu's computer:
+                       `ms` (Microsoft 365), `share` (sharing skills and keys), `laddu-artifact` (publishing pages), `slack` (Slack Free tools and event rules), `desktop` (laddu's computer:
+                       skills.local/ (git-ignored) = the deployment's team skills;
+                       plugins.local/ (git-ignored) = its own plugins
+    plugins/           the plugins that ship with laddu, one folder each: microsoft-365 (`ms`),
+                       azure-devops (`ado`, `code`), aws-codecommit (`code`), kde-desktop; lib/ is
+                       what several share (the Microsoft sign-in, the Git relay, `code`)
+    runtime/           commands for Codex (Python, stdlib): `memory` (per-user memory),
+                       `skills` (the Home tab's view of personal skills), `recall` (search past conversations), `schedule` (scheduled tasks),
+                       `plugins` (what plugins add), `connections` (the person's keys,
+                       their own MCP servers and accounts signed in on the container; the Home tab lists them),
+                       `share` (sharing skills and keys), `slack` (Slack Free tools and event rules), `desktop` (laddu's computer:
                        starts it, and serves Codex the tools that drive it, over MCP), `tailnet`
                        (the container on the person's Tailscale network)
     docker/Dockerfile  per-user runtime image (Debian + the SDK's own codex build)
-    scripts/codex-docker.sh stand-in `codex` that runs the real one via `docker exec`
+    runtime/inside/    what the bot runs in there itself: helper.py (inside.ts) and launch.py, which
+                       sets up any of the four agents and becomes it (launch.ts)
     slack-manifest.yaml
 packages/
   typescript-config/   shared tsconfig
 ```
 
-Expected later: `packages/integrations-*` (MCP servers) and a dashboard app for running tasks.
+Expected later: a dashboard app for running tasks.
 
 ## Request flow (V0)
 
@@ -134,12 +186,16 @@ Expected later: `packages/integrations-*` (MCP servers) and a dashboard app for 
    2. set the native agent status to working (no reply placeholder)
    3. build transcript:
         in a thread  → thread replies (conversations.replies)
-        top-level DM → only the triggering message (conversations.history, limit 1)
+        top-level DM → only the triggering message: as it arrived when it's plain text from just now,
+                       else read back (conversations.history, limit 1)
         top-level    → last N channel messages up to the tag (conversations.history)
         follow-up    → only messages newer than the last turn
    4. a turn on the requester's agent, in their container: new conversation, or resume theirs
       for this Slack thread (Codex shown here; Claude Code and OpenCode work the same way, below)
-        • a `codex app-server` per turn, through scripts/codex-docker.sh
+        • it starts while step 3 still reads Slack, for the audience this place had last time, and gets
+          no prompt until that's confirmed; another audience means that run is thrown away and the
+          turn starts over (`asked()` in agent/turn.ts)
+        • a `codex app-server` per turn, through agent/launch.ts
         • on the requester's own ChatGPT plan or OpenAI key (not signed in: they're sent a sign-in)
         • the first action opens a detailed progress accordion; later actions update it
         • once the agent writes a to-do list (`slack todo`, or a plan tool), it goes above the accordion: one message (✔️ 🔄 ⚪),
@@ -194,16 +250,32 @@ labels and renamed in place when the name changes):
   the home network and other containers, except the bot API, replies to the desktop
   viewer gateway and DNS. They're set
   from a short-lived root helper with `NET_ADMIN` (the container has no capabilities, so it can't
-  read or undo them) and re-applied whenever the container has restarted.
+  read or undo them) and re-applied whenever the container has restarted: before every use the bot
+  asks Docker's engine whether it's still the container it prepared, running since the same moment
+  (about a millisecond), and goes through everything again if not.
   Everyone gets the same rules.
+- **No `docker exec` to wait for.** One takes about 45 ms, more than most of what runs through it. So
+  for the 8 people seen last (fewer with `MAX_TURNS`), for up to 10 minutes, two processes stay open in their container
+  (`agent/warm.ts`): a helper that runs laddu's commands (`agent/inside.ts`; each is still a process of
+  its own) and a launcher waiting for their next turn (`agent/launch.ts`; up to four for someone whose
+  turns overlap, while others leave room). A launcher knows nothing
+  about a turn until it starts: its caller, audience and keys are handed over then. Both end with the
+  container, so a restarted one never has them before its network rules are back, and with the bot. A
+  helper that dies is replaced at the next command; one that can't run leaves `docker exec` for each.
+  Together they take about 20 MB per person, in the container. Their input and outputs are a connection
+  to Docker's engine each (`agent/exec.ts`), as an agent's are; a `docker` command for each would be
+  another 20 MB on this machine. That's still what happens where the engine's socket can't be used.
 - **Each container holds only its owner's ChatGPT login.** The bot holds none; a person's login
   is readable only from their own container, by them and by their laddu.
 - **Small servers.** An idle container costs a few MB; an agent at work costs hundreds. So everyone
   keeps their own container, and `MAX_TURNS` limits how many turns run at once (`agent/slots.ts`).
   The rest wait in line and see their place in it, with people's messages ahead of scheduled tasks
   and memory reviews. `CONTAINER_MEMORY` lowers the 3 GB (2 GB without the desktop) each may use.
-- There are two images from one Dockerfile: `desktop`, and `light` without the computer (`DESKTOP="false"`),
-  which is about 1.2 GB smaller. CI publishes both for x64 and arm64
+- There are two images from one Dockerfile: `desktop`, and `light`, headless, for `DESKTOP="false"`:
+  no display server, window manager or browser, and about 0.9 GB smaller. Without the computer, agents
+  aren't told about it and the `desktop` command and its tools aren't there. The choice changes disk
+  and download, not idle memory: a desktop only starts when it's first used. `docker/smoke.sh` checks
+  an image does everything the persona promises; CI runs it on both, and publishes both for x64 and arm64
   (`.github/workflows/runtime.yml`), named by Codex's version and a hash of the Dockerfile
   (`agent/runtime-image.ts`). The bot downloads the one it needs, and builds it when that exact one
   isn't published (a changed Dockerfile, say).
@@ -268,8 +340,10 @@ computer-use plugin of a Linux build of Codex Desktop) and Bytebot.
 
 ### The web app
 
-laddu's web address (`DESKTOP_PUBLIC_URL`) serves a small React app (`apps/api/web`), bundled in
-memory when it's first opened (`src/web/app.ts`), so there's no build step.
+laddu's web address (`DESKTOP_PUBLIC_URL`) serves a small React app (`apps/api/web`), bundled when
+the bot starts (`src/web/app.ts`), so there's no build step. A process of its own does it
+(`src/web/bundle.ts`), as bundling takes some 200 MB for a moment. The files are kept compressed; the
+Markdown editor and the picker for sharing are files of their own, fetched after the page.
 
 - **One permanent address.** Links and Slack buttons never carry a token: Slack keeps a button's
   address for as long as the page it's on, so one that expired would work only sometimes.
@@ -306,15 +380,48 @@ memory when it's first opened (`src/web/app.ts`), so there's no build step.
   Home tab offers, through the same functions, so the same rules decide who may do what. Sharing an
   automation means sharing editing: it keeps running as one person, who approves new instructions
   from anyone else, here or on the card in Slack. Claude and Antigravity are connected by pasting a
-  code on the page and ChatGPT by entering one on theirs; Slack and Microsoft send a link by DM.
+  code on the page and ChatGPT by entering one on theirs; Slack and plugins' services send a link by DM.
+- **Plugins** (`src/web/plugins.ts`, `web/plugins.tsx`): see [Plugins](#plugins).
 - **Other sites** can't act through someone's session: anything but a read, and every websocket,
   must come from this address, and no other site may frame it.
+
+### Published pages (artifacts)
+
+`laddu-artifact publish <file.html or folder>` puts a page at a link for anyone to open, without
+signing in (`src/artifacts.ts`). The `artifacts` skill holds the design advice and a starting page,
+so turns that don't publish anything don't read it.
+
+- **Links.** `<address>/a/<id>/`, where the ID is 130 random bits, so having the link is what lets
+  someone in. `--update` keeps the link. A page stays up for `ARTIFACTS_EXPIRE_DAYS` (90) after it
+  was last published, unless `--expires` says otherwise. A wrong, expired or removed link gets one
+  and the same answer.
+- **Whose.** `.data/artifacts.json` records each page's owner, conversation and end. Only the owner's
+  turns and session can list, change or remove it. `laddu-artifact list` shows only what was
+  published from the conversation it runs in, and counts the rest: a private one's titles and links
+  don't belong in a channel. An hourly sweep deletes files whose page has ended.
+- **Stores.** A store writes, reads and removes files; there are two. This machine
+  (`.data/artifacts/`) needs no setup. With `ARTIFACTS_S3_BUCKET` they go to any S3-compatible
+  bucket, which can stay private, since the gateway reads from it. Each update gets a new folder, so
+  nobody sees half of one.
+- **Kept apart from the web app** (`src/web/artifact-policy.ts`). An agent wrote these pages, perhaps
+  after reading something hostile, and by default they're on the web app's own address. So
+  everything under `/a/` is sent with a CSP `sandbox` that lacks `allow-same-origin`: the page gets
+  an origin of its own, with no access to cookies or storage, no session on its requests, and no way
+  to read `/api`. **Adding `allow-same-origin` would let any published page act as whoever opens
+  it.** Scripts may come from the page or three CDNs. Requests, forms and pictures can't go to other
+  sites. A page can still send its reader elsewhere, as any link can.
+- **An address of their own** (`ARTIFACTS_PUBLIC_URL`), pointed at the same gateway, serves pages and
+  nothing else. It also stops a page from borrowing the web app's name in the address bar.
+- **Straight from the bucket** (`ARTIFACTS_S3_PUBLIC_URL`): links skip the gateway. A bucket can't send
+  laddu's headers, so the pages carry the policy inside them, which can't include the sandbox. The
+  other host is what protects the web app then, so the bot refuses to start if it's the same one.
+  An update overwrites the files in place, and a page only counts as removed once they're deleted.
 
 ### The person's own computers
 
 An agent reaches the person's own computers over SSH, for commands and files. Seeing or using their
 screens is a separate tool's job, connected like any other (an MCP server or a skill): for KDE Plasma
-there's [desktop-kde](https://github.com/wtfladdu/desktop-kde), which used to be part of laddu.
+there's a plugin, which runs [desktop-kde](https://github.com/wtfladdu/desktop-kde).
 
 - **Reach.** `runtime/tailnet` runs Tailscale in userspace in the container (state on the volume,
   the person signs it in once), since the network rules close the tailnet's addresses to the
@@ -327,19 +434,40 @@ there's [desktop-kde](https://github.com/wtfladdu/desktop-kde), which used to be
   container after a restart restores the listener after network isolation. `tailnet ssh-off`
   removes the grant and forwarding. Docker publishes no ports.
 
-## Integrations
+## Plugins
 
-Laddu's core is Slack, agents, isolation, and generic ways to extend them: skills, keys and MCP
-servers. The integrations below predate that and stay for those who use them, but new services belong
-in a skill or an MCP server. A bot that isn't set up with one has none of its commands, and its agents
-aren't told about it: `agent/persona.ts` leaves out those parts of `agent-home/AGENTS.md`.
+Laddu's core is Slack, agents, isolation, and generic ways to extend them. Anything for one product is
+a plugin: a folder with a `plugin.json`, or one someone made on the Plugins page. How to use and write
+them: [PLUGINS.md](PLUGINS.md).
+
+- **Loading** (`plugins/registry.ts`). At start the bot reads every `plugin.json` and imports the
+  `server.ts` of the ones that are on. Each on its own: a bad file, a clashing name or a crash is kept
+  as that plugin's problem. Turning one on or off, or changing its settings, starts or stops only it,
+  one change at a time.
+- **On or off.** `plugins.json` (mode 600) in the data folder holds admins' decisions, settings, each
+  person's choices and the plugins people made. With no decision, a plugin is on when its required
+  settings are in the environment, which is how bots from before plugins keep theirs.
+- **In the container** (`plugins/layout.ts`). Before a turn the person's folder at
+  `/opt/laddu/shared/plugins` gets what their plugins add, each file swapped in whole since another
+  turn may be reading it. The wrappers add `instructions.md` to the persona and run `plugins link`,
+  which links the commands, removes links that lead nowhere, and has `connections` rewrite each
+  agent's MCP config when the servers changed. A server of the person's own wins over one of the same
+  name.
+- **Requests.** A path that isn't core's goes to the plugin that answers it, if this person has it on;
+  that's checked before anything is asked or noted, and again after an OK. Its `rules` say what needs
+  one (agent/actions.ts).
+- **Made on the page.** Only instructions, MCP servers (https or a command in the container) and named
+  keys. Someone turning on another person's agrees to that version of it; a change turns it off for
+  them.
+
+### What the plugins that ship with laddu do
 
 Per person, never shared: each person connects their own account, and laddu only sees what that
-account can. Tokens stay on the host; containers reach an integration through the bot API with the
+account can. Tokens stay on the host; containers reach a plugin through the bot API with the
 turn's signed caller credential, so a command can only act as the person asking.
 
-**One Microsoft connection** (`integrations/microsoft.ts`), on when `MICROSOFT_CLIENT_ID` is set
-(an Entra app registration, public client), shared by Azure DevOps and Microsoft 365:
+**One Microsoft connection** (`plugins/lib/microsoft.ts`; `MICROSOFT_CLIENT_ID` is an Entra app
+registration, public client), shared by Azure DevOps and Microsoft 365:
 
 - **Connecting.** Asking laddu about Azure DevOps or Microsoft 365 while not connected makes Codex
   run `ado connect` or `ms connect`. The bot starts Microsoft Entra's device code flow for that API
@@ -348,9 +476,9 @@ turn's signed caller credential, so a command can only act as the person asking.
   accepts the account only if one of its emails (token claims, the Graph or Azure DevOps profile)
   matches their Slack email. Otherwise anyone could link someone else's account to their own laddu
   by getting them to enter a code. Right after, it mints a token for the other API from the same
-  refresh token (and lists their Azure DevOps organizations), so one sign-in connects both. Home
-  shows one Microsoft row; an API the app isn't approved for yet gets its own Approve button, which
-  signs in for that API.
+  refresh token (and lists their Azure DevOps organizations), so one sign-in connects both, when
+  both plugins are on. Each has its own row on Home and in Settings; one the app isn't approved for yet
+  says so, and its Connect signs in for that API.
 - **Tokens.** `.data/microsoft.json` (mode 600): one refresh token per person and an access token
   per API, minted from it on demand (Entra refresh tokens work for every API the app has consent
   for), refreshed 5 minutes before expiry, one refresh at a time per person since each rotates the
@@ -358,7 +486,7 @@ turn's signed caller credential, so a command can only act as the person asking.
   a rejected refresh (`invalid_grant`) disconnects them. Connections from before Microsoft 365
   (`azure-devops.json`) are moved over on first load.
 
-**Azure DevOps** (`integrations/azure-devops.ts`, `runtime/ado`); organizations come from the
+**Azure DevOps** (`plugins/azure-devops`); organizations come from the
 Azure DevOps profile API at sign-in (or at first use, for someone who signed in for Microsoft 365
 first).
 
@@ -401,7 +529,7 @@ The same Codex turn can implement a requested change and return a PR in the Slac
   64 MB; only the caller's `laddu/<slack-user>/…` branches may be created or updated. Deletions,
   other refs and compressed pushes are refused.
 - Codex reads the repo's instructions, makes the requested change, runs its checks, reviews the
-  diff and commits the intended files. `code pr --title "…" --body-file /tmp/pr.md` requires a clean
+  diff and commits the intended files. `code pr --title "…" --body-file "$TMPDIR/pr.md"` requires a clean
   checkout with commits after the starting commit, pushes only its task branch without force,
   and opens a draft PR through `/ado/write`. A retry finds the existing active PR and updates
   its branch, title and description. A closed PR requires a new task. No merge or auto-complete
@@ -429,7 +557,7 @@ the host. CodeCommit authentication uses the [AWS CLI credential helper](https:/
 Protocol and authentication: [Git smart HTTP](https://git-scm.com/docs/http-protocol),
 [Microsoft Entra authentication for Azure Repos](https://learn.microsoft.com/en-us/azure/devops/repos/git/auth-overview?view=azure-devops).
 
-**Microsoft 365** (`integrations/graph.ts`, `runtime/ms`), through Microsoft Graph v1.0:
+**Microsoft 365** (`plugins/microsoft-365`), through Microsoft Graph v1.0:
 
 - **Requests.** `ms` posts to `/ms/request` (any method; only `graph.microsoft.com` over https;
   `Prefer`, `ConsistencyLevel` and `If-Match` headers pass through). Changes are logged. A 403 is
@@ -497,9 +625,10 @@ Slack's current external-upload protocol. Ordinary reply attachments still use t
 note. General rules accept an event, channel, optional text/emoji/domain filters, and a message,
 reaction or task action. Task actions run as the owner using the existing scheduled-turn runner;
 event content is explicitly untrusted. Rules and deliveries live in `.data/slack-automations.json`,
-written atomically with mode 600. A five-second worker rechecks owner access, deduplicates event
-IDs, retries deterministic actions up to three times with a stable message ID, and records
-results. Interrupted model tasks are marked failed rather than repeating unknown external
+written atomically with mode 600 and kept in memory while the bot runs. A delivery starts as its event
+comes in, one at a time; a five-second worker picks up retries. Each rechecks owner access,
+deduplicates event IDs, retries deterministic actions up to three times with a stable message ID, and
+records results. Interrupted model tasks are marked failed rather than repeating unknown external
 effects. Limits: 20 rules per person, 20 deliveries per rule per hour, seven days of terminal
 delivery history. Owners can list, inspect history, enable, disable or remove their own rules.
 Rules require laddu to be in the channel. Link events additionally require matching unfurl domains
@@ -572,7 +701,7 @@ STOP withdraws open questions. Questions are persisted in `.data/pending-questio
 
 **Their OK first.** Tools are approved automatically (the container is the boundary for the
 machine), but the container can't protect the accounts the person connected. So a few bot API
-requests aren't sent straight away (src/agent/actions.ts): a Slack DM or Slack change others see
+requests aren't sent straight away (src/agent/actions.ts, and each plugin's `rules`): a Slack DM or Slack change others see
 as them, sending, replying, sharing or deleting in Microsoft 365, and deleting or merging in Azure
 DevOps. Not when the person asked for exactly that themselves, and the bot decides that, not the
 container: anything in it (a prompt-injected agent, generated code) can send the command's
@@ -611,6 +740,7 @@ STOP withdraws open requests; they are persisted in `.data/pending-approvals.jso
   (in channels it's in, and its DM). Otherwise an ephemeral note says to invite it.
 - **"Ask laddu" message shortcut**: a modal asks what to do with the message (optional), then laddu
   answers in that message's thread.
+- **Email** (off until set up): forwarding or writing to laddu's address. See below.
 - If laddu can't post where it was asked (not in the channel), it DMs the person instead.
 
 ### Code channels
@@ -627,6 +757,161 @@ in "the thread" works there without knowing about it.
 
 It belongs to the person whose laddu opened it, as the checkout is in their container. What they write
 there needs no mention; anyone else who tags laddu gets their own, in a thread.
+
+## First job
+
+The first time someone opens laddu (its DM or Home tab, `app_home_opened`), it DMs them one welcome:
+"What should I handle for you?" with three or four ready-made jobs (`FIRST_JOBS` in
+`slack/onboarding.ts`; which ones depends on what the bot is set up with, and all of them carry on
+after the first result).
+
+- **Once per person.** `.data/onboarding.json` holds where each person is: `known`, `welcomed`,
+  `picked` or `done`. The welcome is claimed in the file before it's sent, and the claim is dropped
+  only when Slack answered that it refused the message, so no crash or lost answer can send two. The
+  first start with this feature marks everyone who already uses laddu as `known`.
+- **One account.** A job names the one account it needs (Slack, Microsoft or none). If it isn't
+  connected they get that sign-in in the thread, and connecting starts the job (`firstJob` on the
+  sign-in continuation). An AI plan they haven't connected is asked for by the turn itself, as ever.
+- **The first result.** The job runs once, straight away, as a normal turn in the welcome's thread
+  (`firstJob` on its trigger names the attempt). It's told to only look things up. When its answer is
+  in Slack the state becomes `done` and the repeating part is set up, with **Turn it off** under it.
+  Without an answer nothing is set up, and the welcome offers **Try again** and **Pick something
+  else**, which also work after a restart.
+
+## Proactive work
+
+Watches and the inbox check are scheduled jobs with a `proactive` field (`proactive.ts`), so listing,
+pausing, editing and removing them is what it is for any job, in Slack, on the Home tab and in the web
+app. `slack/proactive.ts` runs them; other jobs pass straight through it. They're personal and can't
+be shared.
+
+- **Watches** ("tell me when the deploy finishes", `schedule watch`). Each check is a fresh turn that
+  gets the task, its number, and the note the last check left. It answers `[SILENT]`, `[DONE]` with
+  the news, or a progress message (ten at most). It always ends: on `[DONE]`, at `until` (14 days at
+  most) or at `maxChecks`. The last check is told it's the last and reports how things stand. Because
+  everything is in `schedules.json`, a watch carries on after a restart.
+- **The inbox** (`schedule inbox on`, or Home). Off until they turn it on. `collectMessage` sees every
+  message event the bot gets and keeps the ones that mention them, or are in a channel they follow,
+  if they're in that channel (`.data/inbox.json`: 50 messages, three days). Answering in the
+  conversation, or deleting the message, takes it out. Every half hour, or once a day, a check looks
+  at everything waiting: first a low-effort turn that only sees the text and the person's checklist
+  (the job's task) and has no bot access, then a full turn for the ones it picked, which reads the
+  threads and DMs them. With nothing waiting there's no turn and no Slack call. Channel membership is
+  checked again before anything is read.
+- **The gate** before each check: their switch (below), quiet hours, Slack's Do Not Disturb, a
+  usage or sign-in pause, and `PROACTIVE_DAILY_RUNS` (48 a day per person, on their own plan). A held
+  check isn't used up; the next one that may run picks up from there.
+- **No loops.** A run is counted before it starts, so one that takes the bot down still uses up its
+  check, and messages leave the inbox before the follow-up on them starts. After a failure the next
+  try waits 30 minutes, then an hour; the third failure in a row pauses it and says so once.
+  Scheduled runs can't start watches or change any of this. Bots' messages never reach an inbox.
+- **Stopping.** Pausing, snoozing or removing the job, or switching everything off, aborts a check
+  that's running (`live` in `scheduler.ts`) and nothing it found is posted.
+- **What laddu did** lists the last 50 things, on the Home tab, in the web app and in
+  `schedule background status`.
+
+Azure DevOps and Microsoft 365 events aren't collected yet; a watch or scheduled task can look there.
+
+## One control for background work
+
+**Background work** on the Home tab's Overview, the same panel on the web app's Automations page and
+`schedule background` change one record per person (`.data/proactive.json`), so they always agree.
+
+- **Everything.** Pause (until they turn it back on) or snooze (an hour, until 6:00 tomorrow, or up to
+  14 days with the command) covers scheduled tasks, watches, the inbox check and automations. The
+  scheduler asks `jobOff` before it claims a job. A one-off that comes due meanwhile gets a
+  `waitUntil`, so it runs once when they're back and is never reported as missed. Automations skip
+  what happens meanwhile, like a paused one. A watch or inbox check that's running stops; a scheduled
+  task that's running finishes, because half of its work may be done.
+- **Shared items** belong to the channel. Someone who paused everything isn't an eligible runner
+  (`runnerCheck`), so they move to a backup or go on hold as for a usage limit. A snooze is short and
+  leaves them running.
+- **One item.** Run now, snooze, pause, edit and remove are in its menu. `snoozedUntil` is on the job or
+  rule. **Run now** sets `runAsked`, which the scheduler clears as it claims the job, so pressing twice
+  or a crash doesn't run it twice. It ignores pauses, quiet hours and a reply condition, since they
+  asked, but not usage limits or the day's checks. A repeating task keeps its times. A one-off is done
+  with, or keeps its own time if the run failed.
+- **Quiet hours** hold watches and the inbox check, whose times laddu picks. A task runs at the time it
+  was given.
+- **Ready-made jobs** (`READY_MADE` in `slack/ready-made.ts`): morning priorities, weekly project
+  update, meeting prep (with Microsoft set up) and unanswered requests. The form is filled in already
+  and makes an ordinary task with `post: "dm"` and `ready` naming its kind: one of each, or one per
+  project. Without the account it needs, they get the sign-in instead of a first run.
+
+**Follow-ups that wait for a reply** (`schedule add --if-no-reply [link] [--from U…]`, the job's
+`unless`). When one is due, `whoReplied` reads the thread (and, in a direct conversation, what came
+after the message) before any agent starts. Someone answered: the job ends there, logged, with no
+turn. Nobody did: the task runs. Their own messages and apps' messages aren't answers. It reads as
+laddu after checking they're in the conversation, else with their own Slack account. If Slack doesn't
+answer, a one-off tries again on the usual retries. If it can't be read at all they're reminded
+anyway and told why. It's tried once when it's set up, so a condition that can't work is refused
+then.
+### Channels with a repository
+
+`/laddu code` in a channel opens a form that sets it up for one GitHub repository
+(`src/slack/repo-channels.ts`): the branch to start from, a setup command, checks, whether pull requests
+open as drafts, and whether new messages start work without a tag. Any member can change it, and the
+change is announced in the channel. Channels shared with another organization are refused.
+
+- **One thread, one branch, one pull request.** Turns in the channel are told to run `code start`
+  (`runtime/code`). It asks the bot which repository the channel works on and makes a worktree on
+  `laddu/<channel>-<thread>`, from the same per-person clone cache as other coding tasks. In a
+  follow-up it returns the same worktree, fast-forwarded to what others pushed. The name comes from
+  the thread, so someone else carrying on there continues the same branch from their own container.
+  Once its pull request is merged or closed, the next request gets a new branch (`-2`, `-3`…).
+- **Checks.** `code check` runs the channel's setup (once per checkout) and checks, and records the
+  result for that exact content. `code pr` opens a pull request that hasn't passed them as a draft,
+  says so in its description, and marks it ready once a later version passes. `code status` prints the
+  size of the change, the checks and the pull request with its CI.
+- **Publishing.** Only `code pr` publishes: this thread's branch, never forced, never the branch it
+  started from. A plain `git push` in the checkout has nowhere to go. That guards against mistakes
+  rather than a determined agent, which has the person's GitHub sign-in; branch protection on GitHub is
+  the real boundary. It tells the bot first, which records it (so a restart never repeats it) and
+  refuses if the channel has changed repository.
+- **Whose access.** GitHub is reached with the person's own `gh` sign-in or `GH_TOKEN`, in their
+  container. The bot holds no GitHub credentials.
+- **Consent.** Whoever sets a channel up picks code and commands that run on other people's computers.
+  So each person allows it once, on a private card, and again when the repository, branch or commands
+  change. Until then nothing of theirs runs.
+- **Between channels.** The bot names a channel's repository only to a turn signed for that channel, for
+  a current member who allowed it, and never to scheduled runs. A checkout can be published only from
+  the thread it belongs to.
+- **Without a tag.** A new message starts a turn only for someone who has allowed the repository. Their
+  agent decides whether it's work and otherwise shows nothing, as in shared threads.
+### Email
+
+laddu never reads an inbox. A mail provider hands over only what was sent to laddu's own address,
+through a signed webhook on the gateway (`/email/inbound`, src/email). For each message:
+
+1. **Signature.** Checked over the exact bytes, and at most five minutes old. Nothing is parsed before.
+2. **Sender.** The From header proves nothing, so SPF, DKIM and DMARC must all pass, as found by the
+   server that received the mail: Resend's API reports them, and with a relay it's the topmost
+   `Authentication-Results` header only, since a sender can write any below it. The results must be
+   for the same address laddu reads.
+3. **Person.** The address must be allowed, and be the confirmed one of an active member of this
+   workspace who may use laddu (`users.lookupByEmail`, asked each time).
+4. **Turn.** It's saved, then the webhook is answered. laddu posts the subject in the person's DM and
+   runs the turn in that thread like any other: their agent, their container, their DM's audience.
+   Attachments go to `slack-files/`.
+5. **Answer.** By email, in the DM thread, or both (`EMAIL_REPLY`). Email goes only to the verified
+   address (never `Reply-To` or Cc), with `In-Reply-To` and `References`. A reply to it carries on in
+   the same Slack thread.
+
+What the sender wrote is the request; what they forwarded or quoted, and every attachment, is given
+as data. When the two can't be told apart, it's all data and laddu asks. An email's words never
+count as approval for a risky action, so the card in Slack is always needed.
+
+Refused mail gets no answer, because a forged sender's address belongs to someone else. A passing problem
+(Slack or Resend down) answers 503, so the provider delivers it again; each message runs once. After
+a restart, mail that hadn't started runs, and mail that was cut off is reported, never repeated. Raw
+messages are deleted after a day; who sent what subject when is kept 30 days for follow-ups. One
+person can send 20 an hour, and automatic mail (out-of-office, lists) is ignored.
+
+One gap remains with Resend, which doesn't report the envelope sender: when a sender's provider leaves
+To out of its DKIM signature (Microsoft 365 does), someone who got a message from them in the last
+three days could deliver that same text to laddu with To changed. They can't alter the text, the
+answer still goes to the real sender, and risky actions still need the card. With a relay, laddu
+also requires the envelope sender to be on the From domain, which stops this.
 
 ## Scheduled tasks
 
@@ -650,27 +935,111 @@ Times are checked before they're saved: `--at` must be a real date and wall-cloc
 zone, and each cron field must be in range (minute 0-59, hour 0-23, day 1-31, month 1-12,
 weekday 0-7), ranges and lists included, with steps of at least 1.
 
+## What the model reads
+
+Everything laddu says to an agent is paid for on every model call, so it's kept small and in an order
+providers can cache:
+
+1. **The persona** (`agent-home/AGENTS.md`), the same for every turn and person: who laddu works for,
+   how to reply, the safety rules, and one line per tool. Nothing in it changes between turns.
+2. **Guides** (`agent-home/guides/`), read with `guide <topic>` only by conversations that need them.
+   A rule that protects people stays in the persona, since an agent may not open the guide.
+3. **The turn's message** (`turnPrompt` in `agent/turn.ts`, `slack/context.ts`), after all that: where
+   it is and for whom, the new Slack messages, and the request. Follow-ups leave out what the
+   conversation has: unchanged memory and laddu's own last answer. A thread, linked conversation or
+   mentioned channel over 48,000 characters keeps its newest messages (and a thread its first) and
+   says how to read the rest.
+
+`bun scripts/bench/tokens.ts` in `apps/api` counts all of it by section, `harness.ts` beside it shows
+what the real CLIs send and how much a provider can reuse, and `agent/tokens.test.ts` fails when a
+budget is passed or something that changes gets into the persona.
+
 ## Memory, skills and reliability
 
 Adapted from [Hermes Agent](https://github.com/nousresearch/hermes-agent) (MIT, Nous Research).
 
-- **Per-user long-term memory.** Two capped files on the user's volume, `~/memory/USER.md` (who
-  they are, how they like answers; 1,375 chars) and `~/memory/MEMORY.md` (Codex's notes; 2,200
-  chars). Codex edits them with the `memory` command (`runtime/memory`, copied into the runtime
-  mount and linked into `~/.local/bin`), which enforces the caps and refuses entries that look
-  like prompt injection. The bot loads them into the first turn of every new Codex thread, in a
-  `<memory-context>` block; resumed threads already have them. When to save is in the persona.
-- **Searchable past conversations.** After each turn the bot logs the Slack messages and the reply
-  to `~/history/history.db` (SQLite FTS5) on the user's volume; Codex searches it with `recall`
-  (`search`, `recent`, `show`). Raw messages, no summaries in between. (Not called `history`:
-  that's a bash builtin.)
-- **Background review.** Every `MEMORY_REVIEW_EVERY` turns per person (default 3; "0" turns it
-  off), a separate low-effort Codex run in their container reads the recent turns with `recall`
-  and updates memory and personal skills, catching what the turns didn't save. It uses plan quota.
+- **Global and channel memory.** Two capped memories per person (`src/memory.ts`): **Global** (who
+  they are, how they like answers; 1,375 characters, 25 entries), read in every conversation, and
+  one for **each channel or DM** (2,200 characters, 40 entries), read only there. Channel memory is
+  the person's own in that channel, not shared with the others in it. A turn starts with Global and
+  its own channel's, never more, in a `<memory-context>` block. Agents change them with `memory add|
+replace|remove|batch`; a full memory drops its oldest notes, then refuses more until something is
+  shortened. Rules and facts never go by themselves. Entries that look like prompt injection are refused, and so is an agent's Global entry that names a
+  channel, a Slack ID or "this channel". Only the person can make a channel's memory Global, on the
+  Memory page (web app or Home tab).
+- **Rules, facts and notes.** Each entry is a **rule** (they asked for it: "always reply in
+  English"), a **fact**, or a **note** that goes after 30 days. Unmarked ones are sorted by their
+  words. Saving compares the new entry with the others in that memory (`src/memory-text.ts`, plain
+  rules, no model): one on the same one-value topic (reply language, reply length, timezone, or
+  what `--about` names), the opposite, or the same thing reworded is replaced; the same words again
+  count as "said twice"; anything less certain is only pointed out to the agent. A note never
+  replaces a rule or a fact. What was replaced, by whom and why is in `memory history`; forgetting an
+  entry clears that too.
+- **What a turn is given** (`src/agent/brief.ts`). At most 4,000 characters of memory: every rule
+  (a channel's own replaces the Global one it disagrees with), then facts, then the notes that share
+  words with the request or are a day old. Up to three skills whose name or description matches the
+  request are named in `<matching-skills>`. When their message looks like a lasting instruction
+  ("from now on…", "I told you…"), `<save-check>` asks the agent to save it before it answers.
+- **Long threads** (`src/slack/compaction.ts`). A thread that's new to the agent is shown whole up
+  to 60,000 characters; past that, its opening and newest messages, with a note saying how to read
+  the rest. On follow-ups, the agent's own compaction may have dropped early messages, so what the
+  person asked for earlier in the thread ("don't touch prod") is quoted again in `<thread-rules>`: up
+  to 12 lines and 2,000 characters, lasting ones first. They're read from Slack each time, so an
+  edited or deleted message counts as it is now.
+- **Why did it do that?** Every turn logs one `[brain]` line: which entries it was given or not and
+  why, and which skills matched with what score. IDs and scores only, no texts. `memory why` shows
+  the same for a conversation's last turns, with the texts and matching words, to the person's own
+  agent there.
+- **Past conversations.** After each turn the bot logs the Slack messages and the reply. `recall`
+  (`search`, `recent`, `show`) finds the turns of the conversation it's run in, and there's no option
+  to look elsewhere. Raw messages, no summaries in between.
+- **How they're kept apart.** Both live on the host, in `.data/memory/<team>-<user>.sqlite` (SQLite
+  with FTS5), never in the container: agents have a shell there and could read any file. `memory`
+  and `recall` ask the bot API, which takes the conversation from the turn's signed credential
+  (`LADDU_CALLER`), so changing an option or a variable changes nothing. A scheduled task has the
+  memory of where its answer goes (`answersIn`), not of where it was set up.
+- **Reading other Slack conversations** (`src/slack/boundary.ts`). In a channel or group DM, the
+  agent's Slack reads (history, threads, search, files, pins…) are limited to that conversation and
+  the ones the person pointed to in their own words in the thread: a #channel, a link, a forwarded
+  message, "my DMs with Ana". Search results from elsewhere are taken out, and it's told how many.
+  A private link someone else posted isn't opened with the requester's access. In their DM with
+  laddu, where only they read the answer, they can look through whatever they can open in Slack.
+- **Files and sessions.** Each conversation has its own workspace (attachments, outboxes, code
+  checkouts), temporary files, and agent sessions (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, Antigravity's
+  and OpenCode's folders), under `/laddu/.conversations/<channel or dm>/`. Every agent run starts
+  through `runtime/confine`, which uses Landlock, a Linux feature that needs no privileges, so that
+  it and everything it starts can only open its own conversation's. Neither a path, a link, a rename
+  nor `/proc` gets around it. The bot reads outboxes and saves attachments the same way, so a link
+  left in one can't make it post another channel's file.
+  - Landlock can only open more going down a tree, so a folder in an open home can't be closed. The
+    home volume is therefore mounted twice: at `/home/laddu`, with an empty folder covering
+    `.conversations`, and at `/laddu`, where only the turn's own is opened.
+  - Without Landlock (Linux before 5.13, or a kernel that leaves it out) the bot doesn't start.
+    `ISOLATE_CONVERSATIONS="false"` runs without it: separate folders, which a command could open.
+  - Files from before are moved before the first turn (`agent/legacy-files.ts`), by renaming: what
+    was kept by channel goes to that channel, and the rest, sessions included, to the DM. Threads in
+    channels go on with a new session, from what's in Slack.
+- **What isn't kept apart.** Logins, keys, MCP servers, personal skills and the rest of the home folder
+  are the person's, and the same everywhere, so a turn can share a file by putting it there, and one
+  that changed their shell or MCP settings would affect turns elsewhere. The desktop is one screen
+  for all their conversations: its apps can open the home folder but no conversation's files. So can
+  someone who signs in over SSH. Commands that run at the same time can see each other's command
+  lines (`ps`), but not their environment or files, and reach each other's local ports.
+- **Background review.** Every `MEMORY_REVIEW_EVERY` turns per person in one conversation (default 3;
+  "0" turns it off), a separate low-effort run reads that conversation's recent turns and updates its
+  memory, Global and personal skills, catching what the turns didn't save. It also runs right after
+  a turn in which they said something meant to last and nothing was saved. First the bot settles
+  entries that contradict each other and drops old notes; over 80% full, the review is asked to make
+  room. It can merge and reword rules, but not drop one. Its credential only reaches `memory` and
+  `recall`, for that conversation. It uses plan quota.
+- **From before.** Memory and history used to be files in the container (`~/memory`, `~/history`).
+  They're moved the first time they're needed (`agent/legacy-memory.ts`): the profile and notes go to the person's DM (nothing says where they were learned), and each turn goes to the
+  conversation it answered in. Turns whose conversation isn't certain are kept but never found. A
+  full copy stays in `.data/memory/<team>-<user>.legacy.json`; the container's files are removed.
 - **Skills** (Codex's native skills: a folder with a `SKILL.md`; Codex sees each name and
   description and reads the full file only when a task matches). Three kinds:
   built-in (`agent-home/skills/`, committed), team (`agent-home/skills.local/`, git-ignored), both
-  read-only through the persona mount and linked by `scripts/codex-docker.sh` into
+  read-only through the persona mount and linked by `runtime/inside/launch.py` into
   `~/.agents/skills/{laddu,team}`, a Codex skill root; and personal ones Codex writes for each
   person in `$CODEX_HOME/skills` on their volume, which they can view, add, edit and remove on
   the Home tab's Skills tab (through `runtime/skills`). When to write or fix one is in the persona; the
@@ -709,7 +1078,7 @@ Adapted from [Hermes Agent](https://github.com/nousresearch/hermes-agent) (MIT, 
   channel, never land on one path; startup reconciliation rewrites any folder still in an older
   layout. The agent and the Home tab name them `<everyone|channel|@person>/<name>`, adding the
   publisher (`sales/lead-research (@kamal)`) only when two shares a person sees would read the
-  same (`qualifiedNames`). Before every turn the wrappers run `share link-skills`, which links
+  same (`qualifiedNames`). Before every turn `launch.py` runs `link_skills` from `runtime/share`, which links
   shared skills in for each agent (by `index.json`'s paths) under names still free: personal,
   built-in and team skills take priority by default. For Claude Code, Antigravity and OpenCode it
   links the person's own skills too. A person's turns share those folders and can start together,
@@ -762,21 +1131,21 @@ Adapted from [Hermes Agent](https://github.com/nousresearch/hermes-agent) (MIT, 
   own variables such as `SHELLOPTS`, `BASHOPTS`, `BASH_*`, `IFS`, `PS0`-`PS4`, `PROMPT_COMMAND`,
   `ENV`, `UID`/`EUID`/`PPID`, …; `reservedKeyName` in `agent/shared.ts`, mirrored in
   `runtime/share`) can't be shared, since they'd change how the agent runs rather than give it a
-  credential. The wrappers' export loops skip any assignment the shell refuses (a read-only name)
-  instead of aborting the launch. Recipients get the file
+  credential. `launch.py` skips a person's own key named like one of Bash's
+  read-only variables, which would change how every script runs. Recipients get the file
   read-only at `/opt/laddu/shared/keys/<share>/<version>/NAME`, one folder per share
   (`everyone-<publisher>`, `channel-<id>-<publisher>`, `person-<publisher>`), so a `#team` key and
   an Everyone key of the same name never share a path. Never inside a skill; their own
-  `~/.laddu/keys/NAME` is never touched. Each wrapper runs `share key-env` for every turn: it
-  prints `NAME=PATH` from that turn's channel (`LADDU_CALLER`) and writes nothing, so concurrent
-  turns in different channels can't swap keys. The key shared into the current channel wins over
+  `~/.laddu/keys/NAME` is never touched. `launch.py` asks `runtime/share` for every turn
+  (`chosen_keys`, also `share key-env`): it works from that turn's channel (`LADDU_CALLER`) and writes
+  nothing, so concurrent turns in different channels can't swap keys. The key shared into the current channel wins over
   theirs, theirs wins elsewhere, a lone shared key is used when they have none, and several
-  leave it unset. When multiple keys match the channel, the wrapper also unsets the personal
+  leave it unset. When multiple keys match the channel, it also unsets the personal
   fallback. `share choose-key NAME` sends a private picker for the active subscriptions. The
   selected share ID is saved for that user, workspace, channel or DM and key name. A choice
   expires with the share or subscription. The picker rechecks membership and versions on click.
   Each resumed request carries only its chosen name, share ID and version through every subturn.
-  The wrapper refuses a missing or changed version even if another thread chooses a different
+  `launch.py` refuses a missing or changed version even if another thread chooses a different
   default before this one runs. A recipient can reset the preference with one remaining key.
   `connections key list` shows each key's source, purpose and active selection. Stopping a share removes it from every container at once, stops every running
   turn that could read it, whatever started it (a message, a scheduled task, an automation:
@@ -881,7 +1250,7 @@ cancels it and sends the new message as the next prompt, as T3 Code does. Adding
 is a launch command and its sign-in.
 
 OpenCode runs only in the Docker runtime: the image carries its binary (`ARG OPENCODE`), and
-`scripts/opencode-docker.sh` runs `opencode acp` in the person's container with the same persona,
+`runtime/inside/launch.py` runs `opencode acp` in the person's container with the same persona,
 commands, skills and desktop as Codex, config in `OPENCODE_CONFIG_CONTENT` (everything allowed,
 no sharing or snapshots) and web search through Exa (`OPENCODE_ENABLE_EXA`). Its conversations
 live in the container's home volume; a thread remembers which agent it used, and switching agents
@@ -913,7 +1282,7 @@ counts as intermediating is not settled in the terms: this is a proof of concept
 confirms it. **Use an API key** saves `ANTHROPIC_API_KEY` among their keys instead (Claude Code takes
 it over the plan).
 
-`scripts/claude-docker.sh` gives it the same persona (as the user `~/.claude/CLAUDE.md`), commands,
+`runtime/inside/launch.py` gives it the same persona (as the user `~/.claude/CLAUDE.md`), commands,
 skills (built-in, team and personal, linked one by one into `~/.claude/skills`) and desktop as Codex;
 the person's MCP servers come from `~/.laddu/claude-mcp.json` (`connections` writes it, keys as
 `${NAME}`), passed as `--mcp-config`. Managed settings in the image (`/etc/claude-code`) turn off
@@ -924,7 +1293,7 @@ Code's own memory is off, since laddu keeps its own.
 
 [Antigravity CLI](https://antigravity.google) (`agy`, `ARG AGY`) is Google's own build, unmodified,
 run in each person's container over ACP (`agy acp --dangerously-skip-permissions --disable-telemetry`,
-via `scripts/agy-docker.sh` and `agent/agy.ts`). Models and thinking levels come from `agy acp`'s
+via `agent/launch.ts` and `agent/agy.ts`). Models and thinking levels come from `agy acp`'s
 own `session/new` response, cached per person for a few hours.
 
 It runs on **each person's own Google account**, or their own Gemini API key (`GEMINI_API_KEY` in
@@ -934,7 +1303,7 @@ on the Home tab (or **Connect Antigravity** when a turn isn't signed in) opens a
 or callback URL Antigravity shows, and paste it into the modal. `agy` exchanges it and keeps its
 own OAuth token in `~/.gemini/antigravity-cli/` on their volume; laddu keeps nothing.
 
-`scripts/agy-docker.sh` gives it the same persona (as global `~/.gemini/AGENTS.md`), commands,
+`runtime/inside/launch.py` gives it the same persona (as global `~/.gemini/AGENTS.md`), commands,
 skills (built-in, team and personal, linked one by one into `~/.gemini/config/skills`), and desktop
 (passed as an ACP `mcpServers` entry) as Codex. For a Slack turn with user-configured MCP servers,
 `connections agy-run` gives the CLI a temporary Gemini directory backed by shared memory and
@@ -971,8 +1340,8 @@ TestFlight one (laddu's computer covers the occasional look at TestFlight).
 - In channels, laddu answers when tagged, and untagged replies only in threads it's part of
   (see [Ways in](#ways-in)). Other channel messages are left alone.
 - In DMs every message is handled, and each top-level DM starts its own thread.
-- Files attached to messages new this turn (up to 100 MB each, 20 per turn) are saved in the user's
-  workspace under `slack-files/`; PNG, JPEG,
+- Files attached to messages new this turn (up to 100 MB each, 20 per turn) are saved in the
+  conversation's workspace under `slack-files/`; PNG, JPEG,
   WebP and GIF up to 20 MB are also shown to the model. Codex reads other formats with its own tools.
 - Slack links in the new messages (typed, unfurled or forwarded; up to 3) are read through the API
   and added to the transcript with their attachments, up to 100 messages each. Private channels and

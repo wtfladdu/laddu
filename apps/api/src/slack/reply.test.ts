@@ -1603,3 +1603,51 @@ test.each([
 		expect(shown.join("").trim()).toBe("All of it.")
 	},
 )
+
+test("a progress message that is full goes on in a new one, instead of freezing until the end", async () => {
+	const { client, startStream, appendStream, stopStream, postMessage } =
+		streamingClient()
+	startStream
+		.mockResolvedValueOnce({ ok: true, ts: "2.001" })
+		.mockResolvedValue({ ok: true, ts: "2.002" })
+	const tooLong = { data: { error: "msg_too_long" } }
+	let full = false
+	const refuse = async (args: { ts?: string; chunks?: unknown[] }) => {
+		if (full && args.ts === "2.001" && args.chunks) throw tooLong
+		return { ok: true }
+	}
+	appendStream.mockImplementation(refuse)
+	stopStream.mockImplementation(refuse)
+	const reply = await openReply(client, target)
+	reply.step({ id: "s1", title: "First", status: "complete" })
+	reply.step({ id: "s2", title: "Second", status: "in_progress" })
+	await Bun.sleep(900)
+	full = true
+	reply.step({ id: "s3", title: "Third", status: "in_progress" })
+	await Bun.sleep(1000)
+	expect(startStream).toHaveBeenCalledTimes(2)
+	const carried = (startStream.mock.calls[1]![0].chunks ?? []).flatMap(
+		chunk => (chunk.type === "task_update" ? [chunk.id] : []),
+	)
+	expect(carried).toEqual(["s2", "s3"])
+	reply.step({ id: "s4", title: "Fourth", status: "complete" })
+	await reply.finish("All done.")
+	expect(stopStream.mock.calls.at(-1)![0]).toMatchObject({ ts: "2.002" })
+	expect(stopStream.mock.calls.at(-1)![0].chunks).toContainEqual({
+		type: "markdown_text",
+		text: "All done.",
+	})
+	expect(postMessage).not.toHaveBeenCalled()
+})
+
+test("a new message refused from the start doesn't open another for every step", async () => {
+	const { client, startStream, appendStream } = streamingClient()
+	appendStream.mockRejectedValue({ data: { error: "msg_too_long" } })
+	const reply = await openReply(client, target)
+	for (let i = 1; i <= 3; i++) {
+		reply.step({ id: `s${i}`, title: `Step ${i}`, status: "complete" })
+		await Bun.sleep(850)
+	}
+	await reply.finish("Done.")
+	expect(startStream).toHaveBeenCalledTimes(1)
+})

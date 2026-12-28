@@ -9,6 +9,8 @@
  */
 import * as acp from "@agentclientprotocol/sdk"
 import type { ThreadItem } from "@openai/codex-sdk"
+import { endInBackground, runEnded } from "./containers"
+import type { ContainerProcess } from "./exec"
 import type { AgentItem } from "./steps"
 
 export type AcpContentBlock = acp.ContentBlock
@@ -16,8 +18,7 @@ export type AcpMcpServer = acp.McpServer
 
 export type AcpProcess = {
 	/** Starts the agent with ACP on stdin and stdout (wherever it runs). */
-	command: string[]
-	env: Record<string, string>
+	start: () => ContainerProcess
 	/** The session's working directory, as the agent sees it. */
 	cwd: string
 	mcpServers: acp.McpServer[]
@@ -27,7 +28,7 @@ export type AcpProcess = {
 	model?: string
 	/** A value of the model's reasoning option (thought_level); left as it is when not offered. */
 	effort?: string
-	/** Ends the run wherever it runs (closing stdin only ends the local end of `docker exec`). */
+	/** Ends the run wherever it runs (closing stdin only lets go of it on this machine). */
 	stop: () => Promise<void>
 }
 
@@ -67,7 +68,8 @@ export async function runAcpTurn(
 	options: {
 		sessionId?: string
 		onThread?: (id: string) => void
-		prompt: acp.ContentBlock[]
+		/** Asked for once the session is open, and before anything about it is reported. */
+		prompt: () => Promise<acp.ContentBlock[]>
 		signal?: AbortSignal
 		onItem: (item: AgentItem, done: boolean) => void
 		onText?: (delta: string) => void
@@ -89,12 +91,9 @@ export async function runAcpTurn(
 	modelName?: string
 	effort?: string
 }> {
-	const proc = Bun.spawn(agent.command, {
-		env: agent.env,
-		stdin: "pipe",
-		stdout: "pipe",
-		stderr: "pipe",
-	})
+	await runEnded(options.sessionId)
+	options.signal?.throwIfAborted()
+	const proc = agent.start()
 	let stderr = ""
 	void (async () => {
 		for await (const chunk of proc.stderr.pipeThrough(
@@ -111,6 +110,7 @@ export async function runAcpTurn(
 	exited.catch(() => {})
 
 	let sessionId = options.sessionId
+	let answered = ""
 	// session/load replays the conversation as updates; those aren't this turn's.
 	let replaying = false
 	const messages = new Messages(options.onItem)
@@ -270,7 +270,6 @@ export async function runAcpTurn(
 			configOptions = created.configOptions
 		}
 		const id = sessionId!
-		options.onThread?.(id)
 		options.signal?.throwIfAborted()
 
 		// The model first: the reasoning option depends on it (OpenCode lists its variants).
@@ -315,6 +314,9 @@ export async function runAcpTurn(
 			(thoughtOption?.type === "select"
 				? thoughtOption.currentValue
 				: undefined) || agent.effort
+		let prompt = await call(options.prompt())
+		options.signal?.throwIfAborted()
+		options.onThread?.(id)
 		options.onModel?.({
 			model: activeModel,
 			modelName: activeModelName,
@@ -336,7 +338,6 @@ export async function runAcpTurn(
 			}
 			return true
 		})
-		let prompt = options.prompt
 		for (;;) {
 			options.signal?.throwIfAborted()
 			const request = call(
@@ -360,6 +361,7 @@ export async function runAcpTurn(
 		finished = true
 		options.onSteerable?.(null)
 		messages.finish()
+		answered = id
 		return {
 			sessionId: id,
 			text: messages.answer,
@@ -374,7 +376,9 @@ export async function runAcpTurn(
 		await stopping
 		connection.close()
 		proc.kill()
-		await agent.stop().catch(() => {})
+		const ended = agent.stop().catch(() => {})
+		if (answered) endInBackground(answered, ended)
+		else await ended
 	}
 }
 
@@ -383,19 +387,13 @@ export async function runAcpTurn(
  * without running a prompt. Throws AuthRequiredError if the agent refuses the session for auth.
  */
 export async function probeAcpSession(
-	agent: Pick<
-		AcpProcess,
-		"command" | "env" | "cwd" | "authMethod" | "stop"
-	> & { signal?: AbortSignal },
+	agent: Pick<AcpProcess, "start" | "cwd" | "authMethod" | "stop"> & {
+		signal?: AbortSignal
+	},
 ): Promise<AcpSessionInfo> {
 	const signal = agent.signal ?? AbortSignal.timeout(30_000)
 	signal.throwIfAborted()
-	const proc = Bun.spawn(agent.command, {
-		env: agent.env,
-		stdin: "pipe",
-		stdout: "pipe",
-		stderr: "pipe",
-	})
+	const proc = agent.start()
 	let stderr = ""
 	void (async () => {
 		for await (const chunk of proc.stderr.pipeThrough(
@@ -477,14 +475,9 @@ export async function probeAcpSession(
 
 /** Signs out an ACP agent that supports the `logout` method (e.g. Antigravity). */
 export async function logoutAcp(
-	agent: Pick<AcpProcess, "command" | "env" | "stop">,
+	agent: Pick<AcpProcess, "start" | "stop">,
 ): Promise<void> {
-	const proc = Bun.spawn(agent.command, {
-		env: agent.env,
-		stdin: "pipe",
-		stdout: "pipe",
-		stderr: "pipe",
-	})
+	const proc = agent.start()
 	const connection = acp.client({ name: "laddu" }).connect(
 		acp.ndJsonStream(
 			new WritableStream<Uint8Array>({
@@ -500,14 +493,24 @@ export async function logoutAcp(
 		),
 	)
 	const peer = connection.agent
+	// An agent that doesn't answer mustn't hold up Disconnect.
+	const deadline = setTimeout(() => proc.kill(), 15_000)
+	const exited = proc.exited.then(code => {
+		throw new Error(`The agent stopped (exit ${code})`)
+	})
+	exited.catch(() => {})
+	const call = <T>(request: Promise<T>) => Promise.race([request, exited])
 	try {
-		await peer.request("initialize", {
-			protocolVersion: acp.PROTOCOL_VERSION,
-			clientCapabilities: {},
-			clientInfo: { name: "laddu", version: "1" },
-		})
-		await peer.request("logout", {})
+		await call(
+			peer.request("initialize", {
+				protocolVersion: acp.PROTOCOL_VERSION,
+				clientCapabilities: {},
+				clientInfo: { name: "laddu", version: "1" },
+			}),
+		)
+		await call(peer.request("logout", {}))
 	} finally {
+		clearTimeout(deadline)
 		connection.close()
 		proc.kill()
 		await agent.stop().catch(() => {})

@@ -1,11 +1,13 @@
 import { expect, spyOn, test } from "bun:test"
 import { AGENTS } from "../agent/agents"
 import type { BotConfig } from "../config"
+import * as memory from "../memory"
 import { setPreferences } from "../preferences"
 import {
 	agentSection,
 	agyConnectView,
 	claudeConnectView,
+	memorySection,
 	skillEditView,
 	submittedSteps,
 } from "./home"
@@ -238,4 +240,86 @@ test("short skills keep one field and oversized skills cannot save a partial cop
 	expect(
 		skillEditView({ ...skill, body: "x".repeat(250000) }).submit,
 	).toBeUndefined()
+})
+
+test("the Memory tab shows Global apart from each channel, and never goes over Slack's block limit", async () => {
+	const person = { teamId: "T_HOME_MEM", userId: "U_HOME_MEM" }
+	await memory.legacyDone(person)
+	await memory.add(person, memory.GLOBAL, "Likes tea")
+	await memory.add(person, "CSALES111", "Closes on Fridays")
+	await memory.namePlace(person, "CSALES111", "#sales")
+	const drawn = async () =>
+		(await memorySection({} as BotConfig, person)) as unknown as {
+			type: string
+			text?: { text: string }
+			accessory?: { options: { value: string }[] }
+		}[]
+	const blocks = await drawn()
+	const texts = blocks.map(block => block.text?.text ?? "")
+	const at = (text: string) => texts.findIndex(found => found.includes(text))
+	expect(at("Global")).toBe(0)
+	expect(at("Likes tea")).toBeLessThan(at("Channels"))
+	expect(at("Channels")).toBeLessThan(at("*#sales*"))
+	expect(at("*#sales*")).toBeLessThan(at("Closes on Fridays"))
+	expect(blocks[at("Closes on Fridays")]!.accessory!.options).toMatchObject([
+		{ value: expect.stringMatching(/^edit\|CSALES111\|/) },
+		{ value: expect.stringMatching(/^forget\|CSALES111\|/) },
+	])
+
+	for (let channel = 0; channel < 6; channel++)
+		for (let entry = 0; entry < 30; entry++)
+			await memory.add(person, `CMANY000${channel}`, `Fact ${entry}`)
+	for (let entry = 0; entry < memory.LIMITS.global.entries - 1; entry++)
+		await memory.add(person, memory.GLOBAL, `Trait ${entry}`)
+	const full = await drawn()
+	expect(full.length).toBeLessThan(95)
+	expect(JSON.stringify(full)).toContain("more on the Memory page")
+})
+
+test("the Home tab shows proactive work with a way to pause, change and stop each part", async () => {
+	const { backgroundSection, proactiveSection } = await import("./home")
+	const { switchBackground, startWatch, turnOnInbox } =
+		await import("./proactive")
+	const { listJobs } = await import("../scheduler")
+	const person = {
+		teamId: `T_${crypto.randomUUID().slice(0, 8)}`,
+		userId: "U_ANA",
+	}
+	const config = { proactiveDailyRuns: 48 } as BotConfig
+	const client = {
+		users: { info: async () => ({ user: { tz: "UTC" } }) },
+	} as never
+	const place = { channel: "D_ANA", threadTs: "1.2" }
+	const page = async () =>
+		JSON.stringify([
+			...(await backgroundSection(config, client, person)),
+			...(await proactiveSection(config, person)),
+		])
+	expect(await page()).toContain("home_inbox_on")
+	expect(await page()).toContain("No watches")
+
+	await turnOnInbox(client, config, person, place, "UTC")
+	await startWatch(config, person, place, {
+		task: "Tell me when it's live",
+		name: "Deploy <41>",
+		timezone: "UTC",
+		watch: {},
+	})
+	const jobs = await listJobs(person.teamId, person.userId)
+	const shown = await page()
+	for (const job of jobs) expect(shown).toContain(`pause|${job.id}`)
+	expect(shown).toContain("Deploy &lt;41&gt;")
+	expect(shown).toContain("Stop watching")
+	expect(shown).toContain("Edit what matters")
+	expect(shown).toContain("Pause everything")
+	expect(shown).toContain("home_quiet")
+	await switchBackground(person, "paused")
+	expect(await page()).toContain("Turn everything back on")
+	await switchBackground(person, new Date(Date.now() + 3600_000))
+	expect(await page()).toContain("Everything is snoozed until")
+	await switchBackground(person, null)
+	expect(await page()).toContain("Pause everything")
+	expect(
+		await proactiveSection({ proactiveDailyRuns: 0 } as BotConfig, person),
+	).toEqual([])
 })

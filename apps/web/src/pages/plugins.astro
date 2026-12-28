@@ -1,0 +1,112 @@
+---
+import Head from "../components/Head.astro"
+import { Nav } from "../components/Nav"
+import { example, plugins } from "../data/plugins"
+import { DOCS_URL, SOURCE_URL } from "../data/site"
+import "../styles/hero.css"
+import "../styles/home.css"
+import "../styles/plugins.css"
+
+const title = "Plugins for laddu"
+const description =
+	"Services laddu can use for you, as you: turn on the ones your team needs, or make your own."
+const guide = `${DOCS_URL.replace("/tree/", "/blob/")}/PLUGINS.md`
+---
+
+<!doctype html>
+<html lang="en">
+	<head>
+		<Head title={title} description={description} />
+		<meta property="og:type" content="website" />
+		<meta property="og:url" content="https://laddu.wtf/plugins" />
+		<meta property="og:title" content={title} />
+		<meta property="og:description" content={description} />
+		<meta property="og:image" content="https://laddu.wtf/og.png" />
+	</head>
+	<body>
+		<a class="skip-link" href="#plugins">Skip to the plugins</a>
+		<Nav page="plugins" client:load />
+		<main class="plugins-page">
+			<section class="wrap plugins-top">
+				<h1>Plugins</h1>
+				<p>
+					What laddu can use for you, as you. They come with it, and
+					none is on until you turn it on.
+				</p>
+				<ul class="plugins" id="plugins">
+					{
+						plugins.map(plugin => (
+							<li id={plugin.id}>
+								<div class="plugin-head">
+									{plugin.icons.map(icon => (
+										<img
+											class={icon.show}
+											src={icon.src}
+											alt=""
+											width="36"
+											height="36"
+										/>
+									))}
+									<div>
+										<h2>{plugin.name}</h2>
+										<span>
+											{plugin.scope === "workspace"
+												? "An admin turns it on for everyone"
+												: "Each person turns it on"}
+										</span>
+									</div>
+								</div>
+								<p class="plugin-summary">{plugin.summary}</p>
+								<p>{plugin.about}</p>
+								<h3>Before it works</h3>
+								<ol>
+									{plugin.setup.map(step => (
+										<li>{step}</li>
+									))}
+								</ol>
+								<a
+									class="button"
+									href={plugin.docs}
+									target="_blank"
+									rel="noopener noreferrer"
+									aria-label={`${plugin.name} setup guide`}
+								>
+									Setup guide
+								</a>
+							</li>
+						))
+					}
+				</ul>
+			</section>
+
+			<section class="wrap split make-section">
+				<div>
+					<h2>Make your own</h2>
+					<p>
+						Open Plugins in your laddu’s web app and press Create
+						plugin. Give it instructions, an MCP server, or both. No
+						code, and no restart.
+					</p>
+					<p>
+						It’s only yours. An admin can offer one to everyone, and
+						each person sees what it does and which of their keys it
+						uses before turning it on.
+					</p>
+					<a class="button" href={guide} target="_blank" rel="noopener noreferrer">How to write one</a>
+				</div>
+				<figure>
+					<figcaption>plugin.json</figcaption>
+					<pre tabindex="0"><code>{example}</code></pre>
+				</figure>
+			</section>
+		</main>
+		<footer class="footer">
+			<span>Free forever, MIT licensed.</span>
+			<nav aria-label="Footer">
+				<a href={`${SOURCE_URL}/tree/main/apps/api/plugins`} target="_blank" rel="noopener noreferrer">Plugin source</a>
+				<a href={DOCS_URL} target="_blank" rel="noopener noreferrer">Docs</a>
+				<a href={`${SOURCE_URL}/issues`} target="_blank" rel="noopener noreferrer">Ask for one</a>
+			</nav>
+		</footer>
+	</body>
+</html>

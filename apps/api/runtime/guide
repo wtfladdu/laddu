@@ -1,0 +1,23 @@
+#!/bin/sh
+# Prints laddu's guides (agent-home/guides, without the parts for tools this bot isn't set up with),
+# so the instructions every conversation starts with only need to name them.
+#
+#   guide                 the topics
+#   guide <topic>...      the rules and usage for each
+dir="$(dirname "$(dirname "$(readlink -f "$0")")")/guides"
+topics() { for file in "$dir"/*.md; do basename "$file" .md; done | tr '\n' ' '; }
+case "$1" in
+  "" | -h | --help) echo "usage: guide <topic>...   topics: $(topics)"; exit 0 ;;
+esac
+for topic in "$@"; do
+  case "$topic" in
+    *[!a-z]*) file= ;;
+    *) file="$dir/$topic.md" ;;
+  esac
+  if [ ! -f "$file" ]; then
+    echo "error: no guide \"$topic\". Topics: $(topics)" >&2
+    exit 1
+  fi
+  cat "$file"
+  echo
+done

@@ -1,6 +1,14 @@
+import { answerMark, fitMessages } from "./context"
 import { afterEach, expect, mock, spyOn, test } from "bun:test"
 import type { App } from "@slack/bolt"
-import { buildTurnInput, steerInput } from "./context"
+import {
+	buildTurnInput,
+	expectedAudience,
+	justArrived,
+	readThread,
+	slackDestination,
+	steerInput,
+} from "./context"
 import * as userTokens from "./user-tokens"
 
 const restores: (() => void)[] = []
@@ -441,6 +449,35 @@ test("untagged group prompt guides the model to act on requests referencing some
 	expect(turn.text).toContain("- Bob Patel: <@U0BOB0002>")
 	expect(turn.text).toContain("asking you to act on or notify someone else")
 	expect(turn.text).toContain("[SKIP]")
+})
+
+test("a new message in a channel with a repository is judged as work there, not as a thread reply", async () => {
+	const ts = "1796739200.000100"
+	const messages = [{ ts, user: "U0ALICE01", text: "The title is wrong" }]
+	const client = baseClient({
+		info: async () => ({ channel: { id: "C0CODE001", name: "code-web" } }),
+		history: async () => ({ messages }),
+		replies: async () => ({ messages }),
+	})
+	const turn = await buildTurnInput({
+		client: client as unknown as App["client"],
+		trigger: {
+			channel: "C0CODE001",
+			ts,
+			isDm: false,
+			teamId: "T0TEST001",
+			userId: "U0ALICE01",
+			text: "The title is wrong",
+			untagged: "group",
+		},
+		session: undefined,
+		botUserId: "U0BOT0003",
+		contextMessages: 20,
+	})
+	expect(turn.text).toContain("Alice Chen: The title is wrong")
+	expect(turn.text).toContain("works on a code repository")
+	expect(turn.text).toContain("[SKIP]")
+	expect(turn.text).not.toContain("a Slack thread you're part of")
 })
 
 test("steerInput makes untagged group steers conditional so unrelated side-talk leaves the running task unchanged", async () => {
@@ -938,4 +975,254 @@ test("thread replies fall back to the requester's Slack token when the bot lacks
 		teamId: "T0TEST001",
 		userId: "U0ALICE01",
 	})
+})
+
+test("someone else's link or #channel can't bring in private messages with the requester's access", async () => {
+	const tokenSpy = spyOn(userTokens, "userToken").mockResolvedValue(
+		"xoxp-alice",
+	)
+	restores.push(() => tokenSpy.mockRestore())
+	const link = (channel: string) =>
+		`https://acme.slack.com/archives/${channel}/p1796700000000100`
+	const kinds: Record<string, object | null> = {
+		C0PRIVATE: { name: "deals", is_private: true },
+		C0PUBLIC1: { name: "launch", is_channel: true },
+		// Alice's DM with someone: only her own token can open it.
+		D0ALICE99: null,
+		C0GENERAL: { name: "general", is_channel: true },
+	}
+	const read: string[] = []
+	const turnFor = (thread: { user: string; text: string }[]) => {
+		const messages = thread.map((message, index) => ({
+			ts: `1796800000.00010${index}`,
+			...message,
+		}))
+		const client = baseClient({
+			info: async args => {
+				const id = String(args.channel)
+				if (!kinds[id] && !args.token)
+					throw slackError("channel_not_found")
+				return { channel: { id, is_im: !kinds[id], ...kinds[id] } }
+			},
+			// Alice is in all of them, so only who pointed to it differs.
+			members: async () => ({ members: ["U0ALICE01"] }),
+			history: async args => {
+				read.push(String(args.channel))
+				return {
+					messages: [
+						{
+							ts: "1.1",
+							user: "U0BOB0002",
+							text: `secret of ${args.channel}`,
+						},
+					],
+				}
+			},
+			replies: async args => {
+				if (args.channel === "C0GENERAL") return { messages }
+				read.push(String(args.channel))
+				return {
+					messages: [
+						{
+							ts: "1796700000.000100",
+							user: "U0BOB0002",
+							text: `secret of ${args.channel}`,
+						},
+					],
+				}
+			},
+		})
+		return buildTurnInput({
+			client: client as unknown as App["client"],
+			trigger: {
+				channel: "C0GENERAL",
+				ts: messages.at(-1)!.ts,
+				threadTs: messages[0]!.ts,
+				isDm: false,
+				teamId: "T0TEST001",
+				userId: "U0ALICE01",
+				text: messages.at(-1)!.text,
+			},
+			session: undefined,
+			botUserId: "U0BOT0003",
+			contextMessages: 20,
+		})
+	}
+
+	const theirs = await turnFor([
+		{
+			user: "U0BOB0002",
+			text: `${link("C0PRIVATE")} ${link("D0ALICE99")} ${link("C0PUBLIC1")} <#C0PRIVATE|deals>`,
+		},
+		{ user: "U0ALICE01", text: "<@U0BOT0003> summarize this thread" },
+	])
+	expect(theirs.text).toContain("secret of C0PUBLIC1")
+	expect(theirs.text).not.toMatch(/secret of (C0PRIVATE|D0ALICE99)/)
+	expect(theirs.text).toContain("someone else pointed to it")
+	expect(read).toEqual(["C0PUBLIC1"])
+	// Nor does it open them for what the agent reads later in the turn.
+	expect(theirs.said).toEqual(["<@U0BOT0003> summarize this thread"])
+
+	const own = await turnFor([
+		{ user: "U0BOB0002", text: "How did the deal go?" },
+		{
+			user: "U0ALICE01",
+			text: `<@U0BOT0003> use ${link("C0PRIVATE")} and <#C0PRIVATE|deals>`,
+		},
+	])
+	expect(own.text).toContain("Linked message in #deals")
+	expect(own.text).toContain("Recent messages in #deals")
+	expect(own.text).toContain("secret of C0PRIVATE")
+	expect(own.said!.join()).toContain("C0PRIVATE")
+})
+
+test("a top-level mention only counts what they wrote in it as pointing somewhere", async () => {
+	const client = baseClient({
+		info: async ({ channel }) => ({
+			channel: { id: channel, name: "general", is_channel: true },
+		}),
+		history: async () => ({
+			messages: [
+				{
+					ts: "1796800100.000200",
+					user: "U0ALICE01",
+					text: "<@U0BOT0003> what's new?",
+				},
+				{
+					ts: "1796800050.000100",
+					user: "U0ALICE01",
+					text: "moving this to #deals",
+				},
+			],
+		}),
+	})
+	const turn = await buildTurnInput({
+		client: client as unknown as App["client"],
+		trigger: {
+			channel: "C0GEN0001",
+			ts: "1796800100.000200",
+			isDm: false,
+			teamId: "T0TEST001",
+			userId: "U0ALICE01",
+			text: "<@U0BOT0003> what's new?",
+		},
+		session: undefined,
+		botUserId: "U0BOT0003",
+		contextMessages: 20,
+	})
+	expect(turn.said).toEqual(["<@U0BOT0003> what's new?"])
+	expect(turn.text).toContain("in your workspace: slack-files/")
+})
+
+const followUp = async (options: {
+	replied?: string
+	botText: string
+	botTs?: string
+}) => {
+	const thread = "1796740000.000100"
+	const client = baseClient({
+		replies: async () => ({
+			messages: [
+				{ ts: thread, user: "U0ALICE01", text: "<@U0BOT0003> plan?" },
+				{
+					ts: options.botTs ?? "1796740060.000100",
+					user: "U0BOT0003",
+					text: options.botText,
+				},
+				{ ts: "1796740120.000100", user: "U0ALICE01", text: "Shorter" },
+			],
+		}),
+	})
+	return buildTurnInput({
+		client: client as unknown as App["client"],
+		trigger: {
+			channel: "C0PLAN001",
+			ts: "1796740120.000100",
+			threadTs: thread,
+			isDm: false,
+			teamId: "T0TEST001",
+			userId: "U0ALICE01",
+			text: "Shorter",
+		},
+		session: {
+			agent: "codex",
+			threadId: "t",
+			lastSeenTs: thread,
+			replied: options.replied,
+		},
+		botUserId: "U0BOT0003",
+		contextMessages: 20,
+	})
+}
+
+test("a follow-up doesn't repeat the agent's own last answer, in Slack's markup or with a footer", async () => {
+	const answer =
+		"**Plan:** ship *4.18.3* at 16:00 & post in the release channel once it's done."
+	const inSlack =
+		"Done in 1m 04s *Plan:* ship _4.18.3_ at 16:00 &amp; post in the release channel once it's done."
+	for (const botText of [inSlack, `${inSlack}\nCodex · GPT · high`]) {
+		const turn = await followUp({ replied: answerMark(answer), botText })
+		expect(turn.text).toContain("Alice Chen: Shorter")
+		expect(turn.text).not.toContain("release channel")
+		expect(turn.empty).toBe(false)
+	}
+})
+
+test("answers to other people, and anything that only looks similar, stay in", async () => {
+	for (const [answer, botText] of [
+		["Done", "Done sending the invites to everyone"],
+		["Done.", "Done."],
+		["The export is fixed on staging now.", "The export is still failing."],
+		[
+			"The export is fixed on staging and goes to production today.",
+			"The export is fixed on staging and goes to production tomorrow.",
+		],
+	] as const) {
+		const turn = await followUp({ replied: answerMark(answer), botText })
+		expect(turn.text).toContain(botText)
+	}
+	// Sessions from before answers were marked.
+	const old = await followUp({ botText: "The plan is ready." })
+	expect(old.text).toContain("The plan is ready.")
+})
+
+test("messages carry the date only where it changes", async () => {
+	const turn = await followUp({ botText: "The plan is ready." })
+	const times = [...turn.text.matchAll(/^\[[^\]]+\] /gm)].map(([at]) => at)
+	expect(times).toHaveLength(2)
+	expect(times[0]).toMatch(/^\[\d{4}-\d\d-\d\d \d\d:\d\d UTC\] $/)
+	expect(times[1]).toMatch(/^\[\d\d:\d\d\] $/)
+	// The history kept for `recall` is read a line at a time, so it has every date.
+	expect(turn.transcript.match(/\d{4}-\d\d-\d\d/g)).toHaveLength(2)
+})
+
+test("a very long conversation keeps its start, its newest messages and the whole request", () => {
+	const lines = Array.from({ length: 50 }, (_, index) =>
+		`message ${index} `.padEnd(100, "."),
+	)
+	const request = "request ".padEnd(6_000, "!")
+	const more = "`slack thread C1 1.2`"
+	expect(fitMessages(lines, { more, max: 10_000 })).toEqual(lines)
+	const fitted = fitMessages([...lines, request], {
+		more,
+		opener: true,
+		max: 8_000,
+	})
+	expect(fitted[0]).toBe(lines[0]!)
+	expect(fitted.at(-1)).toBe(request)
+	expect(fitted.at(-2)).toBe(lines.at(-1)!)
+	const kept = fitted.length - 3
+	expect(fitted[1]).toBe(
+		`[${lines.length - 1 - kept} messages after it left out for length. If the request needs them: ${more}]`,
+	)
+	expect(fitted.join("\n").length).toBeLessThan(8_300)
+	// One huge pasted log doesn't push everything else out.
+	const [log, next] = fitMessages(
+		["log ".padEnd(90_000, "x"), "after", "ask"],
+		{
+			more,
+		},
+	)
+	expect(log).toEndWith("… [86000 more characters]")
+	expect(next).toBe("after")
 })

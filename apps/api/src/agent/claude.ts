@@ -1,7 +1,7 @@
 /**
  * Claude Code as laddu's agent, on each person's own Claude plan (or their own API key). It's
  * Anthropic's own `claude`, unmodified, run headless in the person's container
- * (scripts/claude-docker.sh) with the same persona, commands, skills and computer as Codex.
+ * (launch.ts) with the same persona, commands, skills and computer as Codex.
  *
  * Sign-in is Claude Code's own (`claude auth login`): its sign-in page opens in Chromium on their
  * laddu computer, they sign in there themselves, and the login stays in their container, where
@@ -17,28 +17,32 @@ import type { ThreadItem } from "@openai/codex-sdk"
 import type { Attribution } from "../attribution"
 import type { BotConfig } from "../config"
 import { sendNotice, systemName, type Where } from "../slack/system"
+import { AccountCache } from "./account-cache"
 import { LostSessionError } from "./acp"
 import {
-	CLAUDE_DOCKER_WRAPPER,
 	CONTAINER_HOME,
 	CONTAINER_TOOLS_DIR,
+	endInBackground,
 	ensureContainer,
+	runEnded,
 	stopRun,
 } from "./containers"
 import { ClaudeLimitError, formatRetryDelay, NotSignedInError } from "./errors"
+import type { ContainerProcess } from "./exec"
+import { startAgent } from "./launch"
 import { ModelCache } from "./model-cache"
 import { stepTracker, type AgentItem, type Todos } from "./steps"
 import { runTool } from "./tools"
 import {
-	childEnv,
+	asked,
 	collectOutbox,
-	containerWorkspace,
-	loadMemory,
-	memoryNote,
+	memoryGiven,
 	newTurnId,
 	outboxNote,
+	prepareTurn,
 	saveAttachments,
 	turnEnv,
+	turnPrompt,
 	type ModelOption,
 	type TurnFile,
 	type TurnOptions,
@@ -51,7 +55,7 @@ type WebClient = App["client"]
 /** The API key Claude Code takes instead of a plan, as `connections` keeps it. */
 export const CLAUDE_KEY = "ANTHROPIC_API_KEY"
 
-/** `claude` in their container (the wrapper), with this run's env; LADDU_TURN names the process. */
+/** `claude` in their container, with this run's env; LADDU_TURN names the process. */
 async function startClaude(
 	config: BotConfig,
 	user: TurnUser,
@@ -59,12 +63,7 @@ async function startClaude(
 	env: Record<string, string>,
 ) {
 	const container = await ensureContainer(config, user.teamId, user.userId)
-	const proc = Bun.spawn([CLAUDE_DOCKER_WRAPPER, ...args], {
-		env: childEnv({ LADDU_CONTAINER: container, ...env }),
-		stdin: "pipe",
-		stdout: "pipe",
-		stderr: "pipe",
-	})
+	const proc = startAgent(container, "claude", args, env)
 	let stderr = ""
 	void (async () => {
 		for await (const chunk of proc.stderr.pipeThrough(
@@ -76,9 +75,7 @@ async function startClaude(
 }
 
 /** Stdout as lines of JSON (other lines are skipped). */
-async function* events(
-	stdout: Bun.Subprocess<"pipe", "pipe", "pipe">["stdout"],
-) {
+async function* events(stdout: ContainerProcess["stdout"]) {
 	let rest = ""
 	for await (const chunk of stdout.pipeThrough(new TextDecoderStream())) {
 		const lines = (rest + chunk).split("\n")
@@ -112,23 +109,17 @@ export type ClaudeAccount = {
 }
 
 const key = (user: TurnUser) => `${user.teamId}-${user.userId}`
-const ACCOUNT_MS = 10 * 60_000
-const accounts = new Map<
-	string,
-	{ account: Promise<ClaudeAccount | null>; at: number }
->()
+const accounts = new AccountCache<ClaudeAccount>()
 
-/** How they're connected to Claude, or null; cached for a few minutes. */
+/** How they're connected to Claude, or null; cached (AccountCache). */
 export function claudeAccount(
 	config: BotConfig,
 	user: TurnUser,
 	signal?: AbortSignal,
+	lastKnown?: boolean,
 ): Promise<ClaudeAccount | null> {
-	const cached = accounts.get(key(user))
-	if (!signal && cached && Date.now() - cached.at < ACCOUNT_MS)
-		return cached.account
-	const deadline = signal ?? AbortSignal.timeout(20_000)
-	const account = (async () => {
+	const check = async () => {
+		const deadline = signal ?? AbortSignal.timeout(20_000)
 		const turnId = `ask-${crypto.randomUUID().slice(0, 8)}`
 		const { proc, container } = await startClaude(
 			config,
@@ -163,12 +154,9 @@ export function claudeAccount(
 			email: status.email ?? null,
 			plan: status.subscriptionType ?? null,
 		} satisfies ClaudeAccount
-	})()
+	}
 	// A retry probe is cancellable and must not affect another caller's cached account.
-	if (signal) return account
-	accounts.set(key(user), { account, at: Date.now() })
-	account.catch(() => accounts.delete(key(user)))
-	return account
+	return signal ? check() : accounts.get(user, check, lastKnown)
 }
 
 /** Forgets their cached model list (e.g. on manual refresh). */
@@ -178,7 +166,7 @@ export function forgetClaudeModels(user: TurnUser) {
 
 /** Forgets what's cached about their Claude connection (after it changes). */
 export function forgetClaude(user: TurnUser) {
-	accounts.delete(key(user))
+	accounts.forget(user)
 	forgetClaudeModels(user)
 }
 
@@ -203,6 +191,9 @@ export async function connectedClaude(user: TurnUser): Promise<void> {
 
 /** How long a sign-in waits for them. */
 const SIGN_IN_MINUTES = 15
+
+/** Claude's code is two parts joined by a #; its page wraps it, so it's easy to copy only the first. */
+export const wholeClaudeCode = (code: string) => /^[^#\s]+#[^#\s]+$/.test(code)
 
 /**
  * Claude Code's own sign-in, with its paste-code step: `claude auth login` runs in their container
@@ -244,15 +235,24 @@ export function claudeSignIn(
 					proc.stdin.write(`${code}\n`)
 					await proc.stdin.flush()
 					proc.stdin.end()
-					const exit = await Promise.race([
-						proc.exited,
-						Bun.sleep(30_000).then(() => null),
-					])
+					// It asks again after a code it can't read, and never ends.
+					const refused = (async () => {
+						for (let waited = 0; waited < 30_000; waited += 100) {
+							if (
+								proc.exitCode !== null ||
+								/invalid code/i.test(stderr())
+							)
+								break
+							await Bun.sleep(100)
+						}
+						return proc.exitCode
+					})()
+					const exit = await Promise.race([proc.exited, refused])
 					await stop()
 					forgetClaude(user)
 					if (exit !== 0)
 						console.warn(
-							`[claude] sign-in ${exit === null ? "didn't finish in time" : `ended with exit ${exit}`}: ${stderr().trim().slice(-300)}`,
+							`[claude] sign-in ${exit === null ? "didn't finish" : `ended with exit ${exit}`}: ${stderr().trim().slice(-300)}`,
 						)
 					return exit === 0
 				},
@@ -310,7 +310,7 @@ export async function signInClaude(
  * ends `docker exec` with SIGPIPE, and a sign-in that worked looks like one that failed.
  */
 export async function signInLink(
-	stdout: Bun.Subprocess<"pipe", "pipe", "pipe">["stdout"],
+	stdout: ContainerProcess["stdout"],
 ): Promise<string> {
 	const { promise, resolve, reject } = Promise.withResolvers<string>()
 	void (async () => {
@@ -587,15 +587,13 @@ export async function runClaudeTurn(options: TurnOptions): Promise<TurnResult> {
 	)
 	const turnId = newTurnId()
 	const container = await ensureContainer(config, user.teamId, user.userId)
-	const { outbox, saveFile, listOutbox } = await containerWorkspace(
-		container,
-		turnId,
-	)
-	options.onOutbox?.(outbox)
+	await runEnded(options.threadId)
 	options.signal?.throwIfAborted()
+	const preparing = prepareTurn(container, turnId, options)
 
 	// Images go in as data; every file is also saved in the workspace.
 	const attach = async (files: TurnFile[]) => {
+		const { saveFile } = await preparing
 		const { note, images } = await saveAttachments(files, saveFile, true)
 		return {
 			note,
@@ -619,10 +617,6 @@ export async function runClaudeTurn(options: TurnOptions): Promise<TurnResult> {
 			}),
 		}
 	}
-	const memory = await loadMemory(options.audience, () =>
-		runTool(config, user, ["memory", "show"]),
-	)
-	const { note, images } = await attach(options.files ?? [])
 
 	const mcp = [`${CONTAINER_HOME}/.laddu/claude-mcp.json`]
 	if (config.desktop)
@@ -648,7 +642,13 @@ export async function runClaudeTurn(options: TurnOptions): Promise<TurnResult> {
 		...(options.threadId ? ["--resume", options.threadId] : []),
 	]
 	const { proc, stderr } = await startClaude(config, user, args, {
-		...turnEnv(turnId, user, options.slack, options.audience),
+		...turnEnv(
+			turnId,
+			user,
+			options.slack,
+			options.review,
+			options.audience,
+		),
 	})
 	const send = async (message: object) => {
 		proc.stdin.write(`${JSON.stringify(message)}\n`)
@@ -669,7 +669,9 @@ export async function runClaudeTurn(options: TurnOptions): Promise<TurnResult> {
 	}
 	const text = (value: string) => ({ type: "text", text: value })
 
+	let prompted = false
 	let finished = false
+	let answered = ""
 	let activeRetry: { id: string; title: string } | null = null
 	let retrySequence = 0
 	const clearRetry = () => {
@@ -696,11 +698,21 @@ export async function runClaudeTurn(options: TurnOptions): Promise<TurnResult> {
 	}
 	options.signal?.addEventListener("abort", onAbort, { once: true })
 	try {
+		const { outbox, listOutbox, memory } = await preparing
+		const { input, files: attached = [] } = await asked(options)
+
+		const { note, images } = await attach(attached)
+		options.signal?.throwIfAborted()
+		prompted = true
 		await say([
 			text(
-				[memoryNote(memory), options.input, note, outboxNote(outbox)]
-					.filter(Boolean)
-					.join("\n\n"),
+				turnPrompt({
+					threadId: options.threadId,
+					memory,
+					input,
+					files: note,
+					outbox,
+				}),
 			),
 			...images,
 		])
@@ -730,6 +742,7 @@ export async function runClaudeTurn(options: TurnOptions): Promise<TurnResult> {
 		let waitingForHelpers = false
 		let sessionId = options.threadId ?? ""
 		let failure: string | undefined
+		let summarized = false
 		let result: ClaudeEvent | undefined
 		const known = models
 			.peek(key(user))
@@ -767,6 +780,7 @@ export async function runClaudeTurn(options: TurnOptions): Promise<TurnResult> {
 			}
 			if (event.type === "system") {
 				if (event.model) updateModel(event.model)
+				if (event.subtype === "compact_boundary") summarized = true
 				if (event.subtype === "api_retry") {
 					const notice = claudeRetryNotice(event)
 					console.warn(
@@ -858,7 +872,9 @@ export async function runClaudeTurn(options: TurnOptions): Promise<TurnResult> {
 				throw new LostSessionError(detail)
 			throw new Error(detail || "Claude Code couldn't finish the turn")
 		}
+		memoryGiven(sessionId, summarized ? null : memory)
 		const { files, skipped } = await collectOutbox(await listOutbox())
+		answered = sessionId
 		return {
 			threadId: sessionId,
 			text:
@@ -876,9 +892,14 @@ export async function runClaudeTurn(options: TurnOptions): Promise<TurnResult> {
 		options.onSteerable?.(null)
 		options.signal?.removeEventListener("abort", onAbort)
 		proc.stdin.end()
-		await Promise.race([proc.exited, Bun.sleep(3000)])
-		proc.kill()
-		await stopRun(container, turnId)
+		const ended = (async () => {
+			// Never asked anything, it has nothing to finish.
+			if (prompted) await Promise.race([proc.exited, Bun.sleep(3000)])
+			proc.kill()
+			await stopRun(container, turnId)
+		})()
+		if (answered) endInBackground(answered, ended)
+		else await ended
 	}
 }
 

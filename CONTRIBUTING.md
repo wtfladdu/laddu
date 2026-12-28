@@ -21,7 +21,8 @@ or `Co-Authored-By` trailers.
 
 A Turborepo monorepo on Bun workspaces:
 
-- `apps/api`: the bot. Slack, the agents, containers and integrations.
+- `apps/api`: the bot. Slack, the agents and containers. Tools for one product are plugins, in
+  `apps/api/plugins` ([docs/PLUGINS.md](docs/PLUGINS.md)).
 - `apps/cli`: the `laddu` installer and admin CLI, published to npm as `create-laddu` with the bot
   inside. `install.sh` is its one-command bootstrap.
 - `apps/web`: laddu.wtf, a static site. It also serves `install.sh`.
@@ -42,7 +43,8 @@ cd apps/api && bun run dev             # starts the bot, reloading on changes
 ```
 
 [docs/SETUP.md](docs/SETUP.md) walks through creating the Slack app and every optional setting.
-The first start builds the `laddu-runtime` Docker image, which takes a few minutes.
+The first start downloads the `laddu-runtime` Docker image, or builds it when you've changed the
+Dockerfile, which takes a few minutes. `apps/api/docker/smoke.sh` checks an image; its first lines say how.
 
 For the site: `cd apps/web && bun run dev`.
 
@@ -82,6 +84,21 @@ bun run format        # rewrite files
 bun run format:check  # check without changing anything
 ```
 
+## Performance
+
+`bun scripts/bench/run.ts`, from `apps/api`, times the hot paths (turns, the Home tab, the web app,
+schedules, state files) and counts the processes and Slack calls each needs, in about a minute. It
+needs Docker and the light runtime image; Slack and the model are stand-ins, and its containers and data
+are its own. To compare a change, save main's numbers with `--json before.json`, then run it on your
+branch with `--compare before.json`.
+## Prompt size
+
+`bun scripts/bench/tokens.ts`, from `apps/api`, counts the tokens laddu puts in the model's context, by
+section. To compare a change, save main's numbers with `--json before.json`, then run it on your branch
+with `--compare before.json`. `bun scripts/bench/harness.ts` runs the `claude` and `codex` on your machine
+against a stand-in API and shows how much of each request a provider can take from its cache. Neither
+needs an account, Docker or Slack.
+
 ## Code style
 
 - **Bun only.** Use Bun APIs (`Bun.file`, `Bun.write`, `Bun.serve`, `Bun.spawn`, `Bun.env`,
@@ -89,7 +106,7 @@ bun run format:check  # check without changing anything
   `Buffer` when Bun or the web platform covers it.
 - **Env files.** Always quote values: `ABC="xyz"`.
 - **Generic repo.** Nothing is tied to one person, workspace or machine. Deployment settings live
-  in git-ignored files: `.env`, `AGENTS.local.md`, `skills.local/`.
+  in git-ignored files: `.env`, `AGENTS.local.md`, `skills.local/`, `plugins.local/`.
 - **Plain words.** Anything a person sees in Slack says what happened in plain language. No raw
   commands or API names.
 - **Docs follow the code.** If a change makes [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) or

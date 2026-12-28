@@ -32,7 +32,6 @@ import { ask, attempt, forget, known, prefetch, useData, useTask } from "./lib"
 import { squarePicture, useDropped } from "./logo"
 import antigravity from "./logos/antigravity.svg"
 import claude from "./logos/claude.svg"
-import microsoft from "./logos/microsoft.svg"
 import openai from "./logos/openai.svg"
 import opencode from "./logos/opencode.svg"
 import slack from "./logos/slack.svg"
@@ -49,6 +48,7 @@ import {
 	Problem,
 	Tag,
 } from "./parts"
+import { pluginIcon } from "./plugins"
 import { ServiceLogo } from "./services"
 import { Button } from "./ui/button"
 import {
@@ -98,8 +98,14 @@ type Connection = {
 	name: string
 	about: string
 	connected: string | null
+	/** Why it can't be used, or that this can't be told now. */
+	problem?: string
+	/** From a teammate's shared key: there's nothing of theirs to disconnect. */
+	shared?: boolean
 	how: "code" | "paste" | "key" | "dm"
 	key: boolean
+	plugin?: string
+	warning?: string
 }
 type Tools = {
 	mcp: { name: string; target: string; note: string }[]
@@ -113,28 +119,30 @@ const LOGOS: Record<string, string> = {
 	antigravity,
 	opencode,
 	slack,
-	graph: microsoft,
-	devops: microsoft,
 }
 /** OpenAI's and OpenCode's have a wide margin inside the picture. */
 const TIGHT = new Set(["codex"])
 function Logo({
 	id,
+	plugin,
 	small,
 	big,
 }: {
 	id: string
+	/** Whose icon to show, for a plugin's account. */
+	plugin?: string
 	small?: boolean
 	big?: boolean
 }) {
-	if (!LOGOS[id]) return null
+	const src = plugin ? pluginIcon(plugin) : LOGOS[id]
+	if (!src) return null
 	return (
 		<span
 			aria-hidden
 			className={`grid shrink-0 place-items-center overflow-hidden ${small ? "size-4" : big ? "size-9 p-0.5" : "size-7"}`}
 		>
 			<img
-				src={LOGOS[id]}
+				src={src}
 				alt=""
 				className={`size-full rounded-[4px] object-contain ${TIGHT.has(id) ? "scale-135" : ""}`}
 			/>
@@ -367,7 +375,8 @@ function AgentSettings({
 			// OpenCode works without an account, on its free models.
 			entry.id !== "opencode" &&
 			entry.id === data?.agent &&
-			!entry.connected,
+			!entry.connected &&
+			!entry.problem,
 	)
 	return (
 		<Group
@@ -798,7 +807,7 @@ function Connect({
 		>
 			<DialogContent className="sm:max-w-md">
 				<DialogHeader className="flex-row items-center gap-3.5">
-					<Logo id={one.id} big />
+					<Logo id={one.id} plugin={one.plugin} big />
 					<div className="grid min-w-0">
 						<DialogTitle>Connect {one.name}</DialogTitle>
 						<DialogDescription>{one.about}</DialogDescription>
@@ -1067,7 +1076,7 @@ function AddAccount({
 							}}
 							className="bg-card hover:border-input hover:bg-secondary/40 flex min-w-0 cursor-pointer items-center gap-3 rounded-lg border p-3 text-left transition-colors"
 						>
-							<Logo id={one.id} />
+							<Logo id={one.id} plugin={one.plugin} />
 							<span className="grid min-w-0">
 								<span className="truncate leading-5 font-medium">
 									{one.name}
@@ -1099,8 +1108,10 @@ function Connections({
 }) {
 	const close = useCallback(() => setDoing(null), [setDoing])
 	const done = { onClose: close, onDone: load }
-	const connected = data?.connections.filter(one => one.connected) ?? []
-	const others = data?.connections.filter(one => !one.connected) ?? []
+	const connected =
+		data?.connections.filter(one => one.connected || one.problem) ?? []
+	const others =
+		data?.connections.filter(one => !one.connected && !one.problem) ?? []
 	return (
 		<Group
 			title="Accounts"
@@ -1144,21 +1155,46 @@ function Connections({
 						<Setting
 							key={one.id}
 							title={one.name}
-							icon={<Logo id={one.id} big />}
-							about={one.connected}
+							icon={<Logo id={one.id} plugin={one.plugin} big />}
+							about={one.problem ?? one.connected}
 						>
 							<div className="flex items-center gap-2">
-								<Tag tone="green">Connected</Tag>
-								<More label={one.name}>
-									<DropdownMenuItem
-										variant="destructive"
-										onClick={() =>
-											setDoing({ is: "disconnect", one })
-										}
-									>
-										<UnplugIcon /> Disconnect…
-									</DropdownMenuItem>
-								</More>
+								<Tag tone={one.problem ? "amber" : "green"}>
+									{!one.problem
+										? "Connected"
+										: one.connected
+											? "Not working"
+											: "Unknown"}
+								</Tag>
+								{one.connected && (
+									<More label={one.name}>
+										{(one.problem || one.shared) && (
+											<DropdownMenuItem
+												onClick={() =>
+													setDoing({
+														is: "connect",
+														one,
+													})
+												}
+											>
+												<PlugIcon /> Connect your own…
+											</DropdownMenuItem>
+										)}
+										{!one.shared && (
+											<DropdownMenuItem
+												variant="destructive"
+												onClick={() =>
+													setDoing({
+														is: "disconnect",
+														one,
+													})
+												}
+											>
+												<UnplugIcon /> Disconnect…
+											</DropdownMenuItem>
+										)}
+									</More>
+								)}
 							</div>
 						</Setting>
 					))}
@@ -1195,7 +1231,8 @@ function Connections({
 						await load()
 					}}
 				>
-					It can’t be used for you until you connect it again.
+					{doing.one.warning ??
+						"It can’t be used for you until you connect it again."}
 				</Confirm>
 			)}
 		</Group>

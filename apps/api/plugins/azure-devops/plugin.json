@@ -1,0 +1,56 @@
+{
+	"id": "azure-devops",
+	"name": "Azure DevOps",
+	"summary": "Work items, repos, pipelines and pull requests, as you.",
+	"about": "Sees only the projects and repos you can open. Code comes back as a draft pull request. Deleting and merging wait for your OK. Sign-ins stay with the bot, outside your computer.",
+	"category": "Code",
+	"site": "dev.azure.com",
+	"docs": "https://github.com/wtfladdu/laddu/blob/main/docs/SETUP.md#microsoft-365-and-azure-devops",
+	"scope": "workspace",
+	"setup": [
+		"Connect your Azure DevOps organization to Microsoft Entra.",
+		"In Entra, register an app, turn on public client flows and add the Azure DevOps permission user_impersonation.",
+		"Fill in its application (client) ID and directory (tenant) ID.",
+		"Each person signs in with their own work account."
+	],
+	"settings": [
+		{
+			"name": "MICROSOFT_CLIENT_ID",
+			"label": "Application (client) ID",
+			"about": "Of the Entra app registration. Microsoft 365 uses the same one.",
+			"for": "workspace",
+			"required": true,
+			"pattern": "^[A-Za-z0-9-]{1,64}$",
+			"invalid": "Copy the Application (client) ID from the app’s Overview page.",
+			"aliases": ["AZURE_DEVOPS_CLIENT_ID"]
+		},
+		{
+			"name": "MICROSOFT_TENANT",
+			"label": "Directory (tenant) ID",
+			"about": "Leave it empty for any work account.",
+			"for": "workspace",
+			"default": "organizations",
+			"pattern": "^[A-Za-z0-9][A-Za-z0-9.-]{0,127}$",
+			"invalid": "Copy the Directory (tenant) ID from the app’s Overview page.",
+			"aliases": ["AZURE_DEVOPS_TENANT"]
+		}
+	],
+	"commands": [
+		{
+			"name": "ado",
+			"about": "Boards, Repos, Pipelines and Wikis",
+			"doing": {
+				"": "Checking Azure DevOps",
+				"connect": "Setting up Azure DevOps",
+				"disconnect": "Setting up Azure DevOps"
+			}
+		},
+		{
+			"name": "code",
+			"about": "Checkouts and pull requests for coding tasks",
+			"file": "../lib/code"
+		}
+	],
+	"api": ["ado"],
+	"guides": ["instructions.md", "../lib/coding.md"]
+}

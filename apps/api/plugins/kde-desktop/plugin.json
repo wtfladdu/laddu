@@ -1,0 +1,45 @@
+{
+	"id": "kde-desktop",
+	"name": "KDE desktop",
+	"summary": "See and use the KDE Plasma desktop on a computer of yours, over SSH.",
+	"about": "Works on your real desktop, with your accounts and open windows. It stops when the screen is locked or you move the mouse. Nothing is installed there.",
+	"category": "Computers",
+	"site": "kde.org",
+	"docs": "https://github.com/wtfladdu/desktop-kde",
+	"scope": "person",
+	"setup": [
+		"Ask laddu in a DM to connect to your computer over SSH, and follow its steps.",
+		"Fill in the name it gave that computer.",
+		"Stay logged in to KDE Plasma there, with the screen unlocked."
+	],
+	"settings": [
+		{
+			"name": "KDE_HOST",
+			"label": "Computer",
+			"about": "Its name in SSH on laddu’s side, such as workstation.",
+			"for": "person",
+			"required": true,
+			"pattern": "^[A-Za-z0-9][A-Za-z0-9._@-]{0,120}$",
+			"invalid": "Use the SSH name, such as workstation or me@workstation."
+		}
+	],
+	"commands": [
+		{
+			"name": "desktop-kde",
+			"about": "Checks what’s missing on that computer",
+			"doing": { "": "Checking your computer" }
+		}
+	],
+	"mcp": [
+		{
+			"name": "desktop-kde",
+			"command": [
+				"/opt/laddu/shared/plugins/bin/desktop-kde",
+				"mcp",
+				"--host",
+				"{KDE_HOST}"
+			]
+		}
+	],
+	"guides": ["instructions.md"]
+}
