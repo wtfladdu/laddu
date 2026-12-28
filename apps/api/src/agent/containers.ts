@@ -7,8 +7,23 @@ import { layOut } from "../plugins/layout"
 import type { BotConfig } from "../config"
 import { instance, paths } from "../config"
 import { writePrivate } from "../files"
+import { selectedAgents } from "../preferences"
 import { extrasOf, hasTool, writePersona } from "./persona"
-import { ensureRuntimeImage } from "./runtime-image"
+import {
+	CONTAINER_PROVIDERS_DIR,
+	ensureProviders,
+	providerCacheDir,
+	configureProviders,
+	resetProviders,
+} from "./providers"
+import { ensureRuntimeImage, imageArch } from "./runtime-image"
+import {
+	COMMAND_BUNDLES,
+	CONTAINER_TOOLS_CACHE_DIR,
+	configureToolBundles,
+	resetToolBundles,
+	toolCacheDir,
+} from "./tool-bundles"
 import { inContainer, runningContainer } from "./docker"
 import { reachContainer } from "./exec"
 import { helperIn, outputInside, runInside } from "./inside"
@@ -59,6 +74,8 @@ export const DESKTOP_VIEWER_PORT = 6901
 
 const runtimeDir = `${paths.dataDir}/runtime`
 const hostConfigToml = `${runtimeDir}/config.toml`
+const cacheDirOf = (config: BotConfig) =>
+	config.cacheDir || `${paths.dataDir}/cache`
 
 let imageTag: string | null = null
 
@@ -80,7 +97,26 @@ export async function prepareDocker(config: BotConfig): Promise<string> {
 	const tag = await ensureRuntimeImage(
 		config.desktop ? "desktop" : "light",
 		runtimeDir,
+		{ offline: config.offline },
 	)
+	const arch = await imageArch(tag)
+	const cacheDir = cacheDirOf(config)
+	await Bun.$`mkdir -p ${providerCacheDir(cacheDir)} ${toolCacheDir(cacheDir)}`.quiet()
+	configureProviders({ cacheDir, arch, offline: Boolean(config.offline) })
+	configureToolBundles({
+		cacheDir,
+		arch,
+		image: tag,
+		offline: Boolean(config.offline),
+	})
+	if (config.agent || config.providers?.length) {
+		const initial = new Set([
+			...(config.providers ?? []),
+			...(config.agent ? [config.agent] : []),
+			...(await selectedAgents().catch(() => [])),
+		])
+		if (initial.size) await ensureProviders(initial)
+	}
 
 	// Copied, not linked: the mount can't follow a symlink out of runtimeDir. Cleared first so
 	// renamed or removed commands don't linger.
@@ -123,6 +159,22 @@ export async function prepareDocker(config: BotConfig): Promise<string> {
 		})
 		commands.push(command)
 	}
+	// Transparent shims for specialist CLI tools (pandoc, ffmpeg, magick, pdftotext, qpdf, gs…):
+	// fast-path exec when already cached in /opt/laddu/tools, else request install via `tools run`.
+	for (const [cmd, bundle] of Object.entries(COMMAND_BUNDLES)) {
+		const shim = `${runtimeDir}/bin/${cmd}`
+		await Bun.write(
+			shim,
+			`#!/bin/sh
+for bin in ${CONTAINER_TOOLS_CACHE_DIR}/${bundle}/*/active/bin/${cmd}; do
+  [ -x "$bin" ] && exec "$bin" "$@"
+done
+exec ${CONTAINER_TOOLS_DIR}/tools run ${bundle} ${cmd} "$@"
+`,
+			{ createPath: true },
+		)
+		commands.push(shim)
+	}
 	// Bun-based tools run inside the same Linux container as Codex. Keep the executable in
 	// the shared read-only runtime mount, so adding a helper doesn't rebuild every user's image.
 	await Bun.write(`${runtimeDir}/bin/bun`, Bun.file(Bun.argv[0]!))
@@ -159,6 +211,8 @@ export function forgetDocker() {
 	imageTag = null
 	gateway = null
 	prepared.clear()
+	resetProviders()
+	resetToolBundles()
 }
 
 const slug = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, "")
@@ -293,6 +347,11 @@ export function containerOptions({
 		]),
 		"--volume",
 		`${runtimeDir}:/opt/laddu/runtime:ro`,
+		// Verified agent provider binaries and on-demand specialist tool bundles, read-only.
+		"--volume",
+		`${providerCacheDir(cacheDirOf(config))}:${CONTAINER_PROVIDERS_DIR}:ro`,
+		"--volume",
+		`${toolCacheDir(cacheDirOf(config))}:${CONTAINER_TOOLS_CACHE_DIR}:ro`,
 		// What others shared with them (agent/shared.ts), read-only.
 		"--volume",
 		`${personDir(teamId, userId)}:${SHARED_MOUNT}:ro`,

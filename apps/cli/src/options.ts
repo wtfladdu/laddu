@@ -8,10 +8,42 @@ export type Given = {
 	computer?: boolean
 	access?: "me" | "all"
 	url?: string
+	providers?: string[]
 }
 
+export const KNOWN_PROVIDERS = ["codex", "claude", "agy", "opencode"] as const
+
 /** Flags of `setup` that take a value. */
-export const SETUP_FLAGS = ["bot-name", "computer", "for", "url"] as const
+export const SETUP_FLAGS = [
+	"bot-name",
+	"computer",
+	"for",
+	"url",
+	"providers",
+] as const
+
+export function parseProvidersValue(value: string): string[] {
+	const cleaned = value.trim().toLowerCase()
+	if (cleaned === "all") return [...KNOWN_PROVIDERS]
+	const list = [
+		...new Set(
+			cleaned
+				.split(",")
+				.map(item => item.trim())
+				.filter(Boolean),
+		),
+	]
+	if (
+		!list.length ||
+		!list.every(item =>
+			(KNOWN_PROVIDERS as readonly string[]).includes(item),
+		)
+	)
+		throw new Error(
+			`--providers must be "all" or a comma-separated list of: ${KNOWN_PROVIDERS.join(", ")}.`,
+		)
+	return list
+}
 
 export const nameProblem = (value: string) =>
 	value.length <= 35 && /\S/.test(value) ? undefined : "Up to 35 characters."
@@ -54,6 +86,9 @@ export function readGiven(flags: Map<string, string | true>): Given {
 		if (problem) throw new Error(`--url: ${problem}`)
 		given.url = url.replace(/\/$/, "")
 	}
+	const providers = text("providers")
+	if (providers !== undefined)
+		given.providers = parseProvidersValue(providers)
 	return given
 }
 

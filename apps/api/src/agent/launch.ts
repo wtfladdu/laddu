@@ -10,6 +10,7 @@
 import type { AgentId } from "./agents"
 import { type ContainerProcess, execIn } from "./exec"
 import { CONTAINER_INSIDE, CONTAINER_PYTHON } from "./inside"
+import { activeProviderContainerDir } from "./providers"
 import { keepWarm, warmLimit } from "./warm"
 
 /** What waits in someone's container for their next turns. */
@@ -101,7 +102,12 @@ export function startAgent(
 	}
 	const proc = ready ?? launcher(container)
 	mine.running++
-	proc.stdin.write(launchMessage(agent, args, env))
+	const providerDir = activeProviderContainerDir(agent)
+	const turnEnv =
+		providerDir && !env.LADDU_PROVIDER_DIR
+			? { ...env, LADDU_PROVIDER_DIR: providerDir }
+			: env
+	proc.stdin.write(launchMessage(agent, args, turnEnv))
 	void Promise.resolve(proc.stdin.flush()).catch(() => {})
 	// The next ones: once this has had time to start, so they don't slow it down.
 	const next = setTimeout(() => readyAgent(container), 2000)

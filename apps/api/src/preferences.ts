@@ -35,6 +35,19 @@ export async function preferences(person: Person): Promise<Preferences> {
 	return (await load())[key(person)] ?? {}
 }
 
+/** Distinct agents currently chosen by existing users in preferences.json (for upgrade preservation). */
+export async function selectedAgents(): Promise<AgentId[]> {
+	const saved = await load()
+	const agents = new Set<AgentId>()
+	for (const pref of Object.values(saved)) {
+		if (pref.agent && Object.hasOwn(AGENTS, pref.agent))
+			agents.add(pref.agent)
+		for (const other of Object.keys(pref.otherAgents ?? {}))
+			if (Object.hasOwn(AGENTS, other)) agents.add(other as AgentId)
+	}
+	return [...agents]
+}
+
 /** Changes some of their settings; undefined values go back to the bot's. */
 export async function setPreferences(
 	person: Person,

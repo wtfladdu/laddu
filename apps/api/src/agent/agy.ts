@@ -33,6 +33,11 @@ import { outputInside, runInside } from "./inside"
 import type { ContainerProcess } from "./exec"
 import { startAgent } from "./launch"
 import { ModelCache } from "./model-cache"
+import {
+	ensureAgentReady,
+	isProviderInstalled,
+	isProvidersConfigured,
+} from "./providers"
 import { stepTracker } from "./steps"
 import { runTool } from "./tools"
 import {
@@ -153,6 +158,8 @@ export async function agyAccount(
 		signal?.throwIfAborted()
 		if (!stored.oauth && !stored.key) return null
 		if (stored.oauth) {
+			if (isProvidersConfigured() && !(await isProviderInstalled("agy")))
+				return { method: "plan", email: stored.email }
 			const turnId = `ask-${crypto.randomUUID().slice(0, 8)}`
 			try {
 				const session = await probeAcpSession({
@@ -295,11 +302,10 @@ export function agySignIn(config: BotConfig, user: TurnUser): Promise<SignIn> {
 	const epoch = signInEpoch.get(id) ?? 0
 	const started = (async (): Promise<SignIn> => {
 		const turnId = `signin-${crypto.randomUUID().slice(0, 8)}`
-		const container = await ensureContainer(
-			config,
-			user.teamId,
-			user.userId,
-		)
+		const [container] = await Promise.all([
+			ensureContainer(config, user.teamId, user.userId),
+			ensureAgentReady("agy"),
+		])
 		if ((signInEpoch.get(id) ?? 0) !== epoch)
 			throw new Error("Antigravity sign-in was cancelled")
 		const proc = startAgent(container, "agy", ["acp", "--login"], {
@@ -483,12 +489,14 @@ export async function signOutAgy(
 ): Promise<void> {
 	await cancelAgySignIn(user)
 	const container = await ensureContainer(config, user.teamId, user.userId)
-	const turnId = `ask-${crypto.randomUUID().slice(0, 8)}`
-	await logoutAcp({
-		start: () =>
-			startAgent(container, "agy", ACP_ARGS, { LADDU_TURN: turnId }),
-		stop: () => stopRun(container, turnId),
-	}).catch(() => {})
+	if (!isProvidersConfigured() || (await isProviderInstalled("agy"))) {
+		const turnId = `ask-${crypto.randomUUID().slice(0, 8)}`
+		await logoutAcp({
+			start: () =>
+				startAgent(container, "agy", ACP_ARGS, { LADDU_TURN: turnId }),
+			stop: () => stopRun(container, turnId),
+		}).catch(() => {})
+	}
 	try {
 		await removeLogin(container)
 		await runTool(config, user, [
@@ -606,6 +614,7 @@ export function listAgyModels(
 ): Promise<ModelOption[]> {
 	return models
 		.get(key(user), async () => {
+			await ensureAgentReady("agy")
 			const account = await agyAccount(config, user)
 			if (!account) return []
 			// agyAccount() may have already populated the cache when it verified an OAuth session.
@@ -648,6 +657,7 @@ const IMAGE_TYPES: Record<string, string> = {
 export async function runAgyTurn(options: TurnOptions): Promise<TurnResult> {
 	options.signal?.throwIfAborted()
 	const { config, user } = options
+	await ensureAgentReady("agy")
 	const account = await agyAccount(config, user)
 	if (!account) throw new NotSignedInError("agy")
 

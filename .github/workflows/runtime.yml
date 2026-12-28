@@ -1,6 +1,6 @@
-# Publishes the images people's containers run (apps/api/docker/Dockerfile), so servers download them
-# instead of building them. Each is named by its content: a push that changes neither the Dockerfile nor
-# Codex's version finds them there already and builds nothing.
+# Publishes the slim base images people's containers run (apps/api/docker/Dockerfile), so servers
+# download them instead of building them. Agent providers and specialist tools live outside the
+# image in host-managed caches, so bumping providers never rebuilds the base image.
 name: Runtime images
 
 on:
@@ -8,14 +8,12 @@ on:
     branches: [main]
     paths:
       - apps/api/docker/**
-      - apps/api/package.json
       - apps/api/src/agent/runtime-image.ts
       - .github/workflows/runtime.yml
   # Checks that they still build; only main publishes.
   pull_request:
     paths:
       - apps/api/docker/**
-      - apps/api/package.json
       - apps/api/src/agent/runtime-image.ts
       - .github/workflows/runtime.yml
   workflow_dispatch:

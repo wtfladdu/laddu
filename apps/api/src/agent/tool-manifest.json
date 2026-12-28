@@ -1,0 +1,63 @@
+{
+	"charts": {
+		"version": "1",
+		"description": "Custom PNG/SVG plotting with Matplotlib",
+		"kind": "python",
+		"pip": ["matplotlib==3.10.1"],
+		"verify": "import matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt; plt.plot([1,2]); plt.savefig('/tmp/verify-chart.png')"
+	},
+	"data": {
+		"version": "1",
+		"description": "Tabular data analysis and spreadsheets with pandas, NumPy and openpyxl",
+		"kind": "python",
+		"pip": ["pandas==2.2.3", "numpy==2.2.4", "openpyxl==3.1.5"],
+		"verify": "import numpy, pandas, openpyxl; df = pandas.DataFrame({'n': numpy.arange(3)}); df.to_excel('/tmp/verify.xlsx'); assert pandas.read_excel('/tmp/verify.xlsx')['n'].sum() == 3"
+	},
+	"documents": {
+		"version": "1",
+		"description": "Office and PDF document creation/conversion (python-docx, openpyxl, reportlab, pypdf, pandoc)",
+		"kind": "hybrid",
+		"pip": [
+			"python-docx==1.1.2",
+			"openpyxl==3.1.5",
+			"reportlab==4.3.1",
+			"pypdf==5.4.0"
+		],
+		"apt": ["pandoc"],
+		"commands": ["pandoc"],
+		"verify": "import docx, openpyxl, pypdf; from reportlab.pdfgen import canvas; c = canvas.Canvas('/tmp/verify.pdf'); c.drawString(72, 700, 'Hello PDF'); c.save(); assert 'Hello PDF' in pypdf.PdfReader('/tmp/verify.pdf').pages[0].extract_text()"
+	},
+	"pdf": {
+		"version": "1",
+		"description": "PDF inspection, rendering and manipulation (poppler-utils, qpdf, ghostscript)",
+		"kind": "apt",
+		"apt": ["poppler-utils", "qpdf", "ghostscript"],
+		"commands": ["pdftotext", "pdftoppm", "pdfinfo", "qpdf", "gs"]
+	},
+	"media": {
+		"version": "1",
+		"description": "Audio, video and image processing (ffmpeg, ImageMagick)",
+		"kind": "apt",
+		"apt": ["ffmpeg", "imagemagick"],
+		"stripLibs": ["libllvm*.so*", "libgallium*.so*", "libz3*.so*"],
+		"commands": ["ffmpeg", "ffprobe", "magick", "convert"]
+	},
+	"audio": {
+		"version": "1",
+		"description": "Local CPU speech-to-text transcription (faster-whisper + pinned multilingual base model)",
+		"kind": "audio",
+		"pip": ["faster-whisper==1.2.1", "av==16.1.0", "ctranslate2==4.8.3"],
+		"whisper": {
+			"model": "base",
+			"revision": "ebe41f70d5b6dfa9166e2c581c45c9c0cfc57b66"
+		},
+		"verify": "from faster_whisper import WhisperModel; WhisperModel('/opt/laddu/tools/audio/' + __import__('os').environ['LADDU_BUILD_ARCH'] + '/1/model', device='cpu', compute_type='int8', cpu_threads=2, local_files_only=True)"
+	},
+	"web": {
+		"version": "1",
+		"description": "Python HTML, HTTP and YAML helpers (beautifulsoup4, requests, PyYAML)",
+		"kind": "python",
+		"pip": ["beautifulsoup4==4.13.3", "requests==2.32.3", "PyYAML==6.0.2"],
+		"verify": "import bs4, requests, yaml; assert yaml.safe_load('a: 1') == {'a': 1}"
+	}
+}

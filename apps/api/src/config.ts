@@ -60,6 +60,30 @@ function agentId(value: string): AgentId {
 	)
 }
 
+/** Comma-separated provider IDs, "all", or empty (auto: default agent + existing users' picks). */
+export function parseProviders(value: string): AgentId[] | null {
+	const trimmed = value.trim()
+	if (!trimmed) return null
+	if (trimmed.toLowerCase() === "all")
+		return ["codex", "claude", "agy", "opencode"]
+	const list: AgentId[] = []
+	for (const part of trimmed.split(",")) {
+		const id = part.trim().toLowerCase()
+		if (!id) continue
+		if (
+			id !== "codex" &&
+			id !== "claude" &&
+			id !== "agy" &&
+			id !== "opencode"
+		)
+			throw new Error(
+				`LADDU_PROVIDERS entries must be "codex", "claude", "agy", "opencode" or "all", not "${part.trim()}"`,
+			)
+		if (!list.includes(id)) list.push(id)
+	}
+	return list.length ? list : null
+}
+
 /** "prefix=url,…": whose clicks and forms go to another service, and the secret that signs them. */
 export function interactionForwarding(value: string, secret: string) {
 	if (!value) return null
@@ -228,6 +252,17 @@ export function loadBotConfig() {
 		allowedUsers: users(allowed),
 		/** The agent people get until they pick one on the Home tab: "codex", "claude", "agy" or "opencode". */
 		agent: agentId(optional("LADDU_AGENT", "codex")),
+		/**
+		 * Agent providers preinstalled at startup (LADDU_PROVIDERS: comma-separated IDs or "all").
+		 * Null means auto: preinstall the default agent plus any providers existing users already chose.
+		 */
+		providers: parseProviders(optional("LADDU_PROVIDERS", "")),
+		/** Shared host cache for downloaded agent providers and on-demand specialist tool bundles. */
+		cacheDir: Bun.env.LADDU_CACHE_DIR?.trim()
+			? fromAppRoot(Bun.env.LADDU_CACHE_DIR.trim())
+			: `${dataDir}/cache`,
+		/** Refuse runtime downloads for images, providers and tool bundles (for offline deployments). */
+		offline: optional("LADDU_OFFLINE", "false") === "true",
 		/**
 		 * The model a turn runs on. From CODEX_MODEL here (empty: Codex's default for their plan);
 		 * configFor() (preferences.ts) swaps in the person's pick, or CLAUDE_MODEL / AGY_MODEL /

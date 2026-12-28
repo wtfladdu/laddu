@@ -1,6 +1,7 @@
 /** Everything after setup: change settings, sign in again, check, update, run and remove. */
 import { Instance } from "./instance"
-import { bun, fromPackage, instanceNames } from "./paths"
+import { KNOWN_PROVIDERS, parseProvidersValue } from "./options"
+import { botRoot, bun, fromPackage, instanceNames } from "./paths"
 import { askSettings, configurablePlugins, isSetUp } from "./plugins"
 import {
 	control,
@@ -42,6 +43,10 @@ export async function configure(instance: Instance): Promise<boolean> {
 	const env = await instance.env()
 	const action = await choose("What do you want to change?", [
 		{ label: "Model, reasoning effort and fast mode", value: "model" },
+		{
+			label: "Agent providers (preinstall, add, roll back)",
+			value: "providers",
+		},
 		{ label: "Who can use it", value: "access" },
 		{
 			label: "Plugins (Microsoft 365, Azure DevOps, AWS CodeCommit…)",
@@ -81,6 +86,32 @@ export async function configure(instance: Instance): Promise<boolean> {
 				CODEX_REASONING_EFFORT: effort,
 				CODEX_FAST: String(fast),
 			})
+			break
+		}
+		case "providers": {
+			const raw = await ask(
+				`Providers to preinstall (${KNOWN_PROVIDERS.join(", ")}, or "all")`,
+				{
+					default: env.LADDU_PROVIDERS ?? env.LADDU_AGENT ?? "codex",
+					check: value => {
+						try {
+							parseProvidersValue(value)
+							return undefined
+						} catch (error) {
+							return (error as Error).message
+						}
+					},
+				},
+			)
+			const selected = parseProvidersValue(raw)
+			await instance.setEnv({
+				LADDU_PROVIDERS: selected.join(","),
+				...(env.LADDU_AGENT ? {} : { LADDU_AGENT: selected[0]! }),
+			})
+			await preinstall(
+				instance,
+				new Map([["providers", selected.join(",")]]),
+			)
 			break
 		}
 		case "access": {
@@ -344,6 +375,43 @@ export async function power(
 
 export const logs = (instance: Instance, follow: boolean) =>
 	followLogs(instance.name, follow)
+
+/** Preinstalls, inspects, or rolls back host-cached providers and specialist tool bundles. */
+export async function preinstall(
+	instance: Instance,
+	flags: Map<string, string | true>,
+): Promise<boolean> {
+	const env = await instance.env()
+	const cacheDir = env.LADDU_CACHE_DIR || `${instance.dataDir}/cache`
+	const flavor = env.DESKTOP === "false" ? "light" : "desktop"
+	const args = [bun, `${botRoot}/scripts/preinstall.ts`]
+	const rollback = flags.get("rollback")
+	if (flags.has("status")) {
+		args.push("status", "--cache-dir", cacheDir)
+	} else if (typeof rollback === "string" && rollback) {
+		args.push("rollback", rollback, "--cache-dir", cacheDir)
+	} else {
+		args.push("--cache-dir", cacheDir, "--flavor", flavor)
+		const providers = flags.get("providers")
+		const tools = flags.get("tools")
+		if (typeof providers === "string" && providers)
+			args.push("--providers", providers)
+		else if (!tools)
+			args.push(
+				"--providers",
+				env.LADDU_PROVIDERS || env.LADDU_AGENT || "codex",
+			)
+		if (typeof tools === "string" && tools) args.push("--tools", tools)
+	}
+	const arch = flags.get("arch")
+	if (typeof arch === "string" && arch) args.push("--arch", arch)
+	const code = await Bun.spawn(args, {
+		cwd: botRoot,
+		env: { ...Bun.env, ...env },
+		stdio: ["inherit", "inherit", "inherit"],
+	}).exited
+	return code === 0
+}
 
 /** Stops and removes a bot: its service, Slack app, containers and, if asked, its data. */
 export async function uninstall(instance: Instance, yes: boolean) {

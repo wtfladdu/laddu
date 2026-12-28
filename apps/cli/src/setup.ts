@@ -6,9 +6,11 @@ import { Instance, type SlackApp } from "./instance"
 import {
 	COMPUTER_GB,
 	type Given,
+	KNOWN_PROVIDERS,
 	limitsFor,
 	memoryGb,
 	nameProblem,
+	parseProvidersValue,
 	urlProblem,
 } from "./options"
 import { instanceNames, isRoot } from "./paths"
@@ -92,6 +94,52 @@ export async function setup(name: string, given: Given = {}): Promise<boolean> {
 		warn(
 			"That's tight here: expect it to be slow when several people use it.",
 		)
+	const providers =
+		given.providers ??
+		(await (async () => {
+			const current = env.LADDU_PROVIDERS ?? env.LADDU_AGENT ?? "codex"
+			const pick = await choose(
+				"Which agent provider(s) should be preinstalled? (Others install on demand without rebuilding images)",
+				[
+					{ label: "Codex only", value: "codex" },
+					{ label: "Claude Code only", value: "claude" },
+					{ label: "Antigravity only", value: "agy" },
+					{ label: "OpenCode only", value: "opencode" },
+					{
+						label: "All four providers",
+						value: KNOWN_PROVIDERS.join(","),
+					},
+					{ label: "Custom list", value: "custom" },
+				],
+				current === "claude"
+					? 1
+					: current === "agy"
+						? 2
+						: current === "opencode"
+							? 3
+							: current === "all" ||
+								  current.split(",").length ===
+										KNOWN_PROVIDERS.length
+								? 4
+								: 0,
+			)
+			if (pick !== "custom") return parseProvidersValue(pick)
+			const raw = await ask(
+				`Comma-separated (${KNOWN_PROVIDERS.join(", ")})`,
+				{
+					default: current,
+					check: value => {
+						try {
+							parseProvidersValue(value)
+							return undefined
+						} catch (error) {
+							return (error as Error).message
+						}
+					},
+				},
+			)
+			return parseProvidersValue(raw)
+		})())
 	const limits = limitsFor(gb, desktop)
 	if (given.url === undefined)
 		say(
@@ -167,6 +215,8 @@ export async function setup(name: string, given: Given = {}): Promise<boolean> {
 			(publicUrl && slack.credentials?.client_secret) || null,
 		OWNER_SLACK_USER_ID: owner,
 		ALLOWED_SLACK_USERS: allowed,
+		LADDU_AGENT: env.LADDU_AGENT ?? providers[0] ?? "codex",
+		LADDU_PROVIDERS: providers.join(","),
 		CODEX_RUNTIME: null,
 		DESKTOP: String(desktop),
 		// Theirs, once they've set them; otherwise what fits this machine.

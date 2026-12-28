@@ -124,6 +124,14 @@ import { noReplyCondition } from "../slack/no-reply"
 import { userTimezone } from "../slack/context"
 import { systemName } from "../slack/system"
 import { sendDesktopLink, startDesktop } from "./desktop"
+import {
+	ALL_TOOL_BUNDLES,
+	ensureToolBundles,
+	isToolBundle,
+	isToolBundlesConfigured,
+	listToolBundles,
+	type ToolBundleId,
+} from "./tool-bundles"
 import { refreshHome } from "../slack/home"
 import {
 	addJob,
@@ -1466,6 +1474,65 @@ async function resolveAttribution(
 	})
 }
 
+async function handleTools(
+	request: Request,
+	action: string | undefined,
+): Promise<Response> {
+	if (request.method === "GET" && (!action || action === "list")) {
+		const bundles = await listToolBundles()
+		return Response.json({ ok: true, bundles })
+	}
+	if (request.method === "POST" && action === "ensure") {
+		if (!isToolBundlesConfigured())
+			return reply(
+				503,
+				"Specialist tool bundles are not configured on this host.",
+			)
+		const body = await request.json().catch(() => null)
+		const raw =
+			object(body) && Array.isArray(body.bundles)
+				? body.bundles
+				: object(body) && typeof body.bundle === "string"
+					? [body.bundle]
+					: []
+		const names = raw
+			.map(item => (typeof item === "string" ? item.trim() : ""))
+			.filter(Boolean)
+		if (names.length === 0)
+			return reply(
+				400,
+				`Give at least one tool bundle: ${ALL_TOOL_BUNDLES.join(", ")}.`,
+			)
+		const unknown = names.filter(name => !isToolBundle(name))
+		if (unknown.length > 0)
+			return reply(
+				400,
+				`Unknown tool bundle: ${unknown.join(", ")}. Available: ${ALL_TOOL_BUNDLES.join(", ")}.`,
+			)
+		try {
+			const installed = await ensureToolBundles(names as ToolBundleId[])
+			return Response.json({
+				ok: true,
+				bundles: installed.map(item => ({
+					id: item.bundle,
+					version: item.version,
+					containerDir: item.containerDir,
+					cached: item.cached,
+					ms: item.ms,
+				})),
+			})
+		} catch (error) {
+			const message =
+				error instanceof Error ? error.message : String(error)
+			return reply(
+				502,
+				`Couldn't install specialist tools (${names.join(", ")}): ${message}. You can retry this command.`,
+			)
+		}
+	}
+	return reply(404, "Use GET /tools or POST /tools/ensure.")
+}
+
 function dispatch(
 	request: Request,
 	caller: Caller,
@@ -1491,6 +1558,7 @@ function dispatch(
 	if (resource === "share") return handleShareApi(request, caller, id, deps)
 	if (resource === "memory") return handleMemory(request, caller, deps)
 	if (resource === "recall") return handleRecall(request, caller, deps)
+	if (resource === "tools") return handleTools(request, id)
 	return handlePlugin(request, caller, resource ?? "", id, deps)
 }
 

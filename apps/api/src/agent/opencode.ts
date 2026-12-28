@@ -30,6 +30,12 @@ import { NotSignedInError, OpenCodeLimitError } from "./errors"
 import { execIn } from "./exec"
 import { startAgent } from "./launch"
 import { ModelCache } from "./model-cache"
+import {
+	CONTAINER_PROVIDERS_DIR,
+	currentProvidersConfig,
+	ensureAgentReady,
+	providerCacheDir,
+} from "./providers"
 import { stepTracker } from "./steps"
 import { runTool } from "./tools"
 import {
@@ -184,11 +190,32 @@ export function parseOpenCodeModels(listing: string): Listed[] {
 function allModels(): Promise<Listed[]> {
 	return catalog
 		.get("all", async () => {
-			const image = await runtimeImage()
+			const [image, installed] = await Promise.all([
+				runtimeImage(),
+				ensureAgentReady("opencode"),
+			])
+			const providerCfg = currentProvidersConfig()
+			const args = [
+				"run",
+				"--rm",
+				"--env",
+				"OPENCODE_DISABLE_AUTOUPDATE=1",
+				"--env",
+				`${OPENCODE_KEY}=listing`,
+				...(providerCfg && installed
+					? [
+							"--volume",
+							`${providerCacheDir(providerCfg.cacheDir)}:${CONTAINER_PROVIDERS_DIR}:ro`,
+							"--entrypoint",
+							installed.binary,
+						]
+					: ["--entrypoint", "opencode"]),
+				image,
+				"models",
+				"--verbose",
+			]
 			return parseOpenCodeModels(
-				await Bun.$`docker run --rm --env OPENCODE_DISABLE_AUTOUPDATE=1 --env ${OPENCODE_KEY}=listing --entrypoint opencode ${image} models --verbose`
-					.quiet()
-					.text(),
+				await Bun.$`docker ${args}`.quiet().text(),
 			)
 		})
 		.catch(error => {
@@ -306,6 +333,7 @@ export async function runOpenCodeTurn(
 	const [container, models] = await Promise.all([
 		ensureContainer(config, user.teamId, user.userId),
 		allModels(),
+		ensureAgentReady("opencode"),
 	])
 	options.signal?.throwIfAborted()
 	const preparing = prepareTurn(container, turnId, options)

@@ -509,54 +509,58 @@ The service decides who may click: `ALLOWED_SLACK_USERS` doesn't apply.
 
 ## Configuration
 
-| Var                      | Default                 | Notes                                                                                                            |
-| ------------------------ | ----------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `SLACK_BOT_TOKEN`        | required                | `xoxb-…`, from installing the app                                                                                |
-| `SLACK_APP_TOKEN`        | required                | `xapp-…`, app-level token with `connections:write` (Socket Mode)                                                 |
-| `CODEX_MODEL`            | Codex's default         | Default model slug; people pick their own on the Home tab                                                         |
-| `OWNER_SLACK_USER_ID`    | required                | You; see step 2.4. Only the default for `ALLOWED_SLACK_USERS`, no special treatment                              |
-| `ALLOWED_SLACK_USERS`    | the owner               | `"*"` for everyone, or comma-separated member IDs                                                                |
-| `ADMIN_SLACK_USER_IDS`   | none                    | Comma-separated member IDs who, with the owner, may share skills and keys with everyone                          |
-| `CODEX_REASONING_EFFORT` | `medium`                | `minimal` … `xhigh`                                                                                              |
-| `CODEX_FAST`             | `false`                 | `true`: fast mode, quicker answers that use more of each plan's limits                                           |
-| `ISOLATE_NETWORK`           | `true`                  | Docker: every container (yours too) gets internet only, not this machine's services, the LAN or other containers |
-| `ISOLATE_CONVERSATIONS`     | `true`                  | Docker: a command in one channel or DM can't open the same person's files from another; needs Landlock in the kernel |
-| `UNLIMITED_CONTAINER_USERS` | nobody                  | Docker: `"*"` for everyone, or comma-separated member IDs whose containers run without CPU, memory or PID caps   |
-| `CODEX_WORKDIR`          | `agent-home`            | Codex's working directory; its `AGENTS.md` is the persona, `guides/` what `guide` prints                         |
-| `CONTEXT_MESSAGES`       | `20`                    | Channel messages read before a top-level tag                                                                     |
-| `MEMORY_REVIEW_EVERY`    | `3`                     | Turns per person in a conversation between memory reviews; `"0"` = off                                           |
-| `PROACTIVE_DAILY_RUNS`   | `48`                    | Most watch and inbox checks a day per person, on their own plan; `"0"` turns them off                            |
-| `TRIGGER_EMOJI`          | `robot_face`            | Reacting with this emoji to a message asks laddu to handle it                                                      |
-| `INTERACTION_FORWARDS` | none | `prefix=url,…`: clicks and forms whose action or callback ID starts with the prefix go to that service; see above |
-| `INTERACTION_FORWARD_SECRET` | none | Signs those requests; required with `INTERACTION_FORWARDS` |
-| `MICROSOFT_CLIENT_ID`    | unset (off)             | Entra app for Azure DevOps and Microsoft 365 sign-in; see "Microsoft" above                                      |
-| `MICROSOFT_TENANT`       | `organizations`         | Directory (tenant) ID of that app                                                                                |
-| `MICROSOFT_GRAPH_SCOPES` | all of them             | Graph permissions asked for at sign-in; trim when the tenant needs admin approval for some                       |
-| `SLACK_CLIENT_ID`        | unset (off)             | With `SLACK_CLIENT_SECRET`: per-person Slack tools and sending messages as them; see above                  |
-| `SLACK_CLIENT_SECRET`    | unset                   | The Slack app's Client Secret                                                                                    |
-| `DESKTOP`                | `true`                  | Docker: a desktop per person that Codex drives and they can watch (see ARCHITECTURE.md, "laddu's computer")        |
-| `DESKTOP_VIEWER_HOST`    | `127.0.0.1`             | Where the viewer gateway listens                                                                                 |
-| `DESKTOP_VIEWER_PORT`    | `6900`                  |                                                                                                                  |
-| `DESKTOP_PUBLIC_URL`     | `http://localhost:6900` | The web app's address: a tunnel or an HTTPS domain when people open it from elsewhere                            |
-| `DESKTOP_TAILNET_URL`    | none                    | This machine on Tailscale: `tailscale serve --bg --https=443 http://127.0.0.1:6901`                              |
-| `DESKTOP_TAILNET_PORT`   | viewer port + 1         | The gateway's local port for `tailscale serve`; only it should reach this one                                    |
-| `DESKTOP_TAILNET_USERS`  | nobody                  | `U0123=name@github,…`: Slack member → Tailscale login. Their links point to the tailnet address (much faster than a tunnel), which also opens for them without a link|
-| `DESKTOP_IDLE_MINUTES`   | `10`                    | A desktop with no actions and no viewers this long is stopped (files and logins stay)                            |
-| `EMAIL_ADDRESS` | none | The address people email laddu at; unset: off (see "Email") |
-| `EMAIL_ALLOWED_SENDERS` | required with email | Domains (subdomains not included) or addresses, comma-separated |
-| `EMAIL_INBOUND` | `resend` | `resend`, or `webhook` for a Cloudflare Email Worker or another relay |
-| `EMAIL_WEBHOOK_SECRET` | required with email | Signing secret of the inbound webhook (`whsec_…`) |
-| `EMAIL_RESEND_API_KEY` | none | Reads mail Resend received and sends answers |
-| `EMAIL_REPLY` | `both` | Where answers go: `both`, `email` or `slack`. Progress and approvals are always in Slack |
-| `EMAIL_AUTHSERV_ID` | `mx.cloudflare.net` | With `webhook`: whose `Authentication-Results` count |
-| `ARTIFACTS` | `true` | `false`: people can't publish pages; see "Pages people publish" above |
-| `ARTIFACTS_PUBLIC_URL` | `DESKTOP_PUBLIC_URL` | Another address of this gateway, only for published pages |
-| `ARTIFACTS_EXPIRE_DAYS` | `90` | How long a page stays up after it was last published; `0`: until it's removed |
-| `ARTIFACTS_S3_BUCKET` | none (this machine) | Keeps pages in an S3-compatible bucket; needs the two keys below |
-| `ARTIFACTS_S3_ACCESS_KEY_ID`, `ARTIFACTS_S3_SECRET_ACCESS_KEY` | none | Read, write and delete under `a/` in the bucket |
-| `ARTIFACTS_S3_ENDPOINT`, `ARTIFACTS_S3_REGION` | AWS | For other providers, or a bucket's region |
-| `ARTIFACTS_S3_PUBLIC_URL` | none | The bucket's own public address: links go straight there. Must be on another host than the web app |
-| `DATA_DIR`               | `.data`                 | Credentials, sessions, the bot's `CODEX_HOME`                                                                    |
-| `APP_NAME`               | `slack-codex-bot`       | Name shown on the ChatGPT consent screen at first registration                                                   |
+| Var                                                            | Default                 | Notes                                                                                                                                                                 |
+| -------------------------------------------------------------- | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SLACK_BOT_TOKEN`                                              | required                | `xoxb-…`, from installing the app                                                                                                                                     |
+| `SLACK_APP_TOKEN`                                              | required                | `xapp-…`, app-level token with `connections:write` (Socket Mode)                                                                                                      |
+| `LADDU_AGENT`                                                  | `codex`                 | Default agent provider until someone picks their own on the Home tab (`codex`, `claude`, `agy`, `opencode`)                                                           |
+| `LADDU_PROVIDERS`                                              | `LADDU_AGENT`           | Comma-separated providers preinstalled at startup (or `all`); other providers still install on demand                                                                 |
+| `LADDU_CACHE_DIR`                                              | `DATA_DIR/cache`        | Host cache for verified agent providers and on-demand specialist tool bundles (mounted read-only in containers)                                                       |
+| `LADDU_OFFLINE`                                                | `false`                 | `true`: forbid runtime downloads of images, providers, or tool bundles (preinstall first with `laddu preinstall`)                                                     |
+| `CODEX_MODEL`                                                  | Codex's default         | Default model slug; people pick their own on the Home tab                                                                                                             |
+| `OWNER_SLACK_USER_ID`                                          | required                | You; see step 2.4. Only the default for `ALLOWED_SLACK_USERS`, no special treatment                                                                                   |
+| `ALLOWED_SLACK_USERS`                                          | the owner               | `"*"` for everyone, or comma-separated member IDs                                                                                                                     |
+| `ADMIN_SLACK_USER_IDS`                                         | none                    | Comma-separated member IDs who, with the owner, may share skills and keys with everyone                                                                               |
+| `CODEX_REASONING_EFFORT`                                       | `medium`                | `minimal` … `xhigh`                                                                                                                                                   |
+| `CODEX_FAST`                                                   | `false`                 | `true`: fast mode, quicker answers that use more of each plan's limits                                                                                                |
+| `ISOLATE_NETWORK`                                              | `true`                  | Docker: every container (yours too) gets internet only, not this machine's services, the LAN or other containers                                                      |
+| `ISOLATE_CONVERSATIONS`                                        | `true`                  | Docker: a command in one channel or DM can't open the same person's files from another; needs Landlock in the kernel                                                  |
+| `UNLIMITED_CONTAINER_USERS`                                    | nobody                  | Docker: `"*"` for everyone, or comma-separated member IDs whose containers run without CPU, memory or PID caps                                                        |
+| `CODEX_WORKDIR`                                                | `agent-home`            | Codex's working directory; its `AGENTS.md` is the persona, `guides/` what `guide` prints                                                                              |
+| `CONTEXT_MESSAGES`                                             | `20`                    | Channel messages read before a top-level tag                                                                                                                          |
+| `MEMORY_REVIEW_EVERY`                                          | `3`                     | Turns per person in a conversation between memory reviews; `"0"` = off                                                                                                |
+| `PROACTIVE_DAILY_RUNS`                                         | `48`                    | Most watch and inbox checks a day per person, on their own plan; `"0"` turns them off                                                                                 |
+| `TRIGGER_EMOJI`                                                | `robot_face`            | Reacting with this emoji to a message asks laddu to handle it                                                                                                         |
+| `INTERACTION_FORWARDS`                                         | none                    | `prefix=url,…`: clicks and forms whose action or callback ID starts with the prefix go to that service; see above                                                     |
+| `INTERACTION_FORWARD_SECRET`                                   | none                    | Signs those requests; required with `INTERACTION_FORWARDS`                                                                                                            |
+| `MICROSOFT_CLIENT_ID`                                          | unset (off)             | Entra app for Azure DevOps and Microsoft 365 sign-in; see "Microsoft" above                                                                                           |
+| `MICROSOFT_TENANT`                                             | `organizations`         | Directory (tenant) ID of that app                                                                                                                                     |
+| `MICROSOFT_GRAPH_SCOPES`                                       | all of them             | Graph permissions asked for at sign-in; trim when the tenant needs admin approval for some                                                                            |
+| `SLACK_CLIENT_ID`                                              | unset (off)             | With `SLACK_CLIENT_SECRET`: per-person Slack tools and sending messages as them; see above                                                                            |
+| `SLACK_CLIENT_SECRET`                                          | unset                   | The Slack app's Client Secret                                                                                                                                         |
+| `DESKTOP`                                                      | `true`                  | Docker: a desktop per person that Codex drives and they can watch (see ARCHITECTURE.md, "laddu's computer")                                                           |
+| `DESKTOP_VIEWER_HOST`                                          | `127.0.0.1`             | Where the viewer gateway listens                                                                                                                                      |
+| `DESKTOP_VIEWER_PORT`                                          | `6900`                  |                                                                                                                                                                       |
+| `DESKTOP_PUBLIC_URL`                                           | `http://localhost:6900` | The web app's address: a tunnel or an HTTPS domain when people open it from elsewhere                                                                                 |
+| `DESKTOP_TAILNET_URL`                                          | none                    | This machine on Tailscale: `tailscale serve --bg --https=443 http://127.0.0.1:6901`                                                                                   |
+| `DESKTOP_TAILNET_PORT`                                         | viewer port + 1         | The gateway's local port for `tailscale serve`; only it should reach this one                                                                                         |
+| `DESKTOP_TAILNET_USERS`                                        | nobody                  | `U0123=name@github,…`: Slack member → Tailscale login. Their links point to the tailnet address (much faster than a tunnel), which also opens for them without a link |
+| `DESKTOP_IDLE_MINUTES`                                         | `10`                    | A desktop with no actions and no viewers this long is stopped (files and logins stay)                                                                                 |
+| `EMAIL_ADDRESS`                                                | none                    | The address people email laddu at; unset: off (see "Email")                                                                                                           |
+| `EMAIL_ALLOWED_SENDERS`                                        | required with email     | Domains (subdomains not included) or addresses, comma-separated                                                                                                       |
+| `EMAIL_INBOUND`                                                | `resend`                | `resend`, or `webhook` for a Cloudflare Email Worker or another relay                                                                                                 |
+| `EMAIL_WEBHOOK_SECRET`                                         | required with email     | Signing secret of the inbound webhook (`whsec_…`)                                                                                                                     |
+| `EMAIL_RESEND_API_KEY`                                         | none                    | Reads mail Resend received and sends answers                                                                                                                          |
+| `EMAIL_REPLY`                                                  | `both`                  | Where answers go: `both`, `email` or `slack`. Progress and approvals are always in Slack                                                                              |
+| `EMAIL_AUTHSERV_ID`                                            | `mx.cloudflare.net`     | With `webhook`: whose `Authentication-Results` count                                                                                                                  |
+| `ARTIFACTS`                                                    | `true`                  | `false`: people can't publish pages; see "Pages people publish" above                                                                                                 |
+| `ARTIFACTS_PUBLIC_URL`                                         | `DESKTOP_PUBLIC_URL`    | Another address of this gateway, only for published pages                                                                                                             |
+| `ARTIFACTS_EXPIRE_DAYS`                                        | `90`                    | How long a page stays up after it was last published; `0`: until it's removed                                                                                         |
+| `ARTIFACTS_S3_BUCKET`                                          | none (this machine)     | Keeps pages in an S3-compatible bucket; needs the two keys below                                                                                                      |
+| `ARTIFACTS_S3_ACCESS_KEY_ID`, `ARTIFACTS_S3_SECRET_ACCESS_KEY` | none                    | Read, write and delete under `a/` in the bucket                                                                                                                       |
+| `ARTIFACTS_S3_ENDPOINT`, `ARTIFACTS_S3_REGION`                 | AWS                     | For other providers, or a bucket's region                                                                                                                             |
+| `ARTIFACTS_S3_PUBLIC_URL`                                      | none                    | The bucket's own public address: links go straight there. Must be on another host than the web app                                                                    |
+| `DATA_DIR`                                                     | `.data`                 | Credentials, sessions, the bot's `CODEX_HOME`                                                                                                                         |
+| `APP_NAME`                                                     | `slack-codex-bot`       | Name shown on the ChatGPT consent screen at first registration                                                                                                        |
 
 Relative paths resolve against `apps/api`.

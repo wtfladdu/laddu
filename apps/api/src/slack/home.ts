@@ -13,6 +13,7 @@ import { codexAccount, signIn, signOut, useCodexKey } from "../agent/account"
 import { onAccountChange } from "../agent/account-cache"
 import { AGENTS, isAgent } from "../agent/agents"
 import { warmUp } from "../agent/containers"
+import { ensureAgentReady } from "../agent/providers"
 import {
 	AGY_KEY,
 	agyAccount,
@@ -2454,6 +2455,7 @@ export function registerHome(app: App, given: Deps) {
 
 	control("home_agent", async ({ person, value }) => {
 		if (!isAgent(value)) return
+		await ensureAgentReady(value)
 		await switchAgent(config, person, value)
 	})
 	control("home_model", async ({ person, value }) =>

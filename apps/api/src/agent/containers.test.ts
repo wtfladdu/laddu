@@ -105,6 +105,19 @@ test("mounts what others shared with them read-only", () => {
 	)
 })
 
+test("mounts host provider and specialist tool caches read-only", () => {
+	const opts = containerOptions({
+		config: baseConfig({ cacheDir: "/var/lib/laddu/cache" }),
+		teamId: "T1",
+		userId: "U2",
+		image: "laddu-runtime:test",
+	})
+	expect(opts).toContain(
+		"/var/lib/laddu/cache/providers:/opt/laddu/providers:ro",
+	)
+	expect(opts).toContain("/var/lib/laddu/cache/tools:/opt/laddu/tools:ro")
+})
+
 test("only the local instructions and skills are mounted from an instance directory", async () => {
 	const dir = (await Bun.$`mktemp -d`.text()).trim()
 	try {
