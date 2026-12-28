@@ -91,12 +91,15 @@ async function early(
 	run: (
 		turn: () => ReturnType<typeof runTurn>,
 		seen: { started: string[]; prompted: string[] },
+		firstStart: Promise<void>,
 	) => Promise<void>,
 ) {
+	const firstStart = Promise.withResolvers<void>()
 	const seen = { started: [] as string[], prompted: [] as string[] }
 	const codex = spyOn(AGENTS.codex, "runTurn").mockImplementation(
 		async (options: TurnOptions) => {
 			seen.started.push(options.audience ?? "unknown")
+			firstStart.resolve()
 			const { input, audience } = await asked(options)
 			seen.prompted.push(`${audience}: ${input}`)
 			return { threadId: "t", text: "ok", files: [], skipped: [] }
@@ -113,6 +116,7 @@ async function early(
 					reading,
 				}),
 			seen,
+			firstStart.promise,
 		)
 	} finally {
 		codex.mockRestore()
@@ -121,12 +125,18 @@ async function early(
 
 test("an agent starts while its turn is still being read, and is asked once that's done", async () => {
 	const { promise, resolve } = Promise.withResolvers<Asked>()
-	await early(promise, async (turn, seen) => {
+	await early(promise, async (turn, seen, firstStart) => {
 		const running = turn()
-		await Bun.sleep(5)
-		expect(seen).toEqual({ started: ["private-channel:C1"], prompted: [] })
-		resolve({ input: "hello", audience: "private-channel:C1" })
-		await running
+		try {
+			await Promise.race([firstStart, running])
+			expect(seen).toEqual({
+				started: ["private-channel:C1"],
+				prompted: [],
+			})
+		} finally {
+			resolve({ input: "hello", audience: "private-channel:C1" })
+			await running
+		}
 		expect(seen.started.length).toBe(1)
 		expect(seen.prompted).toEqual(["private-channel:C1: hello"])
 	})
@@ -160,8 +170,7 @@ test("a turn that can't be read ends with that, and nothing is asked", async () 
 	await early(
 		Promise.reject(new Error("Slack is down")),
 		async (turn, seen) => {
-			expect(turn()).rejects.toThrow("Slack is down")
-			await Bun.sleep(5)
+			await expect(turn()).rejects.toThrow("Slack is down")
 			expect(seen.prompted).toEqual([])
 		},
 	)
