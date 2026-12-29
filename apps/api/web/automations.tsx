@@ -6,11 +6,8 @@ import {
 	EyeIcon,
 	FileIcon,
 	HashIcon,
-	ListTodoIcon,
 	MoonIcon,
 	PlayIcon,
-	PresentationIcon,
-	ReplyIcon,
 	InboxIcon,
 	LinkIcon,
 	MessageSquareIcon,
@@ -24,7 +21,7 @@ import {
 	UsersIcon,
 	ZapIcon,
 } from "lucide-react"
-import { type ComponentType, useEffect, useId, useState } from "react"
+import { type ComponentType, useEffect, useState } from "react"
 import { toast } from "sonner"
 import { ask, attempt, go, useData, useTask } from "./lib"
 import {
@@ -51,17 +48,9 @@ import { Choose } from "./choose"
 import { MarkdownEditor } from "./editor"
 import { NothingIn, type Tab, Tabs } from "./tabs"
 import { Button } from "./ui/button"
-import { Checkbox } from "./ui/checkbox"
 import { DropdownMenuItem, DropdownMenuSeparator } from "./ui/dropdown-menu"
 import { Input } from "./ui/input"
 import { Label } from "./ui/label"
-import {
-	Select,
-	SelectContent,
-	SelectItem,
-	SelectTrigger,
-	SelectValue,
-} from "./ui/select"
 import { Switch } from "./ui/switch"
 
 type Item = {
@@ -128,317 +117,6 @@ const markOf = (item: Item): [ComponentType, Tone] =>
 			: item.kind === "job"
 				? [CalendarClockIcon, "purple"]
 				: (KINDS[item.event ?? ""] ?? [ZapIcon, "plain"])
-
-type Ready = {
-	kind: string
-	title: string
-	what: string
-	time: string
-	days: string
-	task: string
-	project: boolean
-	id: string | null
-}
-type Background = {
-	on: boolean
-	/** Snoozed: when it's on again by itself. */
-	until: string | null
-	quiet: string
-	used: number
-	limit: number
-	log: { at: string; name: string; what: string }[]
-	days: { value: string; text: string }[]
-	ready: Ready[]
-}
-const QUIET = ["20:00-08:00", "22:00-07:00", "22:00-08:00", "23:00-07:00"]
-const READY_ICONS: Record<string, ComponentType> = {
-	morning: ListTodoIcon,
-	update: FileTextIcon,
-	meetings: PresentationIcon,
-	unanswered: ReplyIcon,
-}
-
-/** A short form for a ready-made job; it's filled in already, so Turn on is enough. */
-function ReadyForm({
-	item,
-	days,
-	onClose,
-	onDone,
-}: {
-	item: Ready
-	days: Background["days"]
-	onClose: () => void
-	onDone: () => Promise<unknown>
-}) {
-	const id = useId()
-	const [form, setForm] = useState({
-		project: "",
-		time: item.time,
-		days: item.days,
-		task: item.task,
-		runNow: true,
-	})
-	const set = (part: Partial<typeof form>) =>
-		setForm(now => ({ ...now, ...part }))
-	const choices = days.map(({ value, text }) => ({ value, label: text }))
-	return (
-		<Modal
-			title={item.title}
-			about={`${item.what} The answers come to your Slack DMs, so only you see them.`}
-			action="Turn on"
-			ready={
-				!!form.time &&
-				!!form.task.trim() &&
-				(!item.project || !!form.project.trim())
-			}
-			submit={async () => {
-				const { text } = await ask<{ text: string }>(
-					"/api/automations/ready",
-					{ kind: item.kind, ...form },
-				)
-				toast.success(text)
-				await onDone()
-			}}
-			onClose={onClose}
-		>
-			{item.project && (
-				<div className="grid gap-2">
-					<Label htmlFor={`${id}-project`}>Project</Label>
-					<Input
-						id={`${id}-project`}
-						maxLength={100}
-						placeholder="Billing revamp, #billing"
-						value={form.project}
-						onChange={event => set({ project: event.target.value })}
-					/>
-				</div>
-			)}
-			<div className="grid grid-cols-2 gap-3">
-				<div className="grid content-start gap-2">
-					<Label htmlFor={`${id}-time`}>Time</Label>
-					<Input
-						id={`${id}-time`}
-						type="time"
-						required
-						value={form.time}
-						onChange={event => set({ time: event.target.value })}
-					/>
-				</div>
-				<div className="grid content-start gap-2">
-					<Label>Days</Label>
-					<Select
-						items={choices}
-						value={form.days}
-						onValueChange={value =>
-							value && set({ days: String(value) })
-						}
-					>
-						<SelectTrigger aria-label="Days" className="w-full">
-							<SelectValue />
-						</SelectTrigger>
-						<SelectContent>
-							{choices.map(({ value, label }) => (
-								<SelectItem key={value} value={value}>
-									{label}
-								</SelectItem>
-							))}
-						</SelectContent>
-					</Select>
-				</div>
-			</div>
-			<FieldText
-				label="What to do"
-				maxLength={3000}
-				value={form.task}
-				onChange={event => set({ task: event.target.value })}
-			/>
-			<Label className="font-normal">
-				<Checkbox
-					checked={form.runNow}
-					onCheckedChange={runNow => set({ runNow })}
-				/>
-				Do the first one right away
-			</Label>
-		</Modal>
-	)
-}
-
-/** Everything laddu does by itself: off, snoozed or on, quiet hours, what it did, and more to add. */
-function BackgroundControls({
-	bot,
-	onChange,
-}: {
-	bot: string
-	onChange: () => Promise<void>
-}) {
-	const path = "/api/automations/background"
-	const { data, load, show } = useData<Background>(path)
-	const [log, setLog] = useState(false)
-	const [adding, setAdding] = useState<Ready | null>(null)
-	if (!data) return null
-	const change = async (part: {
-		on?: boolean
-		snooze?: string
-		quiet?: string
-	}) => {
-		const { on, quiet } = part
-		show(now => ({
-			...now,
-			...(on === undefined ? {} : { on, until: null }),
-			...(quiet === undefined ? {} : { quiet }),
-		}))
-		await attempt("Couldn’t change that", () => ask(path, part))
-		await load()
-	}
-	const hours = [...new Set(["off", ...QUIET, data.quiet])].map(value => ({
-		value,
-		label: value === "off" ? "None" : value.replace("-", " to "),
-	}))
-	return (
-		<section
-			aria-label="Background work"
-			className="bg-card grid gap-3 rounded-xl border p-4"
-		>
-			<div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-				<div className="min-w-0 flex-1 basis-56">
-					<h2 className="font-medium">Background work</h2>
-					<p className="text-muted-foreground text-[13px]">
-						{data.on
-							? `${bot} runs everything below by itself, on your plan.`
-							: data.until
-								? `Snoozed until ${when.format(new Date(data.until))}. Then it carries on by itself. Shared ones still run.`
-								: "Everything is paused. Nothing starts by itself until you turn this on."}
-					</p>
-				</div>
-				{data.on && (
-					<div className="flex gap-2">
-						<Button
-							variant="outline"
-							size="sm"
-							onClick={() => void change({ snooze: "1h" })}
-						>
-							Snooze 1 hour
-						</Button>
-						<Button
-							variant="outline"
-							size="sm"
-							onClick={() => void change({ snooze: "tomorrow" })}
-						>
-							Until tomorrow
-						</Button>
-					</div>
-				)}
-				<Switch
-					aria-label="Background work"
-					checked={data.on}
-					onCheckedChange={on => void change({ on })}
-				/>
-			</div>
-			<div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t pt-3">
-				{data.limit > 0 && (
-					<>
-						<span className="text-[13px]">Quiet hours</span>
-						<Select
-							items={hours}
-							value={data.quiet}
-							onValueChange={quiet =>
-								quiet && void change({ quiet: String(quiet) })
-							}
-						>
-							<SelectTrigger size="sm" aria-label="Quiet hours">
-								<SelectValue />
-							</SelectTrigger>
-							<SelectContent>
-								{hours.map(({ value, label }) => (
-									<SelectItem key={value} value={value}>
-										{label}
-									</SelectItem>
-								))}
-							</SelectContent>
-						</Select>
-						<span className="text-muted-foreground min-w-0 text-[13px]">
-							for watches and the inbox check · {data.used} of{" "}
-							{data.limit} checks used today
-						</span>
-					</>
-				)}
-				<Button
-					variant="ghost"
-					size="sm"
-					className="ml-auto"
-					onClick={() => setLog(true)}
-				>
-					What {bot} did
-				</Button>
-			</div>
-			<div className="grid gap-2 border-t pt-3">
-				<h3 className="text-[13px]">Ready-made jobs</h3>
-				<ul className="grid gap-2 sm:grid-cols-2">
-					{data.ready.map(item => {
-						const Icon = READY_ICONS[item.kind] ?? CalendarClockIcon
-						return (
-							<li key={item.kind}>
-								<button
-									type="button"
-									className="hover:bg-foreground/[0.03] flex h-full w-full cursor-pointer items-start gap-3 rounded-lg border p-3 text-left transition-colors [&_svg]:mt-0.5 [&_svg]:size-4 [&_svg]:shrink-0"
-									onClick={() =>
-										item.id
-											? go(`/automations/${item.id}`)
-											: setAdding(item)
-									}
-								>
-									<Icon aria-hidden />
-									<span className="grid min-w-0 flex-1 gap-0.5">
-										<span className="flex items-center gap-2 font-medium">
-											{item.title}
-											{item.id && (
-												<Tag tone="green">Set up</Tag>
-											)}
-										</span>
-										<span className="text-muted-foreground text-[13px] leading-[18px]">
-											{item.what}
-										</span>
-									</span>
-								</button>
-							</li>
-						)
-					})}
-				</ul>
-			</div>
-			{adding && (
-				<ReadyForm
-					item={adding}
-					days={data.days}
-					onClose={() => setAdding(null)}
-					onDone={() => Promise.all([load(), onChange()])}
-				/>
-			)}
-			{log && (
-				<Panel
-					title={`What ${bot} did`}
-					about="Watches, the inbox check and follow-ups, newest first."
-					onClose={() => setLog(false)}
-				>
-					{data.log.length ? (
-						<ul className="grid gap-4">
-							{data.log.map((entry, index) => (
-								<li key={index}>
-									<p className="font-medium">{entry.name}</p>
-									<p className="break-words">{entry.what}</p>
-									<p className="text-muted-foreground text-[13px]">
-										{when.format(new Date(entry.at))}
-									</p>
-								</li>
-							))}
-						</ul>
-					) : (
-						<p className="text-muted-foreground">Nothing yet.</p>
-					)}
-				</Panel>
-			)}
-		</section>
-	)
-}
 
 type Draft = { name: string; text: string }
 /** Unsaved changes by automation, so looking at another page doesn't lose them. */
@@ -1031,7 +709,6 @@ export function Automations({ bot, id }: { bot: string; id: string }) {
 		<Page title="Automations">
 			{error && <LoadFailed retry={load}>{error}</LoadFailed>}
 			{!data && !error && <SkeletonRows rows={2} />}
-			{data && <BackgroundControls bot={bot} onChange={load} />}
 			{data && !data.length && (
 				<Empty
 					icon={<ZapIcon />}
