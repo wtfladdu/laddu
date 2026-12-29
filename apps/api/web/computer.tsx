@@ -33,11 +33,11 @@ function Loading({ bot, on }: { bot: string; on: boolean }) {
 			{on && (
 				<div className="animate-in fade-in fill-mode-both grid justify-items-center gap-4 text-center delay-150 duration-300">
 					<img
-						src="/_laddu/mascot.svg"
+						src="/_laddu/bot-mascot"
 						alt=""
-						width="62"
-						height="72"
-						className="motion-safe:animate-[hop_1.1s_var(--ease-in-out)_infinite]"
+						width="64"
+						height="64"
+						className="rounded-2xl object-contain motion-safe:animate-[hop_1.1s_var(--ease-in-out)_infinite]"
 					/>
 					<p className="text-muted-foreground min-h-10">
 						Opening {bot}’s computer…

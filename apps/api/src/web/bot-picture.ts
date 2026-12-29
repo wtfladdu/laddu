@@ -2,9 +2,10 @@
  * The bot's own picture from Slack, for the web app and its pages, so they look like the bot people
  * know, whatever a deployment calls it. laddu's own is only for when Slack has none or can't say.
  */
-const FALLBACK = Bun.fileURLToPath(
-	new URL("../../assets/laddu-mark.webp", import.meta.url),
-)
+const fallback = {
+	mark: new URL("../../assets/laddu-mark.webp", import.meta.url),
+	mascot: new URL("../../assets/mascot.svg", import.meta.url),
+}
 /** How long a changed picture in Slack takes to show here. */
 const FRESH_MS = 3600_000
 
@@ -26,7 +27,7 @@ async function read(): Promise<Blob | null> {
 	return new Blob([await response.bytes()], { type })
 }
 
-export async function botPicture(): Promise<Response> {
+export function currentPicture(): Promise<Blob | null> {
 	if (!picture || Date.now() - picture.at > FRESH_MS) {
 		const before = picture?.image
 		picture = {
@@ -37,7 +38,13 @@ export async function botPicture(): Promise<Response> {
 			}),
 		}
 	}
-	return new Response((await picture.image) ?? Bun.file(FALLBACK), {
+	return picture.image
+}
+
+export async function botPicture(
+	style: keyof typeof fallback = "mark",
+): Promise<Response> {
+	return new Response((await currentPicture()) ?? Bun.file(fallback[style]), {
 		headers: { "cache-control": "public, max-age=3600" },
 	})
 }
