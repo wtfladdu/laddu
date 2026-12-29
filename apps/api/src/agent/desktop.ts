@@ -83,7 +83,7 @@ const SCREEN = "/screen"
 const NOTE_STYLE = [
 	".laddu_screen{position:fixed;inset:0;display:grid;place-items:center;padding:24px;background:#0a0a0a;color:#a1a1a1;font:14px/20px Geist,system-ui,sans-serif;letter-spacing:normal;-webkit-font-smoothing:antialiased}",
 	".laddu_note{display:grid;justify-items:center;max-width:380px;text-align:center}",
-	".laddu_note img{width:62px;height:72px;margin-bottom:20px}",
+	".laddu_note img{width:64px;height:64px;object-fit:contain;border-radius:16px;margin-bottom:20px}",
 	".laddu_note h1{margin:0 0 6px;color:#fafafa;font-size:18px;font-weight:600;line-height:24px;text-wrap:balance}",
 	".laddu_note p{margin:0;text-wrap:pretty}",
 	".laddu_button{display:inline-block;margin-top:20px;padding:8px 14px;border:0;border-radius:10px;background:#e5e5e5;color:#171717;font:500 14px/20px Geist,system-ui,sans-serif;text-decoration:none;cursor:pointer;transition:background-color .15s ease}",
@@ -130,7 +130,7 @@ const VIEWER_STYLE = [
 	// The loading screen (KasmVNC's logo on white): laddu instead, and our words. The Computer page
 	// covers it with its own until there's a picture (web/computer.tsx); this is for /screen/ by itself.
 	"#noVNC_transition{z-index:10;background:#0a0a0a!important;color:#a1a1a1!important;flex-direction:column;align-items:center;justify-content:center;gap:16px;font-family:Geist,system-ui,sans-serif}",
-	"#noVNC_transition::before{content:'';width:62px;height:72px;background:url(/_laddu/mascot.svg) center/contain no-repeat}",
+	"#noVNC_transition::before{content:'';width:64px;height:64px;border-radius:16px;background:url(/_laddu/bot-mascot) center/contain no-repeat}",
 	"#noVNC_transition .noVNC_spinner{display:none}",
 	"#noVNC_transition_text{margin:0!important;font-size:14px!important;letter-spacing:normal!important}",
 	".noVNC_loading #noVNC_transition_text,:root.noVNC_connecting #noVNC_transition_text{font-size:0!important;display:block!important;text-align:center}",
@@ -274,7 +274,7 @@ const VIEWER_CONTROL = `<script>addEventListener("DOMContentLoaded", () => {
 	// Disconnected: what happened, and Reconnect (a fresh page: if the link has run out meanwhile,
 	// that's the page saying so). The viewer's own error, if any, is its status banner's text.
 	// Never connected, with errors (VIEWER_ERRORS): the viewer broke, and the same, to reload.
-	const lost = make("laddu_lost", '<div class="laddu_note" role="alert"><img src="/_laddu/mascot.svg" alt=""><div><h1></h1><p></p><button class="laddu_button" type="button">Reconnect</button><details hidden><summary>Error details</summary><p></p></details></div></div>')
+	const lost = make("laddu_lost", '<div class="laddu_note" role="alert"><img src="/_laddu/bot-mascot" alt=""><div><h1></h1><p></p><button class="laddu_button" type="button">Reconnect</button><details hidden><summary>Error details</summary><p></p></details></div></div>')
 	lost.className = "laddu_screen"
 	document.body.append(lost)
 	lost.querySelector("button").addEventListener("click", () => location.reload())
@@ -860,7 +860,7 @@ const page = (
 ) =>
 	new Response(
 		named(
-			`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${Bun.escapeHTML(systemName())}</title>${faviconLinks}${VIEWER_FONT}<style>body{margin:0}${NOTE_STYLE}</style><main class="laddu_screen"><div class="laddu_note"><img src="/_laddu/mascot.svg" alt=""><div><h1>${title}</h1><p>${text}</p>${!action ? "" : action.post ? `<form method="post" action="${action.href}" target="_top"><button class="laddu_button">${action.label}</button></form>` : `<a class="laddu_button" href="${action.href}" target="${action.href ? "_top" : "_self"}">${action.label}</a>`}</div></div></main></html>`,
+			`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${Bun.escapeHTML(systemName())}</title>${faviconLinks}${VIEWER_FONT}<style>body{margin:0}${NOTE_STYLE}</style><main class="laddu_screen"><div class="laddu_note"><img src="/_laddu/bot-mascot" alt=""><div><h1>${title}</h1><p>${text}</p>${!action ? "" : action.post ? `<form method="post" action="${action.href}" target="_top"><button class="laddu_button">${action.label}</button></form>` : `<a class="laddu_button" href="${action.href}" target="${action.href ? "_top" : "_self"}">${action.label}</a>`}</div></div></main></html>`,
 		),
 		{
 			status,
@@ -1028,6 +1028,7 @@ export function startDesktopGateway(
 						headers: { "cache-control": "public, max-age=86400" },
 					})
 				if (asset === "bot-picture") return botPicture()
+				if (asset === "bot-mascot") return botPicture("mascot")
 				const file = asset && (await appFile(asset, request))
 				if (file) return file
 
